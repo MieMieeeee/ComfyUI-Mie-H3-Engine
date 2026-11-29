@@ -1,0 +1,51 @@
+name: Sync to Gitee
+
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'MieMieeeee/ComfyUI-Mie-H3-Engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch main and tags from GitHub
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push main and tags to Gitee
+        shell: bash
+        env:
+          GITEE_DESTINATION: https://gitee.com/MieMieeeee/ComfyUI-Mie-H3-Engine.git
+          GITEE_MIRROR_TOKEN: ${{ secrets.GITEE_MIRROR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GITEE_MIRROR_TOKEN:-}" ]]; then
+            echo "::error::Configure the GITEE_MIRROR_TOKEN repository secret before syncing."
+            exit 1
+          fi
+
+          askpass="$(mktemp "$RUNNER_TEMP/gitee-askpass.XXXXXX")"
+          trap 'rm -f "$askpass"' EXIT
+          cat > "$askpass" <<'EOF'
+          #!/bin/sh
+          printf '%s\n' "$GITEE_MIRROR_TOKEN"
+          EOF
+          chmod 700 "$askpass"
+          export GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0
+
+          git -c credential.helper= -c credential.username=MieMieeeee push --atomic \
+            "$GITEE_DESTINATION" HEAD:refs/heads/main 'refs/tags/*:refs/tags/*'
