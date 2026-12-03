@@ -2345,6 +2345,7 @@ def test_the_video_session_comes_back_after_a_side_trip(page):
     page.wait_for_timeout(1200)
     page.locator(".roles-block select.input").first.select_option(char_name)
     page.wait_for_timeout(900)
+    page.locator("summary", has_text="尺寸、步数与时长").click()
     page.locator(".field-grid input").first.fill("1280")
     page.locator(".field-grid input").first.dispatch_event("change")
     page.wait_for_timeout(400)
@@ -2381,13 +2382,20 @@ def test_remake_with_the_same_config_restores_the_setup(page):
         pass   # offline ComfyUI: the record still lands as interrupted
     page.goto(BASE + "/history", wait_until="networkidle")
     page.wait_for_timeout(1200)
+    pending_plan = []
+    page.route("**/api/scripts/*/plan", lambda route: pending_plan.append(route))
     button(page, "🔁 用本次配置再做一版").first.click()
-    page.wait_for_timeout(2000)
+    page.wait_for_function("""expected => {
+        const picker = document.querySelector('.roles-block select.input');
+        return picker?.value === expected;
+    }""", arg=char_name, timeout=5000)
     assert "/video" in page.url
     assert page.evaluate(
         "() => document.querySelector('[data-select=\"script\"]').value") == "再版剧本"
     assert page.locator(".roles-block select.input").first.input_value() == char_name
     assert page.locator(".field-grid input").first.input_value() == "1024"
+    assert pending_plan, "the plan should still be in progress"
+    pending_plan[0].fulfill(json={"readiness": {"ok": False, "errors": ["本次测试不运行 ComfyUI"]}})
 
 
 def test_the_story_summary_travels_into_the_request(page):

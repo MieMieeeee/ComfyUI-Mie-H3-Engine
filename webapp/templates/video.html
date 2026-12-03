@@ -95,7 +95,9 @@
             <select class="input" x-model="r.asset" @change="onRoleAssetChange(r)"
                     :aria-label="r.name + '的角色参考'">
               <option value="" x-text="requiresRoleAssets ? '— 选择资产 —' : '按剧本描述'"></option>
-              <template x-for="c in characters" :key="c"><option :value="c" x-text="c"></option></template>
+              <template x-for="c in characters" :key="c">
+                <option :value="c" :selected="c === r.asset" x-text="c"></option>
+              </template>
             </select>
             <span class="muted small" x-show="!requiresRoleAssets && !r.asset && r.appearance"
                   x-text="r.appearance"></span>
@@ -147,7 +149,9 @@
           <span>场景资产（不选则用剧本自己的场景描述）</span>
           <select class="input" x-model="sceneAsset" @change="onSceneChange()">
             <option value="">— 用剧本的 scene 字段 —</option>
-            <template x-for="sc in scenes" :key="sc"><option :value="sc" x-text="sc"></option></template>
+            <template x-for="sc in scenes" :key="sc">
+              <option :value="sc" :selected="sc === sceneAsset" x-text="sc"></option>
+            </template>
           </select>
         </label>
         <span class="asset-preview" x-show="sceneAsset && sceneDetails[sceneAsset]">

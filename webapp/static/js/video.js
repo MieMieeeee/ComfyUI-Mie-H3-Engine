@@ -74,8 +74,7 @@ function videoPage() {
       const wanted = new URLSearchParams(window.location.search).get("script");
       if (wanted && this.scripts.includes(wanted)) {
         this.script = wanted;
-        await this.loadScript();
-        this.applySession(wanted);   // 同一份剧本：接着上次的绑定
+        await this.loadScript(this.readSession());
       } else if (!wanted) {
         // 没点名剧本：去补素材/配模型回来的人，接着上次的配置（U04）。
         await this.restoreSession();
@@ -253,8 +252,7 @@ function videoPage() {
         return;
       }
       this.script = session.script;
-      await this.loadScript();
-      this.applySession(session.script, session);
+      await this.loadScript(session);
     },
 
     /* 把会话里的绑定套到当前剧本上：角色槽位还在的套用，不在的报失效。 */
@@ -292,7 +290,6 @@ function videoPage() {
       this.message = "已恢复上次的制作配置（约 " + minutes + " 分钟前）"
         + (stale.length ? "；需要重选：" + stale.join("、") : "。");
       this.saveSession();
-      this.preview();
     },
 
     /* 场景资产（U02）：选中后计划的 scene_1 槽用它，剧本自己的 scene
@@ -408,7 +405,7 @@ function videoPage() {
       }).slice(0, 5);
     },
 
-    async loadScript() {
+    async loadScript(session = null) {
       const request = ++this.scriptRequest;
       this.roles = [];
       this.resetPlanPreview();
@@ -438,8 +435,10 @@ function videoPage() {
         // 镜像没改，就是拿旧描述去生成。这里必须说出来。
         this.executionState = data.execution_state || "unknown";
         this.executionReason = data.execution_reason || "";
-        await this.preview();
-        await this.refreshRunName();
+        // Restore the saved inputs before the first preflight. A slow ComfyUI
+        // also must not delay showing the chosen role assets and dimensions.
+        if (session) this.applySession(this.script, session);
+        await Promise.all([this.preview(), this.refreshRunName()]);
       } catch (error) {
         if (request === this.scriptRequest) this.message = `读取失败：${error.message}`;
       }
