@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "scripts/_storyboard_cards.html" import storyboard_cards %}
 {% block title %}视频制作 · ComfyUI-Mie{% endblock %}
 
 {% block content %}
@@ -14,14 +15,7 @@
     </div>
   </div>
 
-  <p class="muted">
-    剧本 → 计划由引擎侧完成（<code>MieH3LoadScriptAsset</code> → <code>MieH3ScriptToPlan</code>），
-    链路跑 <code>|MieH3</code> 节点。角色槽位按剧本的 <code>roles</code> 顺序接线，
-    接错人等于换了张脸 —— 这里按角色逐个选。
-  </p>
-
-  <div class="split">
-    <div class="split-list">
+  <div class="production-picker">
       <label class="field">
         <span>剧本</span>
         <select class="input" data-select="script" x-model="script" @change="loadScript()">
@@ -29,29 +23,84 @@
           <template x-for="n in scripts" :key="n"><option :value="n" x-text="n"></option></template>
         </select>
       </label>
+    <a class="btn subtle" href="/?chat=1">从素材起草</a>
+  </div>
+  <p class="muted" x-show="!script">选择剧本后，可核对分镜、设置参考并检查本机生成条件。</p>
+  <div class="split production-layout" x-show="script">
+    <div class="split-detail">
+      <!-- 选中的剧本：摊开给作者看。不然挑没挑对，只有天知道。
+           x-if 而不是 x-show：没选剧本时，里面的表达式也不能去求值。 -->
+      <template x-if="scriptPreview">
+      <div class="card">
+        <div class="card-head">
+          <h3 x-text="script + ' · 剧本内容'"></h3>
+          <a class="btn subtle" :href="'/scripts?script=' + encodeURIComponent(script)"
+             x-show="script">在剧本页打开完整工作台</a>
+        </div>
+        <div class="script-facts muted small">
+          <span x-text="scriptPreview.shots.length + ' 个分镜'"></span>
+          <span x-text="'约 ' + scriptPreview.total.toFixed(1) + ' 秒'"></span>
+          <span x-text="scriptPreview.audio"></span>
+          <span x-show="scriptPreview.look" x-text="'画风：' + scriptPreview.look"></span>
+        </div>
+        {{ storyboard_cards('scriptPreview.shots', 'video-shot-') }}
+        <details class="preview-block">
+          <summary>源文本全文</summary>
+          <pre class="preview-text" x-text="scriptPreview && scriptPreview.source"></pre>
+        </details>
+      </div>
+      </template>
 
+      <details class="preview-block" x-show="planPreview || planError">
+        <summary>计划的角色与要求</summary>
+        <pre class="preview-text" x-text="planPreview"></pre>
+        <p class="err small" x-show="planError" x-text="planError"></p>
+      </details>
+      <details class="preview-block" x-show="compiledPlan">
+        <summary>
+          编译后的分镜提示词
+          <span class="badge" x-show="planSha256" x-text="planSha256"></span>
+        </summary>
+        <pre class="preview-text"
+             x-text="(compiledPlan?.prompt_prefix || []).join('\n')"></pre>
+        <template x-for="shot in (compiledPlan?.shots || [])" :key="shot.id">
+          <div class="shot-brief">
+            <div class="muted small" x-text="shot.id + ' · ' + shot.length + ' 帧'"></div>
+            <pre class="preview-text" x-text="shot.prompt.join('\n')"></pre>
+          </div>
+        </template>
+      </details>
+
+    </div>
+    <div class="split-list" aria-label="制作配置">
       <div class="roles-block" x-show="roles.length">
         <div class="filter-bar">
-          <span class="muted">角色槽位</span>
+          <span class="muted" x-text="requiresRoleAssets ? '角色资产' : '角色参考（可选）'"></span>
           <span class="badge warn" x-show="missingRoles.length"
                 x-text="'缺 ' + missingRoles.length + ' 个资产'"></span>
         </div>
         <template x-for="r in roles" :key="r.id">
-          <label class="field" :class="{ 'field-missing': !r.asset }">
+          <div class="field" :class="{ 'field-missing': requiresRoleAssets && !r.asset }">
             <span>
               <span x-text="r.name"></span>
               <span class="muted small" x-text="r.presence === 'on_screen' ? '（出镜）' : '（画外音）'"></span>
-              <span class="badge err" x-show="!r.asset">未接资产</span>
+              <span class="muted small" x-show="r.shots > 1" x-text="'跨 ' + r.shots + ' 镜'"></span>
+              <span class="badge err" x-show="requiresRoleAssets && !r.asset">未接资产</span>
               <!-- F08：缺什么直接标在角色卡上，给出补齐入口 -->
               <template x-for="(problem, pi) in (r.asset ? roleReadiness(r) : [])" :key="pi">
                 <span class="badge" :class="problem.kind === 'audio' ? 'err' : 'warn'"
                       x-text="problem.text" :title="problem.text"></span>
               </template>
             </span>
-            <select class="input" x-model="r.asset" @change="onRoleAssetChange(r)">
-              <option value="">— 选择资产 —</option>
+            <select class="input" x-model="r.asset" @change="onRoleAssetChange(r)"
+                    :aria-label="r.name + '的角色参考'">
+              <option value="" x-text="requiresRoleAssets ? '— 选择资产 —' : '按剧本描述'"></option>
               <template x-for="c in characters" :key="c"><option :value="c" x-text="c"></option></template>
             </select>
+            <span class="muted small" x-show="!requiresRoleAssets && !r.asset && r.appearance"
+                  x-text="r.appearance"></span>
+            <a class="btn subtle" :href="'/assets?kind=character&amp;new_name=' + encodeURIComponent(r.name)"
+               @click="saveSession()">新建参考资产</a>
             <!-- 名字像的角色资产，摆出来当建议 -->
             <span class="muted small" x-show="suggestionsFor(r).length && r.asset !== suggestionsFor(r)[0]">
               名字像的：<template x-for="s in suggestionsFor(r)" :key="s">
@@ -82,7 +131,7 @@
                 </template>
               </span>
             </span>
-          </label>
+          </div>
         </template>
       </div>
 
@@ -122,12 +171,15 @@
           每次生成新版本会自动换一个目录，上一版的结果不会被覆盖。
         </span>
       </label>
+      <details class="preview-block">
+        <summary>尺寸、步数与时长</summary>
       <div class="field-grid">
         <label class="field"><span>宽</span><input class="input" type="number" x-model.number="width" @change="saveSession()"></label>
         <label class="field"><span>高</span><input class="input" type="number" x-model.number="height" @change="saveSession()"></label>
         <label class="field"><span>步数</span><input class="input" type="number" x-model.number="steps" @change="saveSession()"></label>
         <label class="field"><span>目标秒</span><input class="input" type="number" x-model.number="duration" @change="saveSession()"></label>
       </div>
+      </details>
 
       <!-- 渲染设置：模型清单是从 ComfyUI 自己问出来的（object_info），
            所以这里列的都是这台机器真的有的东西。离线时只留工作流
@@ -259,6 +311,16 @@
         </label>
       </div>
 
+      <section class="production-check" aria-label="制作检查" x-show="script" aria-live="polite">
+        <strong>制作检查</strong>
+        <p class="muted small" x-show="checkingPlan">正在检查剧本、节点和模型…</p>
+        <p class="small" x-show="readiness?.ok && !staleBlocked">剧本、节点和模型检查通过</p>
+        <p class="err small" x-show="compileError || planError" x-text="compileError || planError"></p>
+        <template x-for="error in readiness?.errors || []" :key="error">
+          <p class="err small" x-text="error"></p>
+        </template>
+        <button class="btn subtle" type="button" @click="recheckProduction()" :disabled="checkingPlan">重新检查</button>
+      </section>
       <button class="btn primary wide" type="button" @click="submit()"
               :disabled="!canSubmit"
               x-text="submitLabel"></button>
@@ -266,68 +328,6 @@
       <p class="muted small" x-show="message && message.indexOf('已排队') === 0">
         任务在制作历史页看进度和成片：<a href="/history">🗂️ 打开制作历史</a>
       </p>
-    </div>
-
-    <div class="split-detail">
-      <!-- 选中的剧本：摊开给作者看。不然挑没挑对，只有天知道。
-           x-if 而不是 x-show：没选剧本时，里面的表达式也不能去求值。 -->
-      <template x-if="scriptPreview">
-      <div class="card">
-        <div class="card-head">
-          <h3 x-text="script + ' · 剧本内容'"></h3>
-          <a class="btn subtle" :href="'/scripts?script=' + encodeURIComponent(script)"
-             x-show="script">在剧本页打开完整工作台</a>
-        </div>
-        <div class="script-facts muted small">
-          <span x-text="scriptPreview.shots.length + ' 个分镜'"></span>
-          <span x-text="'约 ' + scriptPreview.total.toFixed(1) + ' 秒'"></span>
-          <span x-text="scriptPreview.audio"></span>
-          <span x-show="scriptPreview.look" x-text="'画风：' + scriptPreview.look"></span>
-        </div>
-        <details class="preview-block">
-          <summary>原文（中文）</summary>
-          <pre class="preview-text" x-text="scriptPreview && scriptPreview.source"></pre>
-        </details>
-        <template x-for="shot in (scriptPreview ? scriptPreview.shots : [])" :key="shot.id">
-          <div class="shot-brief">
-            <div class="muted small"
-                 x-text="'分镜 ' + shot.index + ' · ' + shot.seconds.toFixed(1) + ' 秒'"></div>
-            <template x-for="event in shot.events" :key="event.key">
-              <div class="event-brief">
-                <span class="badge" :class="'type-' + event.type"
-                      x-text="eventTypeName(event.type)"></span>
-                <span class="muted small" x-text="roleName(event.who)"></span>
-                <span x-text="event.text"></span>
-              </div>
-            </template>
-          </div>
-        </template>
-        <p class="muted small">
-          每一镜的时长是剧本自己算好的，下面「目标秒」只在剧本没写时长时才用得上。
-        </p>
-      </div>
-      </template>
-
-      <details class="preview-block" x-show="planPreview || planError">
-        <summary>计划的角色与要求</summary>
-        <pre class="preview-text" x-text="planPreview"></pre>
-        <p class="err small" x-show="planError" x-text="planError"></p>
-      </details>
-      <details class="preview-block" x-show="compiledPlan">
-        <summary>
-          编译后的分镜提示词
-          <span class="badge" x-show="planSha256" x-text="planSha256"></span>
-        </summary>
-        <pre class="preview-text"
-             x-text="(compiledPlan?.prompt_prefix || []).join('\n')"></pre>
-        <template x-for="shot in (compiledPlan?.shots || [])" :key="shot.id">
-          <div class="shot-brief">
-            <div class="muted small" x-text="shot.id + ' · ' + shot.length + ' 帧'"></div>
-            <pre class="preview-text" x-text="shot.prompt.join('\n')"></pre>
-          </div>
-        </template>
-      </details>
-      <p class="err small" x-show="compileError" x-text="compileError"></p>
     </div>
   </div>
 </section>

@@ -28,7 +28,7 @@ from mie_craft.assets.library import (
 )
 from mie_prompt.h3_prompts import caption_reference_prompt
 
-from webapp.services import llm
+from webapp.services import llm, versions
 
 
 def _connector():
@@ -226,6 +226,7 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
                       audio_mode: str = "generated", critic: str = "on",
                       camera: dict = None, look: str = "", setting: str = "",
                       scene: str = "", constraints: str = "",
+                      material_context: str = "",
                       light: str = "follow_image",
                       light_text: str = "") -> dict:
     """Generate from the author's CONFIRMED roles and events.
@@ -275,6 +276,7 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
         camera_perspective=str(camera.get("perspective") or "observer"),
         look=str(look or ""), setting=str(setting or ""),
         scene=str(scene or ""), constraints=str(constraints or ""),
+        material_context=material_context,
         light=str(light or "follow_image"), light_text=str(light_text or ""),
         critic="on" if critic != "off" else "off",
         seed=0)
@@ -588,6 +590,7 @@ def _check_mirror(script: dict, proposed: dict, contract) -> None:
             validator(candidate, events)
         else:
             contract.validate_v2(candidate, _check_timing=False)
+        versions.check_storyboard_execution(candidate)
     except ValueError as exc:
         raise ValueError(str(exc)) from exc
 

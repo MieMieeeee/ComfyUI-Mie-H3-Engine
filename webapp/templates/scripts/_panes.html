@@ -1,98 +1,30 @@
+          {% from "scripts/_storyboard_cards.html" import storyboard_cards %}
           <!-- ============================== 预览 ============================== -->
           <div x-show="tab === 'preview'" class="preview-pane">
             <p class="muted" x-show="!board || !(board.shots || []).length">
-              还没有通过契约的分镜。切到「编辑」把内容补齐，校验通过后这里会出现时间轴。
+              剧本还没有分镜。完成编辑后可在这里查看。
             </p>
 
             <template x-if="board && board.shots && board.shots.length">
               <div>
-                <dl class="meta-list">
-                  <dt>时长</dt>
-                  <dd>
-                    <span x-text="'目标 ' + formatSeconds(board.target_duration_seconds)
-                      + ' → 预计交付 ' + formatSeconds(deliveredSeconds)"></span>
-                    <span class="muted small"
-                          x-text="'（' + board.shots.length + ' 段生成 · 重叠 '
-                            + (board.continuation_overlap_frames ?? 22) + ' 帧）'"></span>
-                  </dd>
-                  <dt>相机</dt>
-                  <dd x-text="board.camera.framing + ' · ' + board.camera.movement
-                    + ' · ' + board.camera.perspective"></dd>
-                  <dt>语言</dt>
-                  <dd x-text="(board.language === 'en' ? 'English' : '中文') + ' · '
-                    + (board.audio_mode === 'reference' ? '参考音色' : '生成音色')"></dd>
-                  <template x-if="board.light">
-                    <dt>光</dt>
-                  </template>
-                  <dd x-show="board.light"
-                      x-text="board.light === 'custom' ? board.light_text : board.light"></dd>
-                  <template x-if="board.look">
-                    <dt>画风</dt>
-                  </template>
-                  <dd x-show="board.look" x-text="board.look"></dd>
-                  <template x-if="board.constraints">
-                    <dt>约束</dt>
-                  </template>
-                  <dd x-show="board.constraints" class="prewrap" x-text="board.constraints"></dd>
-                </dl>
+                <div class="script-facts muted small">
+                  <span x-text="board.shots.length + ' 个分镜'"></span>
+                  <span x-text="'预计成片 ' + deliveredSeconds.toFixed(1) + ' 秒'"></span>
+                </div>
 
                 <div class="timeline">
                   <template x-for="seg in timeline" :key="seg.id">
                     <button class="timeline-seg" type="button"
                             :style="'width:' + seg.width + '%'"
-                            :title="seg.id + ' · ' + formatSeconds(seg.seconds)"
+                            :title="'分镜 ' + seg.index + ' · ' + formatSeconds(seg.seconds)"
                             @click="scrollToShot(seg.id)">
-                      <span x-text="seg.id"></span>
+                      <span x-text="'分镜 ' + seg.index"></span>
                       <span class="small" x-text="formatSeconds(seg.seconds)"></span>
                     </button>
                   </template>
                 </div>
 
-                <h4 class="editor-section">角色</h4>
-                <div class="chip-row">
-                  <template x-for="(role, index) in board.roles" :key="role.id">
-                    <span class="role-chip" :class="{ offscreen: role.presence === 'off_screen' }">
-                      <span x-text="'角色' + (index + 1) + '=' + role.name"></span>
-                      <span class="muted small"
-                            x-text="role.presence + (role.position && role.position !== 'none'
-                              ? ' / ' + role.position : '')"></span>
-                    </span>
-                  </template>
-                </div>
-
-                <h4 class="editor-section">分镜</h4>
-                <template x-for="shot in board.shots" :key="shot.id">
-                  <div class="shot-card" :id="'shot-' + shot.id">
-                    <div class="shot-head">
-                      <span class="cell-strong" x-text="shot.id"></span>
-                      <span class="muted small"
-                            x-text="formatSeconds(shot.duration_seconds) + ' · '
-                              + shot.events.length + ' 事件'"></span>
-                      <span class="row-main">
-                        <template x-for="w in warningsForShot(shot.id)" :key="w.text">
-                          <span class="warn-chip" :class="w.level"
-                                :title="w.text" x-text="w.label"></span>
-                        </template>
-                      </span>
-                    </div>
-                    <template x-for="event in shot.events" :key="event.id">
-                      <div class="event-line">
-                        <span class="badge" x-text="eventTypeName(event.type)"></span>
-                        <span class="cell-strong" x-text="roleName(event.character)"></span>
-                        <span x-text="event.text"></span>
-                        <span class="muted small" x-show="event.language !== board.language"
-                              x-text="'[' + event.language + ']'"></span>
-                        <span class="event-risk err" x-show="riskyEvent(event)"
-                              title="不含可发音字符：H3 会渲染成提示音而非沉默；停顿请改用动作事件，反应请给出台词">⚠ 提示音</span>
-                      </div>
-                    </template>
-                    <template x-for="cut in shot.camera_cuts || []" :key="cut.before_event">
-                      <div class="event-line muted small">
-                        <span x-text="'✂ ' + cut.before_event + ' 起切 ' + cut.framing"></span>
-                      </div>
-                    </template>
-                  </div>
-                </template>
+                {{ storyboard_cards('storyboardPreview(board).shots', 'shot-', true) }}
 
                 <details class="preview-block" x-show="board.scene || board.setting">
                   <summary>场景与表演设定</summary>
@@ -103,6 +35,36 @@
                   <summary>源文本全文</summary>
                   <pre class="preview-text" x-text="board.source_script"></pre>
                 </details>
+                <details class="preview-block">
+                  <summary>拍摄设定</summary>
+                  <dl class="meta-list">
+                    <dt>目标时长</dt>
+                    <dd x-text="formatSeconds(board.target_duration_seconds)
+                      + ' · 镜间重叠 ' + (board.continuation_overlap_frames ?? 22) + ' 帧'"></dd>
+                    <dt>相机</dt>
+                    <dd x-text="board.camera.framing + ' · ' + board.camera.movement
+                      + ' · ' + board.camera.perspective"></dd>
+                    <dt>语言</dt>
+                    <dd x-text="(board.language === 'en' ? 'English' : '中文') + ' · '
+                      + (board.audio_mode === 'reference' ? '参考音色' : '生成音色')"></dd>
+                    <dt x-show="board.light">光</dt>
+                    <dd x-show="board.light" x-text="board.light === 'custom' ? board.light_text : board.light"></dd>
+                    <dt x-show="board.look">画风</dt>
+                    <dd x-show="board.look" x-text="board.look"></dd>
+                    <dt x-show="board.constraints">约束</dt>
+                    <dd x-show="board.constraints" class="prewrap" x-text="board.constraints"></dd>
+                    <dt>全剧角色</dt>
+                    <dd class="chip-row">
+                      <template x-for="role in board.roles" :key="role.id">
+                        <span class="role-chip" :class="{ offscreen: role.presence === 'off_screen' }">
+                          <span x-text="role.name"></span>
+                          <span class="muted small" x-text="role.presence === 'off_screen' ? '画外'
+                            : role.position === 'none' ? '画面内' : '画面内 · ' + (role.position || '')"></span>
+                        </span>
+                      </template>
+                    </dd>
+                  </dl>
+                </details>
               </div>
             </template>
           </div>
@@ -111,6 +73,14 @@
           <!-- @input/@change 都冒泡到这里：改任何字段都会重新解析并触发自动校验 -->
           <div x-show="tab === 'edit'" class="editor-pane"
                @change="afterModelChange()" @input="afterModelChange()">
+            <label class="field">
+              <span class="editor-section">对白与动作</span>
+              <span class="muted small">每行写一个角色事件。用「角色名：台词」或「角色名动作：动作」。</span>
+              <textarea class="input code" rows="6" x-model="model.source_script"></textarea>
+            </label>
+            <div class="validation-box" x-show="parseError">
+              <span class="err" x-text="parseError"></span>
+            </div>
 
             <h4 class="editor-section">基本信息</h4>
             <div class="field-row">
@@ -242,15 +212,6 @@
             </template>
 
             <h4 class="editor-section">
-              源文本 source_script
-              <span class="muted small">（事件的唯一编辑源；每行一个事件，# 开头是注释）</span>
-            </h4>
-            <textarea class="input code" rows="6" x-model="model.source_script"></textarea>
-            <div class="validation-box" x-show="parseError">
-              <span class="err" x-text="parseError"></span>
-            </div>
-
-            <h4 class="editor-section">
               分镜 <span class="muted small">（在事件处用 ✂ 分段；服务端校验后会重算每镜时长）</span>
             </h4>
             <template x-for="(shot, gi) in shotSummaries" :key="shot.id">
@@ -288,7 +249,7 @@
             </template>
 
             <h4 class="editor-section">
-              默认角色设计 <span class="muted small">（源语言；接入角色资产时覆盖，留空即不启用）</span>
+              角色外观 <span class="muted small">（生成配音时，可直接使用这里的文字设定；也可在制作页为个别角色选参考资产）</span>
             </h4>
             <template x-for="role in onScreenRoles" :key="role.id">
               <label class="field">

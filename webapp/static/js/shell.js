@@ -176,3 +176,58 @@ const SCRIPT_SPEECH_VERBS = ["说道", "问道", "喊道", "答道", "回答", "
                              "轻声说", "低声说", "说", "问", "喊", "叫", "道", "答",
                              "嘀咕", "吐槽", "开口"];
 const SCRIPT_EVENT_NAMES = { dialogue: "对白", action: "动作", enter: "入场", exit: "离场" };
+
+function unpronounceableDialogue(event) {
+  return event.type === "dialogue" && !/[\p{L}\p{N}]/u.test(String(event.text));
+}
+
+// Visibility carries across shots within a storyboard, as it does in Craft.
+function storyboardPreview(board) {
+  const roles = board?.roles || [];
+  const names = new Map(roles.map((role) => [role.id, role.name || role.id]));
+  const visible = new Set(roles.filter((role) =>
+    role.presence !== "off_screen" && (role.initially_visible ?? true)
+  ).map((role) => role.id));
+  const shots = (board?.shots || []).map((shot, index) => {
+    const opening = new Set(visible);
+    const entering = new Set();
+    const leaving = new Set();
+    const voiceover = new Set();
+    const events = (shot.events || []).map((event, key) => {
+      const who = event.character;
+      if (event.type === "enter") {
+        visible.add(who);
+        entering.add(who);
+      } else if (event.type === "exit") {
+        visible.delete(who);
+        leaving.add(who);
+      }
+      const offscreen = event.type === "dialogue" && !visible.has(who);
+      if (offscreen) voiceover.add(who);
+      return {
+        key,
+        type: event.type,
+        label: offscreen ? "画外对白" : SCRIPT_EVENT_NAMES[event.type] || event.type,
+        actor: names.get(who) || who || "",
+        text: event.text || "",
+        language: event.language === board.language ? "" : event.language,
+        risky: unpronounceableDialogue(event),
+      };
+    });
+    const cast = [];
+    for (const [id, name] of names) {
+      const status = [];
+      if (opening.has(id)) status.push("开镜在场");
+      if (entering.has(id)) status.push("本镜入场");
+      if (leaving.has(id)) status.push("本镜离场");
+      if (voiceover.has(id)) status.push("画外发言");
+      if (status.length) cast.push({ id, name, status: status.join(" · "),
+                                    offscreen: !opening.has(id) && !entering.has(id) });
+    }
+    return { id: shot.id, index: index + 1, seconds: Number(shot.duration_seconds) || 0,
+             cast, events, cameraCuts: shot.camera_cuts || [] };
+  });
+  const rawSeconds = shots.reduce((sum, shot) => sum + shot.seconds, 0);
+  const overlap = (board?.continuation_overlap_frames ?? 22) / 24;
+  return { shots, total: Math.max(0, rawSeconds - overlap * Math.max(0, shots.length - 1)) };
+}

@@ -48,6 +48,10 @@ function assetsPage() {
       const wantedAsset = params.get("asset");
       if (wantedAsset && (this.items || []).some((x) => x.name === wantedAsset)) {
         await this.open(wantedAsset);
+      } else if (wantedKind === "character" && params.get("new_name")) {
+        this.startNew();
+        this.form.name = params.get("new_name");
+        this.baselineForm = JSON.stringify(this.form);
       }
     },
 
@@ -267,6 +271,9 @@ function assetsPage() {
     async save() {
       const body = new FormData();
       body.append("name", this.form.name || "");
+      if (!this.selected || this.form.name.trim() !== this.selected) {
+        body.append("on_exists", "create");
+      }
       body.append("description", this.form.description || "");
       if (this.kind === "character") {
         body.append("voice", this.form.voice || "");

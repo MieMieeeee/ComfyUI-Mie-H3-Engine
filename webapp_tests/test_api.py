@@ -104,6 +104,28 @@ def test_a_missing_asset_is_a_404(client):
     assert client.get("/api/assets/character/不存在").status_code == 404
 
 
+def test_script_chat_uses_current_connector_and_preserves_turn_order(client, monkeypatch):
+    from webapp.services import intake
+
+    calls = []
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            calls.append(messages)
+            return "先确认是否保留狮子的原话。"
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    turns = [{"role": "user", "content": "小兔子问幸福。"},
+             {"role": "assistant", "content": "保留原话吗？"},
+             {"role": "user", "content": "保留。"}]
+    response = client.post("/api/scripts/chat", json={"messages": turns})
+    assert response.status_code == 200
+    assert response.get_json()["reply"] == "先确认是否保留狮子的原话。"
+    assert calls[0][1:] == turns
+    assert client.post("/api/scripts/chat", json={"messages": [dict(turns[0], role="system")]}).status_code == 400
+    assert len(calls) == 1
+
+
 def test_a_script_can_be_saved_and_validated(client):
     response = client.post("/api/scripts", json={"json": json.dumps(SCRIPT)})
     assert response.status_code == 200, response.get_json()
@@ -300,12 +322,25 @@ def test_a_reference_voice_role_must_be_wired(client):
     assert "character_1" in response.get_json()["error"]
 
 
-def test_a_render_without_every_role_is_refused(client):
+def test_a_generated_render_without_role_assets_can_preview_and_submit(client, monkeypatch):
+    from webapp.services import runner
+
     library.save_storyboard(dict(SCRIPT))
+    plans = []
+
+    def queue(graph, **kwargs):
+        plans.append(graph)
+        return {"prompt_id": "generated-without-assets", "number": 1}
+
+    monkeypatch.setattr(runner.comfy, "submit", queue)
+    preview = client.post("/api/scripts/测试剧本/plan", json={"role_assets": {}}).get_json()
+    assert preview["nodes"] > 20
+    assert preview["compiled_plan"]["shots"]
     response = client.post("/api/render/submit",
                            json={"script": "测试剧本", "role_assets": {}})
-    assert response.status_code == 400
-    assert "character_1" in response.get_json()["error"]
+    assert response.status_code == 200
+    assert response.get_json()["role_assets"] == {}
+    assert plans[0]["901"]["inputs"].keys() == {"storyboard"}
 
 
 def test_the_runs_on_disk_are_listed(client, tmp_path, monkeypatch):

@@ -14,6 +14,7 @@ function llmPage() {
     keysFile: "",
     lastResult: "",
     filter: "",
+    testingKeys: new Set(),
 
     async init() {
       await this.load();
@@ -40,7 +41,10 @@ function llmPage() {
     async load() {
       try {
         const data = await api.get("/api/llm/platforms");
-        this.platforms = data.platforms || [];
+        // Always bind a boolean to the native disabled attribute.
+        this.platforms = (data.platforms || []).map((platform) => ({
+          ...platform, busy: this.testingKeys.has(platform.key),
+        }));
         this.current = data.current || "";
         this.keysFile = data.keys_file || "";
       } catch (error) {
@@ -94,6 +98,8 @@ function llmPage() {
     },
 
     async test(platform) {
+      if (this.testingKeys.has(platform.key)) return;
+      this.testingKeys.add(platform.key);
       platform.busy = true;
       this.lastResult = `${platform.name} 测试中…`;
       try {
@@ -106,7 +112,10 @@ function llmPage() {
       } catch (error) {
         this.lastResult = `${platform.name} 失败：${error.message}`;
       } finally {
+        this.testingKeys.delete(platform.key);
         platform.busy = false;
+        const current = this.platforms.find((row) => row.key === platform.key);
+        if (current) current.busy = false;
       }
     },
   };

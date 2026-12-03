@@ -1,0 +1,58 @@
+{% from "scripts/_storyboard_cards.html" import storyboard_cards %}
+<template x-if="chatOpen">
+  <section class="card script-conversation" x-data="scriptConversation()" aria-label="剧本助手">
+    <div class="card-head">
+      <h3>剧本助手</h3>
+      <div class="panel-head-actions">
+        <button class="btn subtle" type="button" :disabled="!!busy" x-show="turns.length"
+                @click="resetChat()">新对话</button>
+        <button class="btn subtle" type="button" :disabled="!!busy" @click="chatOpen = false">关闭</button>
+      </div>
+    </div>
+    <div class="script-chat-log" x-ref="chatLog" role="log" aria-label="对话记录">
+      <p class="muted" x-show="!turns.length">发一段文字或一张段子截图。你可以先讨论情节和对白，确认后再生成分镜。</p>
+      <template x-for="(turn, index) in turns" :key="index">
+        <div class="script-chat-turn" :class="{ 'chat-author': turn.role === 'user' }">
+          <strong class="small" x-text="turn.role === 'user' ? '你' : '剧本助手'"></strong>
+          <div x-text="turn.content"></div>
+        </div>
+      </template>
+      <div class="script-chat-turn chat-author" x-show="pendingTurn">
+        <strong class="small">你</strong>
+        <div x-text="pendingTurn"></div>
+      </div>
+    </div>
+    <form class="script-chat-compose" @submit.prevent="sendChat()">
+      <textarea class="input" rows="3" maxlength="6000" x-model="message" @input="stashChat()"
+                :disabled="!!busy" aria-label="给剧本助手留言" placeholder="输入素材或修改要求"></textarea>
+      <div class="panel-head-actions">
+        <label class="btn script-chat-upload">
+          添加图片<input type="file" accept="image/*" aria-label="添加素材图片"
+                        :disabled="!!busy" @change="pickChatImage($event)">
+        </label>
+        <button class="btn subtle" type="button" x-show="attachment" :disabled="!!busy"
+                @click="attachment = null" x-text="attachment ? '移除 ' + attachment.name : ''"></button>
+        <button class="btn primary" type="submit"
+                :disabled="!!busy || (!message.trim() && !attachment)">发送</button>
+      </div>
+    </form>
+    <p class="muted small" role="status" x-show="busy" x-text="busy === 'chat' ? '正在等助手回复…' : '正在生成分镜…'"></p>
+    <p class="err small" role="alert" x-show="chatError" x-text="chatError"></p>
+    <div class="panel-head-actions script-chat-actions">
+      <button class="btn" type="button" x-show="turns.length" :disabled="!!busy || !!message.trim() || !!attachment"
+              @click="generateChatDraft()" x-text="draft ? '按对话修订分镜' : '生成分镜草稿'"></button>
+      <button class="btn subtle" type="button" :disabled="!!busy" @click="openLockedIntake()">逐字确认原台词</button>
+      <a class="small" href="/llm">模型设置</a>
+    </div>
+    <template x-if="draft">
+      <section x-ref="chatPreview" class="script-chat-preview">
+        <div class="card-head">
+          <h3>分镜草稿</h3>
+          <button class="btn primary" type="button" :disabled="!!busy" @click="openChatDraft()">打开草稿</button>
+        </div>
+        <p class="muted small" x-show="turns.length > draftAt">对话有新内容。可以按对话修订分镜。</p>
+        {{ storyboard_cards('storyboardPreview(draft.json).shots', 'conversation-shot-') }}
+      </section>
+    </template>
+  </section>
+</template>

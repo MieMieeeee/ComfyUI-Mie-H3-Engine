@@ -4,20 +4,18 @@
 {% block content %}
 <section class="panel" x-data="scriptsPage()">
   <div class="panel-head">
-    <h2>📜 剧本资产</h2>
+    <h2>剧本工作台</h2>
     <div class="panel-head-actions">
-      <button class="btn" type="button" @click="load()">🔄 刷新</button>
-      <button class="btn" type="button" @click="startDraft('concept')">✨ AI 起草</button>
-      <button class="btn primary" type="button" @click="startNew()">＋ 新建</button>
+      <button class="btn primary" type="button" @click="showScriptChat()">和 AI 起草</button>
+      <details class="script-other-actions" @click.outside="$el.open = false">
+        <summary class="btn">其他起草方式</summary>
+        <div class="panel-head-actions">
+          <button class="btn" type="button" @click="$el.closest('details').open = false; startDraft('concept')">✨ AI 起草（素材表单）</button>
+          <button class="btn" type="button" @click="$el.closest('details').open = false; startNew()">＋ 新建空白剧本</button>
+        </div>
+      </details>
     </div>
   </div>
-
-  <p class="muted">
-    <code>source_script</code> 是人写的源，每个事件一行
-    （台词 <code>角色1：你好</code> ／ 动作 <code>角色1动作：…</code> ／
-    入场 <code>角色1入场：…</code> ／ 离场 <code>角色1离场：…</code>），
-    分镜由事件分段生成，契约校验在编辑时自动运行。
-  </p>
 
   <div class="split">
     {% include "scripts/_list.html" %}
@@ -32,7 +30,7 @@
         <button class="btn danger" type="button" @click="remove()"
                 x-show="selected">🗑️ 删掉这份剧本</button>
       </div>
-      <p class="muted" x-show="!model && !draftOpen && !intakeOpen && !loadError">从左侧选择一个剧本，或点「＋ 新建」「✨ AI 起草」。</p>
+      <p class="muted" x-show="!model && !draftOpen && !intakeOpen && !chatOpen && !loadError">打开一份剧本，或把文字或截图发给剧本助手。</p>
 
       <!-- 上次没写完的起草会话：问一句，等用户决定 -->
       <template x-if="intakeResume">
@@ -83,8 +81,9 @@
       </template>
 
       {% include "scripts/_intake.html" %}
+      {% include "scripts/_chat.html" %}
 
-      <template x-if="!draftOpen && model">
+      <template x-if="!draftOpen && !chatOpen && model">
         <div class="card">
           {% include "scripts/_editor.html" %}
 

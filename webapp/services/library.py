@@ -506,7 +506,8 @@ def execution_reason(state: str) -> str:
     }.get(state, "")
 
 
-def save_storyboard(payload: dict, note: str = "") -> dict:
+def save_storyboard(payload: dict, note: str = "", *,
+                    create_only: bool = False) -> dict:
     """Validate and write a script asset.
 
     The write goes through the version store: the copy that is being
@@ -515,7 +516,7 @@ def save_storyboard(payload: dict, note: str = "") -> dict:
     shows up in the version list.
     """
     result = versions.save_versioned(str(payload.get("name") or ""), payload,
-                                     note=note)
+                                     note=note, create_only=create_only)
     cleaned = result.get("json") or {}
     return {
         "name": cleaned.get("name", ""),
@@ -580,6 +581,7 @@ def validate_storyboard(payload: dict) -> dict:
     from webapp.services import warnings as warning_service
     try:
         cleaned = contract.validate_v2(payload)
+        versions.check_storyboard_execution(cleaned)
     except ValueError as exc:
         result = {"ok": False, "errors": [str(exc)], "warnings": []}
         result.update(warning_service.summary([]))

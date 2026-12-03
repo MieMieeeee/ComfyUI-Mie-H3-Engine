@@ -24,7 +24,10 @@ function videoPage() {
     compiledPlan: null,
     planSha256: "",
     compileError: "",
+    readiness: null,
+    checkingPlan: false,
     previewRequest: 0,
+    scriptRequest: 0,
     message: "",
     statusText: "",
     effectiveRunName: "",
@@ -58,6 +61,9 @@ function videoPage() {
     reviewCandidateCount: 1,
 
     async init() {
+      window.addEventListener("pageshow", (event) => {
+        if (event.persisted) this.loadAssets().catch(() => {});
+      });
       audioPreview.listen((state) => { this.audioPreviewState = state; });
       renderProgress.listen((state, one) => {
         this.progressLine = progressText(one);
@@ -311,6 +317,7 @@ function videoPage() {
     },
 
     async onSceneChange() {
+      this.resetPlanPreview();
       audioPreview.stop();
       await this.loadSceneDetail(this.sceneAsset);
       await this.preview();
@@ -330,14 +337,18 @@ function videoPage() {
       try {
         const data = await api.get("/api/scripts");
         this.scripts = data.names || [];
-        const assets = await api.get("/api/assets");
-        this.characters = (assets.characters || [])
-          .filter((x) => x && x.name).map((x) => x.name);
-        this.scenes = (assets.scenes || [])
-          .filter((x) => x && x.name).map((x) => x.name);
+        await this.loadAssets();
       } catch (error) {
         this.message = `读取失败：${error.message}`;
       }
+    },
+
+    async loadAssets() {
+      const assets = await api.get("/api/assets");
+      this.characters = (assets.characters || [])
+        .filter((x) => x && x.name).map((x) => x.name);
+      this.scenes = (assets.scenes || [])
+        .filter((x) => x && x.name).map((x) => x.name);
     },
 
     /* 选中一个角色资产后，取它的立绘和描述：选错人等于换了张脸，
@@ -354,6 +365,7 @@ function videoPage() {
     },
 
     async onRoleAssetChange(role) {
+      this.resetPlanPreview();
       audioPreview.stop();          // 换了人选，旧声音立刻停（U01）
       await this.loadAssetDetail(role.asset);
       await this.preview();
@@ -397,6 +409,7 @@ function videoPage() {
     },
 
     async loadScript() {
+      const request = ++this.scriptRequest;
       this.roles = [];
       this.resetPlanPreview();
       this.message = "";
@@ -407,9 +420,19 @@ function videoPage() {
       if (!this.script) { this.effectiveRunName = ""; return; }
       try {
         const data = await api.get(`/api/scripts/${encodeURIComponent(this.script)}`);
+        if (request !== this.scriptRequest) return;
         this.scriptJson = data.json;
-        this.roles = (data.json.roles || []).map((r) => ({
+        const roles = data.json.roles || [];
+        const counts = {};
+        for (const shot of storyboardPreview(data.json).shots) {
+          for (const role of shot.cast) {
+            if (!role.offscreen) counts[role.id] = (counts[role.id] || 0) + 1;
+          }
+        }
+        this.roles = roles.map((r) => ({
           id: r.id, name: r.name, presence: r.presence, asset: "",
+          appearance: (data.json.character_designs || {})[r.id] || "",
+          shots: counts[r.id] || 0,
         }));
         // 英文镜像跟不跟得上中文：生成实际读的是英文，源文本改了而
         // 镜像没改，就是拿旧描述去生成。这里必须说出来。
@@ -418,7 +441,7 @@ function videoPage() {
         await this.preview();
         await this.refreshRunName();
       } catch (error) {
-        this.message = `读取失败：${error.message}`;
+        if (request === this.scriptRequest) this.message = `读取失败：${error.message}`;
       }
     },
 
@@ -451,19 +474,24 @@ function videoPage() {
       return out;
     },
 
-    /* 预检：每个角色都要接上资产，否则后端会拒绝，页面也该先说清楚。 */
+    get requiresRoleAssets() {
+      return !!this.scriptJson && (this.scriptJson.version !== 2
+        || this.scriptJson.audio_mode === "reference");
+    },
+
     get missingRoles() {
-      return this.roles.filter((r) => !r.asset).map((r) => r.name);
+      return this.requiresRoleAssets
+        ? this.roles.filter((r) => !r.asset).map((r) => r.name) : [];
     },
 
     get canSubmit() {
-      /* F08：提交按钮看的是真实的制作条件——角色接满、参考音齐、
-       * ComfyUI 在线、镜像没过期；每少一样，按钮自己说缺什么。 */
+      // Generated voices can use script-only roles. Reference voices need samples.
       if (!this.script || !this.roles.length || this.submitting) return false;
       if (this.missingRoles.length) return false;
       if (this.blockingProblems.length) return false;
       if (this.staleBlocked) return false;
-      return this.comfyOnline === true;
+      return this.comfyOnline === true && this.compiledPlan && this.readiness?.ok === true
+        && !this.checkingPlan && !this.compileError && !this.planError;
     },
 
     get submitLabel() {
@@ -474,6 +502,9 @@ function videoPage() {
         return "缺参考声音：" + this.blockingProblems.join("、");
       if (this.staleBlocked) return "先处理上面的镜像问题";
       if (this.comfyOnline === false) return "ComfyUI 未连接，不能渲染";
+      if (this.checkingPlan) return "正在检查制作条件…";
+      if (this.compileError || this.planError || this.readiness?.ok === false) return "请先解决制作检查中的问题";
+      if (!this.script) return "先选择剧本";
       return "🎬 开始渲染";
     },
 
@@ -481,47 +512,12 @@ function videoPage() {
     get scriptPreview() {
       const json = this.scriptJson;
       if (!json) return null;
-      const shots = (json.shots || []).map((shot, index) => ({
-        index: index + 1,
-        id: shot.id,
-        seconds: Number(shot.duration_seconds) || 0,
-        events: (shot.events || []).map((event, eventIndex) => ({
-          // 同一角色说同一句话是常事，所以 key 不能是台词：重复的 key
-          // 会让 Alpine 整个列表渲染不出来，页面上一条都不剩。
-          key: event.id || (shot.id || "shot") + "-" + eventIndex,
-          type: event.type,
-          who: event.character,
-          text: event.text || "",
-        })),
-      }));
-      const total = shots.reduce((sum, shot) => sum + shot.seconds, 0);
       return {
+        ...storyboardPreview(json),
         source: json.source_script || "",
-        shots: shots,
-        roles: (json.roles || []).map((r) => ({
-          id: r.id, name: r.name, presence: r.presence,
-        })),
-        // 事件里记的是角色编号，作者要看的是名字。
-        names: (json.roles || []).reduce((out, r) => {
-          out[r.id] = r.name || r.id;
-          return out;
-        }, {}),
-        target: json.target_duration_seconds,
-        total: total,
         audio: json.audio_mode === "reference" ? "参考音" : "生成音",
         look: json.look || "",
-        setting: json.setting || "",
       };
-    },
-
-    eventTypeName(type) {
-      return SCRIPT_EVENT_NAMES[type] || type;
-    },
-
-    /* 角色编号换成角色名：作者不认 character_1。 */
-    roleName(id) {
-      const names = (this.scriptPreview && this.scriptPreview.names) || {};
-      return names[id] || id || "";
     },
 
     resetPlanPreview() {
@@ -531,28 +527,29 @@ function videoPage() {
       this.compiledPlan = null;
       this.planSha256 = "";
       this.compileError = "";
+      this.readiness = null;
+      this.checkingPlan = false;
     },
 
     async preview() {
       this.resetPlanPreview();
       const request = this.previewRequest;
       if (!this.script || !this.roles.length) return;
-      // The assembler refuses a slot with no asset, so there is nothing to
-      // preview until every role has one. The page says which ones are
-      // missing instead of asking and swallowing the error.
       if (this.missingRoles.length) {
-        this.planError = "还没接资产的角色：" + this.missingRoles.join("、");
+        this.planError = "需要绑定资产的角色：" + this.missingRoles.join("、");
         return;
       }
+      this.checkingPlan = true;
       try {
         const data = await api.post(
           `/api/scripts/${encodeURIComponent(this.script)}/plan`,
           { role_assets: this.roleAssets(), scene_asset: this.sceneAsset,
-            settings: this.renderSettings() });
+            settings: this.renderSettings(), preflight: true });
         if (request !== this.previewRequest) return;
         this.compiledPlan = data.compiled_plan || null;
         this.planSha256 = data.plan_sha256 || "";
         this.compileError = data.compile_error || "";
+        this.readiness = data.readiness || null;
         this.planPreview = (data.requirements || [])
           .map((r) => `${r.socket}: ${r.kind} ${r.name || "(未接线)"}`
             + `${r.required ? " [必填]" : ""}${r.note ? " — " + r.note : ""}`)
@@ -560,7 +557,16 @@ function videoPage() {
       } catch (error) {
         if (request !== this.previewRequest) return;
         this.planError = `计划预览失败：${error.message}`;
+      } finally {
+        if (request === this.previewRequest) this.checkingPlan = false;
       }
+    },
+
+    async recheckProduction() {
+      this.resetPlanPreview();
+      this.checkingPlan = true;
+      await Promise.all([this.refreshStatus(), this.loadModels()]);
+      await this.preview();
     },
 
     async submit() {

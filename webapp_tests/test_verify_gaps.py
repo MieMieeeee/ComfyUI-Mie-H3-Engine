@@ -417,7 +417,9 @@ def test_the_intake_can_be_driven_with_the_keyboard_alone(page):
     """起草 → 整理角色与事件, without the mouse."""
     page.goto(BASE + "/scripts", wait_until="networkidle")
     page.wait_for_timeout(800)
-    page.get_by_role("button", name="✨ AI 起草").focus()
+    page.locator(".script-other-actions summary").focus()
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="✨ AI 起草", exact=False).focus()
     page.keyboard.press("Enter")
     page.wait_for_timeout(1000)
     assert page.locator(".intake-card").is_visible()

@@ -372,7 +372,9 @@ def submit(script_name: str, role_assets: dict[str, str], run_name: str = "",
         if original is None:
             raise ValueError("找不到要继续的那个任务了，它可能已经被移出历史。")
         script_name = original.get("script") or script_name
-        role_assets = original.get("role_assets") or role_assets
+        original_assets = original.get("role_assets")
+        if isinstance(original_assets, dict):
+            role_assets = original_assets
         params = original.get("params") or {}
         width = params.get("width", width)
         height = params.get("height", height)
@@ -1406,7 +1408,8 @@ def _inputs_changed(record: dict) -> list:
 
 
 def plan_preview(script_name: str, role_assets: dict[str, str],
-                 scene_asset: str = "", render_settings: dict = None) -> dict:
+                 scene_asset: str = "", render_settings: dict = None, *,
+                 preflight: bool = False) -> dict:
     """The plan a run WOULD use, without running anything.
 
     The plan is assembled by the same builder the render uses, so what the
@@ -1419,17 +1422,13 @@ def plan_preview(script_name: str, role_assets: dict[str, str],
     render_settings = models.normalize(render_settings or {})
     graph = {}
     build_error = ""
-    if all((role_assets.get(role["id"]) or "").strip() for role in roles):
-        try:
-            graph = workflow.build(
-                script_name, storyboard, role_assets, run_name="preview",
-                scene_asset=scene_asset)
-            models.apply(graph, render_settings)
-        except (FileNotFoundError, ValueError) as exc:
-            # The preview must refuse EXACTLY what the submission
-            # refuses, and say it the same way: a preview that quietly
-            # shows a plan the render would reject is a lie.
-            build_error = str(exc)
+    try:
+        graph = workflow.build(
+            script_name, storyboard, role_assets, run_name="preview",
+            scene_asset=scene_asset)
+        models.apply(graph, render_settings)
+    except (FileNotFoundError, ValueError) as exc:
+        build_error = str(exc)
     plan_node = next(
         (n for n in graph.values()
          if n["class_type"].endswith("ChainPlanModern|MieH3")), None)
@@ -1485,6 +1484,8 @@ def plan_preview(script_name: str, role_assets: dict[str, str],
             plan_sha256=hashlib.sha256(plan_json.encode("utf-8")).hexdigest()[:8],
             summary_lines=assembled.get("summary_lines") or [],
         )
+        if preflight:
+            preview["readiness"] = models.readiness(graph)
     return preview
 
 

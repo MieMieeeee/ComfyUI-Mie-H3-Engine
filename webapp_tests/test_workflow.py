@@ -24,10 +24,21 @@ def test_the_slots_follow_the_scripts_roles(plugin_root):
     assert "character_2" not in plan["inputs"]
 
 
-def test_a_role_without_an_asset_is_refused(plugin_root):
-    with pytest.raises(ValueError) as caught:
-        workflow.build("测试剧本", SCRIPT, {})
-    assert "character_1" in str(caught.value)
+def test_generated_roles_do_not_require_asset_loaders(plugin_root):
+    graph = workflow.build("测试剧本", SCRIPT, {})
+    assert graph["901"]["inputs"] == {"storyboard": ["900", 0]}
+    assert not any(n["class_type"] == "MieH3LoadAsset" for n in graph.values())
+    assert not any(key.startswith("ref_images.") for key in graph["47"]["inputs"])
+
+
+def test_a_selected_reference_keeps_its_original_role_slot(plugin_root):
+    library.save_character("乙", "一个测试角色", "female voice", image_raw=PNG_1x1)
+    two = json_copy(SCRIPT)
+    two["roles"].append(dict(two["roles"][0], id="character_2", name="乙"))
+    graph = workflow.build("测试剧本", two, {"character_2": "乙"})
+    assert graph["901"]["inputs"] == {"storyboard": ["900", 0], "character_2": ["911", 5]}
+    assert graph["47"]["inputs"]["ref_images.ref_image_0"] == ["902", 1]
+    assert "ref_images.ref_image_1" not in graph["47"]["inputs"]
 
 
 def test_the_plan_node_takes_the_assembled_plan(plugin_root):
@@ -159,6 +170,23 @@ def test_default_render_has_no_mienodes_requirement(plugin_root):
     assert graph["908"]["class_type"] == "MieH3LoadAsset"
     assert graph["902"]["class_type"] == "MieH3AssetToSlots"
     assert not any(node["class_type"].endswith("|Mie") for node in graph.values())
+
+
+def test_workbench_readiness_checks_missing_node_and_model_options(monkeypatch):
+    from webapp.services import comfy, models
+
+    graph = {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+             "2": {"class_type": "ModelAttentionBackend", "inputs": {"attention": "pytorch attention"}}}
+    registry = {"UNETLoader": {"input": {"required": {"unet_name": [["other.safetensors"]]}}}}
+    monkeypatch.setattr(comfy, "object_info", lambda: registry)
+    failed = models.readiness(graph)
+    assert not failed["ok"]
+    assert any("ModelAttentionBackend" in error for error in failed["errors"])
+    assert any("h3.safetensors" in error for error in failed["errors"])
+    registry["UNETLoader"]["input"]["required"]["unet_name"][0].append("h3.safetensors")
+    registry["ModelAttentionBackend"] = {"input": {"required": {
+        "attention": ["COMBO", {"options": ["pytorch attention"]}]}}}
+    assert models.readiness(graph) == {"ok": True, "errors": []}
 
 
 def test_render_preflight_names_missing_nodes_without_submitting(monkeypatch):

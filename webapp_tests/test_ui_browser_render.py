@@ -456,7 +456,12 @@ def test_the_stop_button_still_reaches_comfyui(page, web):
 def test_the_video_page_lists_the_models_this_comfyui_has(page, web):
     """The model list comes from ComfyUI, so it is what this machine
     really has."""
-    page.goto(BASE + "/video", wait_until="load")
+    from test_library import SCRIPT
+
+    name = "核对渲染模型列表"
+    response = page.request.post(BASE + "/api/scripts", data={"json": dict(SCRIPT, name=name)})
+    assert response.ok, response.text()
+    page.goto(BASE + "/video?script=" + urllib.parse.quote(name), wait_until="load")
     page.wait_for_timeout(2000)
     page.locator("details", has_text="渲染设置").locator("summary").first.click()
     page.wait_for_timeout(800)

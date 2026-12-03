@@ -722,3 +722,139 @@ def test_events_with_neither_text_nor_reading_is_refused(client, monkeypatch):
     response = _post_events(client, monkeypatch, stub, text="  ")
     assert response.status_code == 400
     assert not stub.calls
+
+
+def test_a_paraphrase_cannot_pass_as_an_original_line(client, monkeypatch):
+    original = "小明指着窗户说，那天晚上，我绝对没有离开这里。"
+    reply = {
+        "roles": [{"name": "小明"}],
+        "events": [{"role": 0, "type": "dialogue", "text": "那晚我没出去。",
+                    "source": original, "language": "zh"}],
+    }
+    stub = ReadingStub(replies=[json.dumps(reply, ensure_ascii=False)])
+    response = _post_events(client, monkeypatch, stub, text=original)
+    event = response.get_json()["events"]["events"][0]
+    assert event["source_text"] == original
+    assert event["rewritten"] is True
+
+
+def test_labelled_entrances_infer_who_is_absent_at_the_start(client, monkeypatch):
+    stub = ReadingStub(replies=[])
+    response = _post_events(client, monkeypatch, stub, text=(
+        "小兔子：你说什么是幸福？\r\n"
+        "狮子入场：从岩石后慢慢走出来。\r\n"
+        "狮子：对我来说，大家都害怕我、谁也不会来抢我的领地，这就是幸福。"))
+    events = response.get_json()["events"]
+    assert events["mode"] == "parsed"
+    assert [role["initially_visible"] for role in events["roles"]] == [True, False]
+    assert events["events"][1]["source_text"] == "狮子入场：从岩石后慢慢走出来。"
+    assert not stub.calls
+
+
+def test_one_dialogue_with_infeasible_duration_fails_precheck(client):
+    response = _post_validate(
+        client, events=[{"role": 0, "type": "dialogue", "text": "别开灯。",
+                         "language": "zh"}],
+        shot_count=0, target_duration_seconds=20)
+    result = response.get_json()["validation"]
+    assert not result["ok"]
+    assert any("时长" in row["message"] for row in result["errors"])
+
+
+def test_create_only_never_replaces_an_existing_storyboard(client):
+    from test_library import SCRIPT
+
+    asset = dict(SCRIPT, name="同名稿")
+    body = {"json": asset, "on_exists": "create"}
+    assert client.post("/api/scripts", json=body).status_code == 200
+    assert client.post("/api/scripts", json=body).status_code == 409
+
+
+def test_a_shot_without_props_has_no_handover_boilerplate():
+    from mie_craft.script.builder import assemble_plan
+    from test_library import SCRIPT
+
+    board = dict(SCRIPT, constraints="author notes mention a hypothetical handover")
+    plan = assemble_plan(storyboard=board, slot_bundles={})["plan"]
+    prompt = "\n".join(plan["shots"][0]["prompt"])
+    assert "handover" not in prompt
+    assert "incidental reference props" not in prompt
+    assert "<d>[Chinese] 你好</d>" in prompt
+
+
+def test_confirmed_material_context_is_only_an_authoring_input(client, monkeypatch):
+    stub = EchoScriptConnector()
+    result = _post_script(client, monkeypatch, stub, material_context="CHOICE_FROM_SOURCE_IMAGE")
+    assert result.status_code == 200, result.get_json()
+    assert stub.payloads[0]["material_context"] == "CHOICE_FROM_SOURCE_IMAGE"
+    assert "CHOICE_FROM_SOURCE_IMAGE" not in json.dumps(result.get_json()["json"])
+
+
+def test_an_execution_only_handover_is_rejected_at_save(client, monkeypatch):
+    reply = _post_script(client, monkeypatch, EchoScriptConnector())
+    board = reply.get_json()["json"]
+    board["execution"]["directions"]["event_002"] += " Character 2 hands Character 1 a wooden token."
+    saved = client.post("/api/scripts", json={"json": board})
+    assert saved.status_code == 400
+    assert "execution.directions.event_002" in saved.get_json()["error"]
+    assert client.get("/api/scripts").get_json()["names"] == []
+
+
+def test_an_explicit_source_handover_remains_compilable(client, monkeypatch):
+    events = [dict(event) for event in EVENTS]
+    events[1]["text"] = "她递给小明一块木牌。"
+    reply = _post_script(client, monkeypatch, EchoScriptConnector(), events=events)
+    board = reply.get_json()["json"]
+    board["execution"]["directions"]["event_002"] = "Character 2 hands Character 1 a wooden token."
+    saved = client.post("/api/scripts", json={"json": board})
+    assert saved.status_code == 200, saved.get_json()
+    plan = client.post("/api/scripts/草稿/plan", json={}).get_json()["compiled_plan"]
+    assert "hands Character 1 a wooden token" in json.dumps(plan)
+
+
+def test_an_ordinary_look_is_not_classified_as_object_transfer(client, monkeypatch):
+    reply = _post_script(client, monkeypatch, EchoScriptConnector())
+    board = reply.get_json()["json"]
+    board["execution"]["directions"]["event_002"] = (
+        "Character 2 gives Character 1 a long look.")
+    saved = client.post("/api/scripts", json={"json": board})
+    assert saved.status_code == 200, saved.get_json()
+
+
+def test_persistent_source_grounding_findings_prevent_candidate_delivery(client, monkeypatch):
+    class GroundingCritic(EchoScriptConnector):
+        def invoke(self, messages, **kwargs):
+            if "SKEPTICAL QA reviewer" in messages[0]["content"]:
+                return json.dumps({"findings": [{
+                    "severity": "critical", "kind": "source_grounding",
+                    "path": "execution.directions.event_002",
+                    "fix": "Remove the added story action.",
+                }]})
+            return super().invoke(messages, **kwargs)
+
+    stub = GroundingCritic()
+    result = _post_script(client, monkeypatch, stub, critic="on")
+    assert result.status_code == 400
+    assert "execution.directions.event_002" in result.get_json()["error"]
+    assert len(stub.payloads) == 3
+
+
+def test_character_descriptions_are_scoped_to_the_shot():
+    from mie_craft.script.contract import parse_script, to_runtime
+    from test_library import SCRIPT
+
+    board = json.loads(json.dumps(SCRIPT))
+    board["roles"].append(dict(board["roles"][0], id="character_2", name="乙",
+                               initially_visible=False))
+    board["source_script"] += "\n乙入场：走出来。"
+    parsed = parse_script(board["source_script"], board["roles"], "zh")
+    board["shots"].append({"id": "scene_02", "duration_seconds": 3, "events": parsed[1:]})
+    board["target_duration_seconds"] = 5
+    board["continuation_overlap_frames"] = 0
+    board["execution"]["directions"]["event_002"] = "Character 2 enters from the right."
+    board["execution"]["voices"]["character_2"] = "adult female voice"
+
+    first, second = to_runtime(board)["shots"]
+    assert "Character 2" not in first["prompt"]
+    assert "Character 2 appearance" in second["prompt"]
+    assert "Not visible at the opening: Character 2" in second["prompt"]

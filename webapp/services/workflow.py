@@ -99,6 +99,11 @@ def audio_mode(script_json: dict) -> str:
     return "generated" if version >= 2 else "reference"
 
 
+def requires_role_assets(script_json: dict) -> bool:
+    """V2 generated voices can use script designs for unbound roles."""
+    return script_json.get("version") != 2 or audio_mode(script_json) == "reference"
+
+
 def no_voice_sample(role_name: str, asset: str) -> str:
     """What a character without a voice sample is told.
 
@@ -180,7 +185,8 @@ def check_reference_voices(script_json: dict, role_assets: dict,
     for role in script_json.get("roles") or []:
         asset = str((role_assets or {}).get(role.get("id") or "") or "").strip()
         if not asset:
-            continue  # a role without an asset is refused by the builder
+            raise ValueError("角色 %s（%s）缺少参考声音：请选择含声音样本的角色资产。"
+                             % (role["id"], role["name"]))
         if not voice_sample_count(asset, asset_library_dir):
             raise ValueError(no_voice_sample(
                 role.get("name") or role.get("id"), asset))
@@ -307,23 +313,22 @@ def build(script_name: str, script_json: dict,
         {"library_dir": library_dir, "name": script_name},
         "剧本资产 · Load Script Asset (MieH3)", engine)
 
-    # One loader per role, in cast order.
+    # Keep script socket numbers when only part of the cast is wired.
     asset_nodes = []
+    plan_inputs = {"storyboard": [_ID_SCRIPT, 0]}
     for index, role in enumerate(roles):
         node_id = str(_ID_ASSET_BASE + index)
         name = (role_assets.get(role["id"]) or "").strip()
         if not name:
-            raise ValueError(
-                "role %s (%s) has no asset wired" % (role["id"], role["name"]))
+            if requires_role_assets(script_json):
+                raise ValueError("role %s (%s) has no asset wired" % (role["id"], role["name"]))
+            continue
         nodes[node_id] = _node(
             "MieH3LoadAsset",
             {"kind": "character", "library_dir": asset_library_dir, "name": name},
             "角色资产 · Load %s" % name, engine)
         asset_nodes.append((role, node_id, name))
-
-    plan_inputs = {"storyboard": [_ID_SCRIPT, 0]}
-    for index, (role, node_id, _name) in enumerate(asset_nodes, 1):
-        plan_inputs["character_%d" % index] = [node_id, 5]
+        plan_inputs["character_%d" % (index + 1)] = [node_id, 5]
     scene_name = (scene_asset or "").strip()
     if scene_name:
         nodes[_ID_SCENE] = _node(
@@ -431,8 +436,8 @@ def build(script_name: str, script_json: dict,
         sampler["inputs"]["ref_audios.ref_audio_%d" % index] = [
             _ID_SLOTS, _VOICE_SLOT_BASE + index]
 
-    replacement.update(zip(old_cast_ids,
-                           (node_id for _role, node_id, _name in asset_nodes)))
+    for index, old_id in enumerate(old_cast_ids):
+        replacement[old_id] = plan_inputs.get("character_%d" % (index + 1), [None])[0]
     if scene_name:
         replacement.update(dict.fromkeys(old_scene_ids, _ID_SCENE))
     if replacement:
@@ -440,6 +445,8 @@ def build(script_name: str, script_json: dict,
             for key, value in (node.get("inputs") or {}).items():
                 if (isinstance(value, list) and len(value) == 2
                         and isinstance(value[0], str) and value[0] in replacement):
+                    if replacement[value[0]] is None:
+                        raise ValueError("工作流的节点输入 %s 仍引用了未绑定的角色资产。" % key)
                     node["inputs"][key] = [replacement[value[0]], value[1]]
 
     # The review gate is the engine's own node; the opt-in only flips

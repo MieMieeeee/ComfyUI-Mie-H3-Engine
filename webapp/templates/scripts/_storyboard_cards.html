@@ -1,0 +1,47 @@
+{% macro storyboard_cards(shots, prefix, with_warnings=false) %}
+<template x-for="shot in {{ shots }}" :key="shot.id">
+  <article class="shot-card storyboard-shot" :id="'{{ prefix }}' + shot.id">
+    <div class="shot-head">
+      <h4 x-text="'分镜 ' + shot.index"></h4>
+      <span class="muted small" x-text="shot.seconds.toFixed(1) + ' 秒'"></span>
+      {% if with_warnings %}
+      <template x-for="w in warningsForShot(shot.id)" :key="w.text">
+        <span class="warn-chip" :class="w.level" :title="w.text" x-text="w.label"></span>
+      </template>
+      <button class="btn subtle row-tools" type="button" @click="editShot(shot.index)">编辑本镜</button>
+      {% endif %}
+    </div>
+    <div class="shot-cast">
+      <h5>出场人物</h5>
+      <p class="muted small" x-show="!shot.cast.length">本镜没有出场或发言的角色</p>
+      <ul class="shot-cast-list" x-show="shot.cast.length">
+        <template x-for="role in shot.cast" :key="role.id">
+          <li class="role-chip" :class="{ offscreen: role.offscreen }">
+            <strong x-text="role.name"></strong>
+            <span class="muted small" x-text="role.status"></span>
+          </li>
+        </template>
+      </ul>
+    </div>
+    <h5>情节与对白</h5>
+    <ol class="shot-events">
+      <template x-for="event in shot.events" :key="event.key">
+        <li class="event-line">
+          <span class="badge" :class="'type-' + event.type" x-text="event.label"></span>
+          <span class="cell-strong" x-text="event.actor"></span>
+          <span class="shot-event-text" x-text="event.text"></span>
+          <span class="muted small" x-show="event.language" x-text="event.language"></span>
+          <span class="event-risk err" x-show="event.risky"
+                title="对白没有可发音字符，可能生成提示音">⚠ 提示音</span>
+        </li>
+      </template>
+    </ol>
+    <details class="preview-block" x-show="shot.cameraCuts.length">
+      <summary>镜头调度</summary>
+      <template x-for="cut in shot.cameraCuts" :key="cut.before_event">
+        <div class="muted small" x-text="cut.before_event + ' 起切 ' + cut.framing"></div>
+      </template>
+    </details>
+  </article>
+</template>
+{% endmacro %}

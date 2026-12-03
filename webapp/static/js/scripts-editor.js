@@ -36,6 +36,7 @@ function scriptsPage() {
     draftTimer: null,
     recoveredDraft: null,      /* 本地找到的草稿，等人决定恢复还是丢弃 */
     draftOpen: false,
+    chatOpen: false,
     drafting: false,
     fixing: false,              /* 正在按风险改：可能是模型在写，等一会儿 */
     versionInfo: { current: 0, items: [] },  /* 这一份剧本的版本历史 */
@@ -58,8 +59,10 @@ function scriptsPage() {
       }
       // 上次没写完的起草会话还暂存着的话，问一句要不要继续。
       await this.intakeLoadStash();
+      if (new URLSearchParams(window.location.search).get("chat") === "1") this.showScriptChat();
       window.addEventListener("beforeunload", (event) => {
         if (!this.isDirty) return;
+        if (this.intakeLoaded) this.saveDraft();
         event.preventDefault();
         event.returnValue = "";   // the browser shows its own wording
       });
@@ -105,14 +108,14 @@ function scriptsPage() {
     },
 
     /* 真的保存成功之后才用这个：基线更新，草稿也清掉。 */
-    markSaved() {
+    markSaved(previousName) {
       this.setBaseline();
-      this.clearDraft();
+      this.clearDraft(previousName || "new");
       // 起草会话的草稿存进库了（转正）：会话和浏览器暂存一起收摊。
       if (this.intakeLoaded) {
         this.intakeLoaded = false;
-        this.intake = null;
         this.intakeOpen = false;
+        this.intake = null;
         this.intakeResumed = true;
         this.intakeResume = null;
         this.intakeClearStash();
@@ -240,17 +243,22 @@ function scriptsPage() {
 
     saveDraft() {
       if (!this.model || !this.isDirty) return;
+      const draft = {
+        model: { ...this.model, shots: this.buildShots() },
+        raw: this.jsonDirty ? this.rawText : null,
+      };
+      if (this.intakeLoaded && this.intake && this.intake.candidate) {
+        this.intake.candidate.editor = draft;
+        this.intakeStash();
+        return;
+      }
       try {
-        window.localStorage.setItem(this.draftKey(), JSON.stringify({
-          model: this.model,
-          // JSON 标签页里的改动还没回到模型里，原文得一起存。
-          raw: this.jsonDirty ? this.rawText : null,
-        }));
+        window.localStorage.setItem(this.draftKey(), JSON.stringify(draft));
       } catch (error) { /* 隐私模式/配额：没有草稿而已 */ }
     },
 
-    clearDraft() {
-      try { window.localStorage.removeItem(this.draftKey()); } catch (error) { /* 同上 */ }
+    clearDraft(name) {
+      try { window.localStorage.removeItem(this.draftKey(name)); } catch (error) { /* 同上 */ }
     },
 
     readDraft(name) {
@@ -275,6 +283,7 @@ function scriptsPage() {
       this.jsonDirty = !!raw;
       this.tab = raw ? "json" : "edit";
       this.syncDerived();
+      this.adoptGroupingFromShots();
       this.queueValidate();
     },
 
@@ -307,7 +316,11 @@ function scriptsPage() {
     },
 
     async open(name) {
+      if (this.saveBusy) return;
       if (name !== this.selected && !this.confirmDiscard("切换剧本")) return;
+      this.chatOpen = false;
+      this.intakeLoaded = false;
+      this.intakeConfirmed = null;
       this.selected = name;
       this.errors = []; this.warnings = []; this.warningDetails = [];
       this.okMessage = ""; this.warnOpen = false;
@@ -351,7 +364,11 @@ function scriptsPage() {
     },
 
     startNew() {
+      this.chatOpen = false;
+      if (this.saveBusy) return;
       if (!this.confirmDiscard("新建剧本")) return;
+      this.intakeLoaded = false;
+      this.intakeConfirmed = null;
       this.selected = "";
       this.errors = []; this.warnings = []; this.warningDetails = [];
       this.okMessage = ""; this.warnOpen = false;
@@ -430,6 +447,7 @@ function scriptsPage() {
       this.model = normalizeStoryboardModel(parsed);
       this.jsonDirty = false;
       this.syncDerived();
+      this.adoptGroupingFromShots();
       return true;
     },
 
@@ -618,6 +636,7 @@ function scriptsPage() {
       this.shotDurations.splice(position, 1,
         this.estimateGroupSeconds(before), this.estimateGroupSeconds(after));
       this.queueValidate();
+      this.queueDraft();
     },
 
     mergeUp(groupIndex) {
@@ -626,6 +645,7 @@ function scriptsPage() {
       this.grouping.splice(groupIndex - 1, 2, merged);
       this.shotDurations.splice(groupIndex - 1, 2, this.estimateGroupSeconds(merged));
       this.queueValidate();
+      this.queueDraft();
     },
 
     estimateGroupSeconds(idxs) {
@@ -729,7 +749,16 @@ function scriptsPage() {
     /* AI 起草（concept 新建 / revise 修订）                               */
     /* ---------------------------------------------------------------- */
 
+    showScriptChat() {
+      if (this.intake?.readBusy || this.intake?.genBusy || this.drafting) return;
+      this.draftOpen = false;
+      this.intakeOpen = false;
+      this.chatOpen = true;
+      this.$nextTick(() => document.querySelector(".script-conversation textarea")?.focus());
+    },
+
     startDraft(mode) {
+      this.chatOpen = false;
       if (mode !== "revise") { this.openIntake(); return; }
       this.errors = []; this.warnings = []; this.warningDetails = [];
       this.okMessage = "";
@@ -772,7 +801,6 @@ function scriptsPage() {
         if (this.draftForm.mode === "revise") body.base_asset = this.buildPayload();
         const result = await api.post("/api/scripts/auto", body);
         this.draftOpen = false;
-        this.tab = "edit";
         this.applyDraftResult(result.json, result.notes,
                               this.draftForm.mode === "revise" ? "AI 修订" : "AI 起草");
       } catch (error) {
@@ -813,7 +841,7 @@ function scriptsPage() {
         this.model = normalizeStoryboardModel(data.json);
         this.cleaned = data.json;
         this.rawText = ""; this.jsonDirty = false;
-        this.tab = "edit";
+        this.tab = "preview";
         this.syncDerived();
         this.adoptGroupingFromShots();
         // 镜像是按剧本名记的，不是按版本记的：这一版的镜像对不对得上，
@@ -905,12 +933,28 @@ function scriptsPage() {
       }
     },
 
+    saveBusy: false,
+
     async save() {
-      if (!this.model) return false;
+      if (!this.model || this.saveBusy) return false;
       if (this.tab === "json" && !this.trySyncJson()) return false;
+      const previousName = this.selected;
+      this.saveBusy = true;
       try {
-        const result = await api.post("/api/scripts",
-          { json: this.buildPayload(), note: this.changeNote || "手工修改" });
+        const json = this.buildPayload();
+        const body = { json, note: this.changeNote || "手工修改" };
+        if (!previousName || json.name !== previousName) body.on_exists = "create";
+        let response = await this.intakePost("/api/scripts", body);
+        if (response.status === 409 && response.data.code === "exists") {
+          if (!window.confirm(`${response.data.error}\n\n保存为该剧本的新版本？取消后可以修改名字另存。`)) {
+            return false;
+          }
+          response = await this.intakePost("/api/scripts", { ...body, on_exists: "replace" });
+        }
+        if (response.status !== 200) {
+          throw new Error(response.data.error || "剧本保存失败");
+        }
+        const result = response.data;
         this.selected = result.name;
         this.okMessage = `已保存：${result.name}（${result.status}）`;
         if (result.content_version) {
@@ -918,7 +962,7 @@ function scriptsPage() {
         }
         this.errors = []; this.warnings = []; this.warningDetails = [];
         this.changeNote = "";
-        this.markSaved();
+        this.markSaved(previousName);
         // 存的是新源文本；镜像是否已经跟上，只有用户知道。
         if (this.executionState === "unknown") this.executionState = "changed";
         // 保存不等于确认镜像：源文本动了而英文没动，"过期"必须留着。
@@ -939,6 +983,8 @@ function scriptsPage() {
         this.errors = [error.message];
         this.okMessage = "";
         return false;
+      } finally {
+        this.saveBusy = false;
       }
     },
 
@@ -1151,8 +1197,7 @@ function scriptsPage() {
     /* 与服务端同一机械判据（contract.storyboard_warnings）：不含可发音
      * 字符的对白，H3 会渲染成消息提示音而不是沉默。 */
     riskyEvent(event) {
-      return event.type === "dialogue"
-        && !/[\p{L}\p{N}]/u.test(String(event.text));
+      return unpronounceableDialogue(event);
     },
 
     /* ---------------------------------------------------------------- */
@@ -1167,19 +1212,16 @@ function scriptsPage() {
     get timeline() {
       const shots = (this.board && this.board.shots) || [];
       const total = shots.reduce((sum, shot) => sum + (shot.duration_seconds || 0), 0) || 1;
-      return shots.map((shot) => ({
+      return shots.map((shot, index) => ({
         id: shot.id,
+        index: index + 1,
         seconds: shot.duration_seconds || 0,
         width: Math.max(6, Math.round(((shot.duration_seconds || 0) / total) * 100)),
       }));
     },
 
     get deliveredSeconds() {
-      const board = this.board;
-      if (!board || !board.shots || !board.shots.length) return 0;
-      const overlap = (board.continuation_overlap_frames ?? 22) / 24;
-      return board.shots.reduce((sum, shot) => sum + (shot.duration_seconds || 0), 0)
-        - overlap * (board.shots.length - 1);
+      return storyboardPreview(this.board).total;
     },
 
     roleName(id) {
@@ -1198,6 +1240,25 @@ function scriptsPage() {
     scrollToShot(id) {
       const element = document.getElementById("shot-" + id);
       if (element) element.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+
+    editShot(number) {
+      this.setTab("edit");
+      this.$nextTick(() => requestAnimationFrame(() => {
+        const field = document.querySelector(".editor-pane textarea.code");
+        if (!field) return;
+        const firstEvent = this.grouping[number - 1]?.[0];
+        let offset = 0, index = 0;
+        for (const line of field.value.split("\n")) {
+          if (line.trim() && !line.trimStart().startsWith("#") && index++ === firstEvent) {
+            field.focus();
+            field.setSelectionRange(offset, offset + line.length);
+            return;
+          }
+          offset += line.length + 1;
+        }
+        field.focus();
+      }));
     },
   };
 

@@ -38,12 +38,20 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
+import threading
 import time
 
 from mie_craft.assets import script_asset as _script_asset
-from mie_craft.script import contract
+from mie_craft.script import contract, review
 
 from webapp.services.jsonfile import write_json as _write_json
+
+
+class StoryboardExistsError(ValueError):
+    """A new storyboard would replace an existing asset."""
+
+
+_save_lock = threading.Lock()
 
 #: The folder inside a script's own directory.
 VERSIONS_DIRNAME = "versions"
@@ -219,7 +227,23 @@ def _next_number(name: str, index: dict) -> int:
 # saving
 # --------------------------------------------------------------------------- #
 
-def save_versioned(name: str, payload: dict, note: str = "") -> dict:
+def check_storyboard_execution(cleaned: dict) -> None:
+    # Older Craft releases can still open and save their own v2 assets.
+    check = getattr(review, "check_execution_grounding", None)
+    if check:
+        check(cleaned)
+
+
+def save_versioned(name: str, payload: dict, note: str = "", *,
+                   create_only: bool = False, restore: bool = False) -> dict:
+    cleaned = contract.validate_v2(payload)
+    if not restore:
+        check_storyboard_execution(cleaned)
+    with _save_lock:
+        return _save_versioned(name, cleaned, note, create_only)
+
+
+def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool) -> dict:
     """Save a board as a new version of a script.
 
     The order matters. The version file is written before the live
@@ -228,13 +252,14 @@ def save_versioned(name: str, payload: dict, note: str = "") -> dict:
     so it only ever points at a version that really is the live one.
     Nothing that was ever saved can be lost by a crash in between.
     """
-    cleaned = contract.validate_v2(payload)          # 不通过就什么都不写
     name = _resolve_name(cleaned.get("name") or name)
     target = live_path(name)
     if target.exists() and not target.is_file():
         # 那个名字被一个文件占着：让引擎去报这个错，别在这里建文件夹。
         raise ValueError("%s 已经被一个文件占着了，存不进去。" % name)
     existed = target.is_file()
+    if create_only and existed:
+        raise StoryboardExistsError("已有同名剧本「%s」。" % name)
     live = _read_json(target)
     index = read_index(name)
 
@@ -283,7 +308,7 @@ def restore_version(name: str, number: int) -> dict:
     touched, and what comes back is a new version on top of it.
     """
     board = read_version(name, number)
-    result = save_versioned(name, board, note="恢复自版本 %s" % number)
+    result = save_versioned(name, board, note="恢复自版本 %s" % number, restore=True)
     result["json"] = board
     return result
 

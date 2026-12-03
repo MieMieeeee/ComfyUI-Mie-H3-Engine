@@ -85,7 +85,7 @@ def create_app() -> Flask:
 
     @app.route("/")
     def index():
-        return render_template("video.html", **page_context(active="video"))
+        return render_template("scripts.html", **page_context(active="scripts"))
 
     @app.route("/llm")
     def llm_page():
@@ -329,9 +329,14 @@ def create_app() -> Flask:
                 payload = json.loads(payload)
             except ValueError as exc:
                 return jsonify({"error": "the JSON does not parse: %s" % exc}), 400
+        if not isinstance(payload, dict):
+            return jsonify({"error": "剧本 JSON 必须是对象"}), 400
         try:
             return jsonify(library.save_storyboard(
-                payload, note=str(data.get("note") or "")))
+                payload, note=str(data.get("note") or ""),
+                create_only=data.get("on_exists") == "create"))
+        except versions.StoryboardExistsError as exc:
+            return jsonify({"code": "exists", "error": str(exc)}), 409
         except (ValueError, FileNotFoundError) as exc:
             return jsonify({"error": str(exc)}), 400
 
@@ -539,7 +544,8 @@ def create_app() -> Flask:
             return jsonify(runner.plan_preview(
                 name, role_assets,
                 scene_asset=str(data.get("scene_asset") or ""),
-                render_settings=settings))
+                render_settings=settings,
+                **({"preflight": True} if data.get("preflight") is True else {})))
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400
 
@@ -644,6 +650,18 @@ def create_app() -> Flask:
         return jsonify({"code": "ok", "validation": result,
                         "request_id": request_id, "revision": revision})
 
+    @app.route("/api/scripts/chat", methods=["POST"])
+    def api_script_chat():
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({"error": "请求必须是 JSON 对象。"}), 400
+        try:
+            return jsonify({"reply": intake.storyboard_chat(data.get("messages"), data.get("image"))})
+        except intake.IntakeError as exc:
+            return jsonify({"error": str(exc)}), exc.status
+        except Exception as exc:  # connector failure is shown next to the composer
+            return jsonify({"error": str(exc)}), 400
+
     @app.route("/api/scripts/auto", methods=["POST"])
     def api_autodraft_script():
         """Draft a storyboard from an idea (concept), a change request
@@ -676,6 +694,7 @@ def create_app() -> Flask:
                     setting=str(data.get("setting") or ""),
                     scene=str(data.get("scene") or ""),
                     constraints=str(data.get("constraints") or ""),
+                    material_context=str(data.get("material_context") or ""),
                     light=str(data.get("light") or "follow_image"),
                     light_text=str(data.get("light_text") or "")))
             return jsonify(autodraft.storyboard(
@@ -683,7 +702,7 @@ def create_app() -> Flask:
                 str(data.get("concept") or ""),
                 base_asset=data.get("base_asset") or None,
                 name=str(data.get("name") or "新剧本"),
-                shot_count=int(data.get("shot_count") or 2),
+                shot_count=int(data["shot_count"] if data.get("shot_count") is not None else 2),
                 language=str(data.get("language") or "zh"),
                 target_duration_seconds=float(data.get("target_duration_seconds") or 20),
                 audio_mode=str(data.get("audio_mode") or "generated"),

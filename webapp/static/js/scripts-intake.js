@@ -242,7 +242,7 @@ const scriptsIntakePart = {
         validateState: { ok: null, errors: [], checked: false },
         form: { name: "新剧本", shot_count: 0, language: "zh",
                 target_duration_seconds: 20, audio_mode: "generated",
-                critic: true },
+                critic: true, durationChosen: false },
         design: { scene: "", setting: "", look: "", constraints: "",
                   camera: { framing: "medium_shot", movement: "locked",
                             perspective: "observer" } },
@@ -251,6 +251,9 @@ const scriptsIntakePart = {
         modelInfo: null,      /* 当前平台/模型（U07），打开卡片时重读 */
         stashFailed: false,
       };
+    }
+    if (!this.intakeOpen && this.intakeLoaded && this.intake.candidate?.loaded) {
+      this.intake.step = "material";
     }
     this.intakeOpen = true;
     this.intakeRefreshModelInfo();
@@ -298,8 +301,7 @@ const scriptsIntakePart = {
     }
     // 平台换过：在途请求作废，已确认内容保留（用户重读即可）。
     if (before && s.modelInfo && s.modelInfo.key !== before) {
-      s.requestSeq += 1;
-      if (s.readBusy) { s.readBusy = false; s.step = "material"; }
+      if (s.readBusy || s.genBusy) this.intakeCancelRunning();
       s.readError = "大模型平台已切换为 " + s.modelInfo.name
         + "：之前的理解结果按旧平台得出，建议重新解读一次。";
     }
@@ -313,9 +315,22 @@ const scriptsIntakePart = {
 
   /* 每次素材、理解或参数变化都调用：修订号 +1，旧响应从此作废。 */
   intakeTouch() {
-    if (!this.intake) return;
-    this.intake.revision += 1;
-    this.intake.candidate = null;   /* 旧候选描述的是旧内容 */
+    const s = this.intake;
+    if (!s) return;
+    s.revision += 1;
+    s.candidate = null;
+    if (s.step === "reading") {
+      this.intakeCancelRunning();
+      s.readError = "素材已修改，请按当前内容重新整理或解读。";
+    }
+    if (s.step === "events") {
+      s.validateState = { ok: null, errors: [], checked: false };
+      if (this.intakeValidateTimer) clearTimeout(this.intakeValidateTimer);
+      this.intakeValidateTimer = setTimeout(() => {
+        this.intakeValidateTimer = null;
+        if (this.intake === s && s.step === "events") this.intakeValidate();
+      }, 700);
+    }
     this.intakeStash();
   },
 
@@ -412,7 +427,8 @@ const scriptsIntakePart = {
   get intakeUnresolvedConflicts() {
     const conflicts = this.intake && this.intake.reading
       ? this.intake.reading.conflicts || [] : [];
-    return conflicts.filter((c) => !c.resolution).length;
+    return conflicts.filter((c) => !c.resolution
+      || (c.resolution === "manual" && !c.override.trim())).length;
   },
 
   get intakeStepLabel() {
@@ -467,6 +483,15 @@ const scriptsIntakePart = {
   intakeCaptionInput() {
     const s = this.intake;
     if (s && s.caption.trim()) s.hasCaption = true;
+    if (s) s.reading = null;
+    this.intakeTouch();
+  },
+
+  intakeChoosePath(path) {
+    const s = this.intake;
+    s.flowMode = path === "guided" ? "guided" : "direct";
+    s.textPolicy = path === "keep" ? "keep" : "adapt";
+    s.policyChosen = true;
     this.intakeTouch();
   },
 
@@ -476,6 +501,7 @@ const scriptsIntakePart = {
   intakeTextPolicyHint() {
     const s = this.intake;
     if (!s) return;
+    s.reading = null;
     const lines = s.text.split("\n")
       .map((t) => t.trim())
       .filter((t) => t && !t.startsWith("#"));
@@ -573,7 +599,8 @@ const scriptsIntakePart = {
   intakeRemoveImage() {
     const s = this.intake;
     if (!s) return;
-    s.image = null; s.imageDataUrl = ""; s.imageError = "";
+    if (s.readBusy) this.intakeCancelRunning();
+    s.image = null; s.imageBlob = null; s.imageDataUrl = ""; s.imageError = "";
     s.reading = null; s.needsCaption = false;
     s.caption = ""; s.hasCaption = false;
     s.step = "material";
@@ -820,7 +847,7 @@ const scriptsIntakePart = {
       };
       if (s.image) body.image = s.imageDataUrl;
       const { status, data } = await this.intakePost("/api/scripts/intake", body);
-      if (seq !== s.requestSeq) return;      // 迟到了：现在的工作优先
+      if (seq !== s.requestSeq || revision !== s.revision) return;
       if (status !== 200) {
         s.step = "material";                  // 失败回到发起步骤，素材全在
         s.readError = data.error || "读素材失败了";
@@ -851,7 +878,7 @@ const scriptsIntakePart = {
       s.step = "material";
       s.readError = error.message;
     } finally {
-      s.readBusy = false;
+      if (seq === s.requestSeq) s.readBusy = false;
     }
   },
 
@@ -890,6 +917,7 @@ const scriptsIntakePart = {
       return;
     }
     s.readError = "";
+    const revision = s.revision;
     s.step = "reading";
     s.readBusy = true;
     const seq = ++s.requestSeq;
@@ -899,13 +927,13 @@ const scriptsIntakePart = {
     try {
       const body = {
         request_id: "req-" + seq + "-" + Date.now(),
-        revision: s.revision, action: "events",
+        revision, action: "events",
         text: s.text,
         reading: this.intakeConfirmedReading(),
       };
       const { status, data } = await this.intakePost(
         "/api/scripts/intake", body);
-      if (seq !== s.requestSeq) return;
+      if (seq !== s.requestSeq || revision !== s.revision) return;
       if (status !== 200 || !data.events) {
         s.step = s.reading ? "understanding" : "material";
         s.readError = data.error || "整理失败了";
@@ -923,7 +951,7 @@ const scriptsIntakePart = {
       s.step = s.reading ? "understanding" : "material";
       s.readError = error.message;
     } finally {
-      s.readBusy = false;
+      if (seq === s.requestSeq) s.readBusy = false;
     }
   },
 
@@ -1005,8 +1033,10 @@ const scriptsIntakePart = {
       type: event.type || "dialogue",
       text: event.text || "",
       language: event.language === "en" ? "en" : "zh",
-      addition: !!event.addition,
-      included: !event.addition,     /* 补写默认不勾：等作者确认 */
+      original: event.source_text || "",
+      rewritten: !!event.rewritten,
+      addition: !!event.addition || !!event.rewritten,
+      included: !event.addition && !event.rewritten,
       removed: false,
     }));
     const unmapped = (incoming.unmapped || []).map((piece, index) => ({
@@ -1024,16 +1054,7 @@ const scriptsIntakePart = {
   },
 
   intakeTouchEvents() {
-    // 事件稿一变，预检结果就过期了：标过期，并安排一次自动重查。
-    const s = this.intake;
-    if (!s) return;
-    s.validateState = { ok: null, errors: [], checked: false };
     this.intakeTouch();
-    if (this.intakeValidateTimer) clearTimeout(this.intakeValidateTimer);
-    this.intakeValidateTimer = setTimeout(() => {
-      this.intakeValidateTimer = null;
-      if (this.intake && this.intake.step === "events") this.intakeValidate();
-    }, 700);
   },
 
   intakeSetEvent(event, field, value) {
@@ -1166,11 +1187,12 @@ const scriptsIntakePart = {
     // 预检用自己的序号：生成流程内部也会预检（§5 生成前重验），
     // 抢占请求序号会让在途生成作废。
     const seq = ++this.intakeValidateSeq;
+    const revision = s.revision;
     try {
       const { status, data } = await this.intakePost(
         "/api/scripts/intake/validate", {
           request_id: "reqv-" + seq + "-" + Date.now(),
-          revision: s.revision,
+          revision,
           roles, events,
           name: s.form.name, language: s.form.language,
           shot_count: Number(s.form.shot_count) || 0,
@@ -1179,17 +1201,23 @@ const scriptsIntakePart = {
           camera: s.design.camera,
           look: s.design.look, setting: s.design.setting,
           scene: s.design.scene,
-          constraints: (s.design.constraints || "").trim()
-            + ((s.design.constraints || "").trim() && s.storySummary.trim() ? "\n" : "")
-            + (s.storySummary.trim() ? "故事主线：" + s.storySummary.trim() : ""),
+          constraints: this.intakeDirectorConstraints(),
           light: "follow_image", light_text: "",
         });
-      if (seq !== this.intakeValidateSeq) return;
+      if (seq !== this.intakeValidateSeq || revision !== s.revision || this.intake !== s) return;
       if (status !== 200) {
         s.validateState = { ok: false, checked: true,
                             errors: [{ event_index: null,
                                        message: data.error || "预检没有通过" }] };
         return;
+      }
+      const suggested = data.validation.suggested_duration_seconds;
+      if (suggested && data.validation.errors.length === 1 && !s.form.durationChosen
+          && s.form.target_duration_seconds !== suggested) {
+        s.form.target_duration_seconds = suggested;
+        s.durationNote = "按当前事件估算为 " + suggested + " 秒，可手工调整。";
+        this.intakeStash();
+        return this.intakeValidate();
       }
       s.validateState = {
         ok: !!data.validation.ok, checked: true,
@@ -1206,7 +1234,7 @@ const scriptsIntakePart = {
         });
       }
     } catch (error) {
-      if (seq !== this.intakeValidateSeq) return;
+      if (seq !== this.intakeValidateSeq || revision !== s.revision || this.intake !== s) return;
       s.validateState = { ok: false, checked: true,
                           errors: [{ event_index: null,
                                      message: error.message }] };
@@ -1244,18 +1272,8 @@ const scriptsIntakePart = {
 
   /* ---------------- 生成：把确认过的理解组织成 concept --------------- */
 
-  intakeConcept() {
+  intakeReadingContext() {
     const s = this.intake;
-    const parts = [];
-    if (s.text.trim()) parts.push(s.text.trim());
-    // The scene statement goes in as a SCENE: the generator fills the
-    // script's scene field from it, and the English mirror may then
-    // mirror that scene. Without it the model writes an execution
-    // scene the script never had, and the contract refuses the asset
-    // three times in a row (2026-11-15 verification).
-    if (s.design.scene && s.design.scene.trim()) {
-      parts.push("场景：" + s.design.scene.trim());
-    }
     const reading = s.reading;
     const lines = [];
     if (reading) {
@@ -1267,7 +1285,8 @@ const scriptsIntakePart = {
           .map((o) => o.text.trim()).filter(Boolean);
         const proposed = reading.proposed
           .map((p) => p.text.trim()).filter(Boolean);
-        if (observed.length || proposed.length) lines.push("（配图信息，帮助理解故事）");
+        if (observed.length || proposed.length) lines.push(
+          reading.basis === "text" ? "（已核对的文字解读）" : "（已核对的配图信息）");
         observed.forEach((t) => lines.push("- " + t));
         proposed.forEach((t) => lines.push("- 剧情建议：" + t));
       }
@@ -1282,8 +1301,29 @@ const scriptsIntakePart = {
         lines.push("- 图文冲突（作者裁定）：" + c.override.trim());
       }
     });
-    if (lines.length) parts.push(lines.join("\n"));
-    return parts.join("\n\n") || s.text.trim();
+    return lines.join("\n");
+  },
+
+  intakeDirectorConstraints() {
+    const s = this.intake;
+    return [s.design.constraints.trim(),
+      s.storySummary.trim() ? "故事主线：" + s.storySummary.trim() : ""]
+      .filter(Boolean).join("\n");
+  },
+
+  intakeUseSceneObservation(item) {
+    const scene = this.intake.design.scene.trim();
+    const observation = item.text.trim();
+    if (!observation || scene.split("\n").includes(observation)) return;
+    this.intake.design.scene = [scene, observation].filter(Boolean).join("\n");
+    this.intakeTouch();
+  },
+
+  intakeConcept() {
+    const s = this.intake;
+    const scene = s.design.scene.trim();
+    return [s.text.trim(), scene ? "场景：" + scene : "",
+      this.intakeReadingContext()].filter(Boolean).join("\n\n");
   },
 
   async intakeGenerate() {
@@ -1306,7 +1346,10 @@ const scriptsIntakePart = {
         return;
       }
       // 生成前在服务端再验一次（计划 §5：前端标记不能替代校验）。
+      const revision = s.revision;
       await this.intakeValidate();
+      if (this.intake !== s || revision !== s.revision || s.genBusy
+          || !["events", "candidate"].includes(s.step)) return;
       if (!this.intakeValidateOk) {
         backStep = "events";
         s.step = "events";
@@ -1315,10 +1358,6 @@ const scriptsIntakePart = {
       }
       // 一句话摘要进导演要求（U05）：锁定的事件不受影响，模型分镜
       // 归组和写执行描述时以它为准。UI 上说明这个关系。
-      const constraints = (s.design.constraints || "").trim()
-        + ((s.design.constraints || "").trim() && s.storySummary.trim()
-           ? "\n" : "")
-        + (s.storySummary.trim() ? "故事主线：" + s.storySummary.trim() : "");
       body = {
         mode: "script",
         roles: draft.roles.map((r) => ({
@@ -1338,7 +1377,8 @@ const scriptsIntakePart = {
         critic: s.form.critic ? "on" : "off",
         camera: s.design.camera,
         look: s.design.look, setting: s.design.setting,
-        scene: s.design.scene, constraints: constraints,
+        scene: s.design.scene, constraints: this.intakeDirectorConstraints(),
+        material_context: this.intakeReadingContext(),
         light: "follow_image", light_text: "",
       };
     } else {
@@ -1373,6 +1413,11 @@ const scriptsIntakePart = {
     try {
       const { status, data } = await this.intakePost("/api/scripts/auto", body);
       if (seq !== s.requestSeq) return;
+      if (revision !== s.revision) {
+        s.step = s.genFrom;
+        s.genError = "起草条件已修改，请按当前内容重新生成。";
+        return;
+      }
       if (status !== 200) {
         s.step = scriptMode ? "events" : backStep;
         s.genError = data.error || "生成失败了";
@@ -1389,8 +1434,10 @@ const scriptsIntakePart = {
       s.step = scriptMode ? "events" : backStep;
       s.genError = error.message;
     } finally {
-      s.genBusy = false;
-      if (s.timer) { clearInterval(s.timer); s.timer = null; }
+      if (seq === s.requestSeq) {
+        s.genBusy = false;
+        if (s.timer) { clearInterval(s.timer); s.timer = null; }
+      }
     }
   },
 
@@ -1404,6 +1451,10 @@ const scriptsIntakePart = {
     }
     this.applyDraftResult(s.candidate.json, s.candidate.notes, "从图片或文字起草");
     this.intakeLoaded = true;
+    if (s.candidate.editor) {
+      this.recoveredDraft = s.candidate.editor;
+      this.restoreDraft();
+    }
     // script 路径的草稿带着确认稿：编辑器要能说出“你改过确认的事件”。
     const draft = s.eventDraft;
     if (draft && this.intakeVisibleEvents.length) {
@@ -1416,20 +1467,22 @@ const scriptsIntakePart = {
     } else {
       this.intakeConfirmed = null;
     }
-    s.candidate = null;
-    s.step = s.reading ? "understanding" : "material";
+    s.candidate.loaded = true;
     this.intakeOpen = false;
+    this.intakeStash();
   },
 
   applyDraftResult(json, notes, changeNote) {
     this.model = normalizeStoryboardModel(json);
     this.cleaned = json;
+    this.tab = "preview";
     this.draftNotes = notes || [];
     this.jsonDirty = false;
     this.rawText = "";
     this.selected = ""; /* 还没入库：保存后才有名字 */
     this.changeNote = changeNote;
     this.syncDerived();
+    this.adoptGroupingFromShots();
     this.queueValidate();
     this.okMessage = "草稿已生成：检查、修改后按「💾 保存」入库。";
   },
@@ -1452,14 +1505,17 @@ const scriptsIntakePart = {
   async intakeStash() {
     const s = this.intake;
     if (!s) return;
+    const sequence = this.intakeStashSequence = (this.intakeStashSequence || 0) + 1;
     const meta = {
       schema_version: 1, updated_at: Date.now(),
       step: s.step === "reading" || s.step === "generating"
         ? (s.eventDraft ? "events"
            : (s.reading ? "understanding" : "material")) : s.step,
-      flowMode: s.flowMode, textPolicy: s.textPolicy,
+      flowMode: s.flowMode, textPolicy: s.textPolicy, policyChosen: s.policyChosen,
       text: s.text, caption: s.caption,
       hasCaption: s.hasCaption,
+      hasImage: !!s.image,
+      needsCaption: s.needsCaption,
       reading: s.reading ? {
         vision: s.reading.vision, basis: s.reading.basis,
         observed: s.reading.observed, proposed: s.reading.proposed,
@@ -1471,12 +1527,18 @@ const scriptsIntakePart = {
       showDraftChoice: s.showDraftChoice,
       design: s.design,
       form: s.form,
-      candidate: null,   /* 候选不暂存：它要么载入，要么重来 */
+      candidate: s.candidate,
     };
     try {
       // 先图片后元数据：引用了 Blob 的记录发布时，Blob 一定已经在。
-      if (s.image) await idbPut("intake-image", s.imageBlob || null);
-      window.localStorage.setItem(this.intakeStashKey, JSON.stringify(meta));
+      const encoded = JSON.stringify(meta);
+      if (s.image && s.imageBlob !== s.stashedImageBlob) {
+        const blob = s.imageBlob;
+        await idbPut("intake-image", blob);
+        if (sequence !== this.intakeStashSequence) return;
+        s.stashedImageBlob = blob;
+      }
+      window.localStorage.setItem(this.intakeStashKey, encoded);
       s.stashFailed = false;
     } catch {
       // 配额满了、隐私模式、IDB 坏了：页面照常工作，只是不承诺恢复。
@@ -1509,8 +1571,10 @@ const scriptsIntakePart = {
     s.text = meta.text || "";
     s.flowMode = meta.flowMode === "guided" ? "guided" : "direct";
     s.textPolicy = meta.textPolicy === "keep" ? "keep" : "adapt";
+    s.policyChosen = !!meta.policyChosen;
     s.caption = meta.caption || "";
     s.hasCaption = !!meta.hasCaption;
+    s.needsCaption = !!meta.needsCaption;
     s.reading = meta.reading || null;
     if (meta.eventDraft && Array.isArray(meta.eventDraft.events)) {
       s.eventDraft = meta.eventDraft;
@@ -1522,8 +1586,11 @@ const scriptsIntakePart = {
     }
     if (meta.design) s.design = Object.assign(s.design, meta.design);
     s.form = Object.assign(s.form, meta.form || {});
-    s.step = s.eventDraft ? "events"
-      : (meta.reading ? "understanding" : "material");
+    s.candidate = meta.candidate && meta.candidate.json ? meta.candidate : null;
+    if (s.candidate) s.candidate.revision = s.revision;
+    s.step = s.candidate ? "candidate"
+      : (meta.step === "material" ? "material"
+         : (s.eventDraft ? "events" : (meta.reading ? "understanding" : "material")));
     // 恢复完成就自己预检（F04）：主按钮从“预检中…”走到可生成或
     // 明确错误，不需要用户去找“重新预检”。
     if (s.step === "events") this.intakeValidate();
@@ -1535,18 +1602,23 @@ const scriptsIntakePart = {
       }));
     }
     // 图片单独住：丢失了就明说，文字部分照常回来。
+    const expectsImage = meta.hasImage ?? (meta.reading?.basis === "image");
     try {
-      const blob = await idbGet("intake-image");
+      const blob = meta.hasImage === false ? null : await idbGet("intake-image");
       if (blob instanceof Blob) {
         s.imageBlob = blob;
+        s.stashedImageBlob = blob;
         s.imageDataUrl = await blobToDataUrl(blob);
         s.image = { name: "暂存的图片", width: 0, height: 0,
                     bytes: blob.size, key: "intake-image" };
-      } else if (s.reading) {
+      } else if (expectsImage) {
         s.readError = "暂存的图片没能恢复（图没了），文字和理解还在；需要的话重新放一张。";
       }
     } catch {
-      if (s.reading) s.readError = "暂存的图片没能恢复（图没了），文字和理解还在。";
+      if (expectsImage) s.readError = "暂存的图片没能恢复（图没了），文字和理解还在。";
+    }
+    if (this.intake === s && s.candidate && s.candidate.loaded && !this.isDirty) {
+      this.intakeLoadCandidate();
     }
   },
 
@@ -1557,6 +1629,7 @@ const scriptsIntakePart = {
   },
 
   async intakeClearStash() {
+    this.intakeStashSequence = (this.intakeStashSequence || 0) + 1;
     try { window.localStorage.removeItem(this.intakeStashKey); } catch { /* 同上 */ }
     try { await idbDel("intake-image"); } catch { /* 同上 */ }
   },

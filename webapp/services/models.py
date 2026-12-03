@@ -169,6 +169,10 @@ def _options(registry: dict, class_type: str, input_name: str) -> list:
     first = spec[0] if isinstance(spec, (list, tuple)) and spec else spec
     if isinstance(first, (list, tuple)):
         return [str(item) for item in first]
+    if first == "COMBO" and isinstance(spec, (list, tuple)) and len(spec) > 1:
+        details = spec[1]
+        if isinstance(details, dict) and isinstance(details.get("options"), list):
+            return [str(item) for item in details["options"]]
     return []
 
 
@@ -224,6 +228,27 @@ def discover(graph: dict = None) -> dict:
 # --------------------------------------------------------------------------- #
 # the settings the page sends
 # --------------------------------------------------------------------------- #
+
+def readiness(graph: dict) -> dict:
+    registry = comfy.object_info()
+    if not registry:
+        return {"ok": False, "errors": ["无法读取 ComfyUI 的节点和模型。请先确认服务已启动。"]}
+    errors = []
+    missing = sorted({node["class_type"] for node in graph.values()} - registry.keys())
+    if missing:
+        errors.append("缺少节点：" + "、".join(missing) + "。请检查插件安装和启动日志。")
+    for key, slot in slots(graph).items():
+        if key not in MODEL_SLOTS:
+            continue
+        class_type = graph[slot["node_id"]]["class_type"]
+        if class_type not in registry:
+            continue
+        choices = _options(registry, class_type, slot["input"])
+        if str(slot["current"]) not in choices:
+            errors.append("%s不可用：%s。请安装匹配的模型或在渲染设置中选择可用项。"
+                          % (SLOT_LABELS.get(key, key), slot["current"]))
+    return {"ok": not errors, "errors": errors}
+
 
 def normalize(settings: dict) -> dict:
     """The author's choices, cleaned and typed.

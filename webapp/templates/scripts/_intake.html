@@ -1,17 +1,17 @@
       <!-- 从图片或文字起草（intake 计划的主入口） -->
-      <template x-if="intakeOpen">
+      <template x-if="intakeOpen && intake">
         <div class="card intake-card">
           <div class="card-head">
             <h3>✨ 从图片或文字起草</h3>
             <div class="panel-head-actions">
               <!-- U07：当前用的是谁、能不能看图，起草前就说清 -->
               <span class="muted small" x-show="intake.modelInfo && intake.modelInfo.configured"
-                    :title="'当前平台 ' + intake.modelInfo.key"
-                    x-text="'模型：' + intake.modelInfo.name
-                      + (intake.modelInfo.model ? ' · ' + intake.modelInfo.model : '')"></span>
+                    :title="intake.modelInfo ? '当前平台 ' + intake.modelInfo.key : ''"
+                    x-text="intake.modelInfo ? '模型：' + intake.modelInfo.name
+                      + (intake.modelInfo.model ? ' · ' + intake.modelInfo.model : '') : ''"></span>
               <span class="muted small" x-show="intake.reading && intake.reading.vision"
-                    x-text="intake.reading.vision === 'supported' ? '（已能看图）'
-                      : intake.reading.vision === 'unsupported' ? '（此平台看不了图，可补图注）' : ''"></span>
+                    x-text="intake.reading?.vision === 'supported' ? '（已能看图）'
+                      : intake.reading?.vision === 'unsupported' ? '（此平台看不了图，可补图注）' : ''"></span>
               <span class="badge warn" x-show="!intake.modelInfo">未配置大模型</span>
               <a class="btn" x-show="!intake.modelInfo" href="/llm"
                  title="去大模型页选平台配 Key；素材在起草卡里等你">⚙️ 去设置</a>
@@ -24,7 +24,7 @@
             </div>
           </div>
           <p class="muted small" style="margin: 0 0 8px" x-show="intake.modelInfo && !intake.modelInfo.configured">
-            当前平台（<span x-text="intake.modelInfo.name"></span>）还没配 Key：
+            当前平台（<span x-text="intake.modelInfo?.name"></span>）还没配 Key：
             <a href="/llm">去大模型页配置</a>，素材都还在。
           </p>
 
@@ -48,35 +48,27 @@
             </label>
 
             <div class="intake-policy">
-              <span class="small"><strong>生成方式</strong></span>
+              <span class="small"><strong>起草方式</strong></span>
               <div class="filter-bar">
                 <button class="pill" type="button"
-                        :class="{ active: intake.flowMode === 'direct' }"
-                        @click="intake.flowMode = 'direct'; intakeTouch()">直接出一版</button>
-                <button class="pill" type="button"
-                        :class="{ active: intake.flowMode === 'guided' }"
-                        @click="intake.flowMode = 'guided'; intakeTouch()">一起设计</button>
-              </div>
-              <p class="muted small" style="margin: 2px 0 0"
-                 x-text="intake.flowMode === 'direct'
-                   ? '一次生成完整草稿，检查后再改。'
-                   : '先整理角色和事件，逐条确认后按确认稿生成。'"></p>
-            </div>
-
-            <div class="intake-policy">
-              <span class="small"><strong>文字规则</strong></span>
-              <div class="filter-bar">
-                <button class="pill" type="button"
-                        :class="{ active: intake.textPolicy === 'adapt' }"
-                        @click="intake.textPolicy = 'adapt'; intake.policyChosen = true; intakeTouch()">允许改编</button>
-                <button class="pill" type="button"
+                        :aria-pressed="intake.textPolicy === 'keep'"
                         :class="{ active: intake.textPolicy === 'keep' }"
-                        @click="intake.textPolicy = 'keep'; intake.policyChosen = true; intakeTouch()">保留原台词</button>
+                        @click="intakeChoosePath('keep')">保留原台词</button>
+                <button class="pill" type="button"
+                        :aria-pressed="intake.flowMode === 'guided' && intake.textPolicy !== 'keep'"
+                        :class="{ active: intake.flowMode === 'guided' && intake.textPolicy !== 'keep' }"
+                        @click="intakeChoosePath('guided')">一起设计</button>
+                <button class="pill" type="button"
+                        :aria-pressed="!intakeNeedsEvents"
+                        :class="{ active: !intakeNeedsEvents }"
+                        @click="intakeChoosePath('adapt')">允许改编</button>
               </div>
               <p class="muted small" style="margin: 2px 0 0"
-                 x-text="intake.textPolicy === 'adapt'
-                   ? 'AI 可调整情节和台词。'
-                   : '已确认的事件逐字进入成片剧本：模型只分镜和配执行描述，不改你的字。'"></p>
+                 x-text="intake.textPolicy === 'keep'
+                   ? '对照原文确认台词，确认后逐字分镜。'
+                   : intake.flowMode === 'guided'
+                     ? '先整理角色和事件，逐条确认后再生成。'
+                     : '允许调整情节和台词，直接生成一版草稿。'"></p>
               <p class="muted small" x-show="intake.policyChosen === false && intake.textPolicy === 'keep'">
                 已识别 <span x-text="intake.policyHintLines || 0"></span> 行角色事件，预选了「保留原台词」；不合适就换。
               </p>
@@ -262,7 +254,7 @@
           <!-- 理解确认：改过即确认。candidate 生成期间也保持可见。 -->
           <template x-if="intake.reading && ['understanding', 'generating', 'candidate'].includes(intake.step)">
             <div class="intake-reading">
-              <h4 class="editor-sub">图片理解（检查并修改；改过的就是你的确认稿）</h4>
+              <h4 class="editor-sub" x-text="intake.image ? '核对图片理解' : '核对素材理解'"></h4>
               <p class="muted small" x-show="intake.reading.basis === 'caption'">
                 当前理解根据你提供的图注（人工来源）。
               </p>
@@ -274,6 +266,8 @@
                     <textarea class="input" rows="1" x-model="item.text"
                               @change="intakeTouch()"
                               :aria-label="'图中可见 第' + (index + 1) + '条'"></textarea>
+                    <button class="btn" type="button" :disabled="!item.text.trim()"
+                            @click="intakeUseSceneObservation(item)">加入场景说明</button>
                     <button class="btn" type="button"
                             @click="intakeRemoveItem('observed', item.id)"
                             :aria-label="'删除图中可见 第' + (index + 1) + '条'">删</button>
@@ -327,6 +321,15 @@
             </div>
           </template>
 
+          <details x-show="['understanding', 'events', 'generating', 'candidate'].includes(intake.step)
+                           && (intake.text.trim() || intake.image)" class="intake-group">
+            <summary>查看原始素材</summary>
+            <figure class="intake-preview" x-show="intake.image">
+              <img :src="intake.imageDataUrl || null" alt="原始素材图">
+            </figure>
+            <p class="small" style="white-space: pre-wrap" x-text="intake.text"></p>
+          </details>
+
           <!-- 事件稿：角色卡 + 事件行 + 未分配片段 + 整体设计 + 预检 -->
           <template x-if="intake.step === 'events' && intake.eventDraft">
             <div class="intake-events">
@@ -373,6 +376,11 @@
                       <option value="center">中间</option>
                       <option value="right">右侧</option>
                     </select>
+                    <label class="inline-check" x-show="role.presence === 'on_screen'">
+                      <input type="checkbox" x-model="role.initially_visible"
+                             @change="intakeTouchEvents()">
+                      开场已在画面
+                    </label>
                     <input class="input intake-role-voice" x-model="role.voice"
                            @change="intakeTouchEvents()"
                            placeholder="声音说明（可选）"
@@ -438,11 +446,13 @@
                               @click="intakeRemoveEvent(index)"
                               :aria-label="'删除事件 ' + (index + 1)">删</button>
                     </div>
+                    <p class="muted small" x-show="event.original"
+                       x-text="'原文：' + (event.original || '')"></p>
                     <label class="inline-check intake-addition-check"
                            x-show="event.addition">
                       <input type="checkbox" :checked="event.included"
                              @change="intakeToggleAddition(event)">
-                      补写，确认采用
+                      <span x-text="event.rewritten ? '改写了原文，确认采用当前台词' : '补写，确认采用'"></span>
                     </label>
                     <p class="err small intake-event-error"
                        x-show="intakeEventError(index)"
@@ -550,7 +560,7 @@
             <label class="field">
               <span>场景说明（这幕发生在哪，画面里看得见的环境；可选，但有图时强烈建议写）</span>
               <textarea class="input" rows="2" x-model="intake.design.scene"
-                        @change="intakeTouch()"
+                        @input="intakeTouch()"
                         aria-label="场景说明"
                         placeholder="例如：城市街边的人行道，午后。"></textarea>
             </label>
@@ -558,7 +568,7 @@
             <label class="field">
               <span>一句话故事摘要（引导路径会作为导演要求的一部分传给生成；已确认的事件不受影响）</span>
               <textarea class="input" rows="2" x-model="intake.storySummary"
-                        @change="intakeTouch()"
+                        @input="intakeTouch()"
                         aria-label="一句话故事摘要"
                         placeholder="例如：两个陌生人在天台偶遇，互相说出了不敢说的话。"></textarea>
             </label>
@@ -592,7 +602,7 @@
                 <span>目标时长（秒）</span>
                 <input class="input" type="number" min="1" max="600" step="0.1"
                        x-model.number="intake.form.target_duration_seconds"
-                       @change="intakeTouch()">
+                       @change="intake.form.durationChosen = true; intake.durationNote = ''; intakeTouch()">
               </label>
               <label class="field">
                 <span>配音模式</span>
@@ -602,6 +612,7 @@
                 </select>
               </label>
             </div>
+            <p class="muted small" x-show="intake.durationNote" x-text="intake.durationNote"></p>
             <label class="inline-check">
               <input type="checkbox" x-model="intake.form.critic" @change="intakeTouch()">
               生成后让 LLM 复核连续性（多一次调用）
@@ -618,6 +629,7 @@
             可以取消等待；取消后服务器的调用可能已经产生费用。
           </p>
 
+          {% from "scripts/_storyboard_cards.html" import storyboard_cards %}
           <!-- 候选结果：先看清楚，再决定要不要盖进编辑器 -->
           <template x-if="intake.step === 'candidate' && intake.candidate">
             <div class="intake-candidate">
@@ -630,6 +642,7 @@
                  x-show="isDirty || intake.candidate.revision !== intake.revision">
                 编辑器里有未保存的改动，或生成之后素材又改过：载入会以这份草稿为准。
               </p>
+              {{ storyboard_cards('storyboardPreview(intake.candidate.json).shots', 'candidate-shot-') }}
             </div>
           </template>
 
@@ -647,6 +660,8 @@
             <button class="btn" type="button" x-show="intakeSecondary"
                     @click="intakeSecondary && intakeSecondary.run()"
                     x-text="intakeSecondary ? intakeSecondary.label : ''"></button>
+            <button class="btn" type="button" x-show="intake.step === 'candidate'"
+                    @click="intake.step = 'material'; intakeTouch()">返回修改素材</button>
           </div>
         </div>
       </template>

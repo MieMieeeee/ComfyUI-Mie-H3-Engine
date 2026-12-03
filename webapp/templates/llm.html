@@ -84,7 +84,8 @@
             <td>
               <button class="btn" type="button" @click="test(p)"
                       :aria-label="'测试 ' + p.name + ' 的连接'"
-                      :disabled="p.busy" x-text="p.busy ? '测试中…' : '测试连接'"></button>
+                      :aria-busy="p.busy ? 'true' : 'false'"
+                      :disabled="p.busy === true" x-text="p.busy ? '测试中…' : '测试连接'"></button>
               <button class="btn subtle" type="button" @click="makeCurrent(p)"
                       :aria-label="'把 ' + p.name + ' 设为当前平台'"
                       x-show="!p.current">设为当前</button>

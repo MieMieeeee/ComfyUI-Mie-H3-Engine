@@ -463,6 +463,51 @@ textarea.input.code {
   padding: 9px 12px; margin-bottom: 10px; background: var(--bg-input);
 }
 .shot-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.storyboard-shot { padding: 12px 14px; }
+.storyboard-shot .shot-head { flex-wrap: wrap; margin-bottom: 10px; }
+.storyboard-shot h4 { margin: 0; font-size: 15px; }
+.storyboard-shot h5 { margin: 0 0 5px; color: var(--text-secondary); font-size: 12px; }
+.shot-cast { margin-bottom: 12px; }
+.shot-cast p { margin: 0; }
+.shot-cast-list, .shot-events { margin: 0; padding: 0; list-style: none; }
+.shot-cast-list { display: flex; gap: 6px; flex-wrap: wrap; }
+.shot-event-text { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.script-other-actions { position: relative; }
+.script-other-actions[open] > .panel-head-actions {
+  position: absolute; z-index: 4; right: 0; top: calc(100% + 5px);
+  padding: 6px; background: var(--bg-input); border: 1px solid var(--border-default);
+  border-radius: 8px; white-space: nowrap;
+}
+.script-conversation { min-width: 0; }
+.script-chat-log {
+  max-height: min(46vh, 520px); overflow: auto; display: flex;
+  flex-direction: column; gap: 10px; padding: 10px 2px; margin-bottom: 12px;
+}
+.script-chat-log > p { margin: 0; }
+.script-chat-turn {
+  align-self: flex-start; max-width: min(92%, 68ch); padding: 9px 12px;
+  background: var(--bg-input); border: 1px solid var(--border-subtle);
+  border-radius: 9px; overflow-wrap: anywhere;
+}
+.script-chat-turn > div { white-space: pre-wrap; }
+.script-chat-turn.chat-author { align-self: flex-end; background: var(--color-info-bg); }
+.script-chat-turn strong { display: block; margin-bottom: 3px; }
+.script-chat-compose .panel-head-actions { margin-top: 6px; }
+.script-chat-upload { position: relative; cursor: pointer; }
+.script-chat-upload input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.script-chat-upload:focus-within { outline: 2px solid currentColor; outline-offset: 2px; }
+.script-chat-actions { margin: 12px 0; }
+.script-chat-preview { margin-top: 14px; }
+.production-picker { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.production-picker .field { margin: 0; width: min(340px, 100%); }
+.production-layout { grid-template-columns: minmax(0, 1fr) minmax(300px, 370px); }
+.production-check { padding: 10px 0; margin-top: 10px; border-top: 1px solid var(--border-subtle); }
+.production-check p { margin: 5px 0; }
+.production-check button { margin-top: 5px; }
+@media (max-width: 900px) {
+  .production-layout { grid-template-columns: minmax(0, 1fr); }
+}
 .row-tools { margin-left: auto; }
 .event-line {
   display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
@@ -535,16 +580,11 @@ textarea.input.code {
 .btn.star.starred { color: var(--color-warning); }
 .btn.star:hover { color: var(--color-warning); }
 
-/* 剧本内容速览：让作者在制作页就能核对挑对了没有。 */
+/* 制作页的编译详情。 */
 .shot-brief {
   padding: 8px 0; border-top: 1px solid var(--border-subtle);
 }
-.event-brief {
-  display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
-  padding: 2px 0; font-size: 13px;
-}
-.event-brief > span:last-child { min-width: 0; overflow-wrap: anywhere; }
-.script-facts { display: flex; gap: 14px; flex-wrap: wrap; }
+.script-facts { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
 
 /* 渲染风险的一行：诊断、位置，和"照着改"的动作。 */
 .risk-row {

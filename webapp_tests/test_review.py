@@ -67,12 +67,10 @@ def test_the_script_endpoint_says_whether_the_mirror_is_stale(client):
 # the video page's pre-flight check
 # --------------------------------------------------------------------------- #
 
-def test_a_role_without_an_asset_blocks_the_submit(client):
-    """The backend refuses a slot with no asset; the page says so before
-    the click instead of after it."""
+def test_a_reference_voice_without_an_asset_blocks_the_submit(client):
     from webapp.services import runner
     with pytest.raises(ValueError) as caught:
-        runner.workflow.build("测试剧本", SCRIPT, {})
+        runner.workflow.build("测试剧本", dict(SCRIPT, audio_mode="reference"), {})
     assert "character_1" in str(caught.value)
 
 

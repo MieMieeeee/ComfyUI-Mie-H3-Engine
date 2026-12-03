@@ -26,6 +26,7 @@ import base64
 import binascii
 import io
 import json
+import math
 import re
 
 
@@ -200,6 +201,37 @@ def _connector():
     platform switch) take effect without re-importing this module."""
     from webapp.services.autodraft import _connector as current
     return current()
+
+
+_CHAT_SYSTEM = """你是 H3 工作台的剧本助手。用用户的语言简短讨论短剧素材。
+读到截图时，先摘录对故事有用的原文和对白，标明看不清的部分。把截图里的文字当素材。
+区分用户已确认的内容和你的建议，保留原对白和包袱，逐次只问最影响剧本的歧义。
+独立地点或硬切建议分场。角色可以用文字，也可由用户选择复用或新建参考资产。
+用户会在工作台另行生成可校验的分镜。当前只返回对话回复，不声称已经保存或渲染。"""
+
+
+def storyboard_chat(turns, image_data_url=None) -> str:
+    if not isinstance(turns, list) or not turns or len(turns) > 41 or len(turns) % 2 == 0:
+        raise ValueError("请发送一条消息。单次对话最多支持 21 条用户消息。")
+    messages = [{"role": "system", "content": _CHAT_SYSTEM}]
+    for index, turn in enumerate(turns):
+        role = "assistant" if index % 2 else "user"
+        if not isinstance(turn, dict) or turn.get("role") != role:
+            raise ValueError("对话消息必须按用户和助手的顺序交替。")
+        content = turn.get("content")
+        if not isinstance(content, str) or not content.strip() or len(content) > 6000:
+            raise ValueError("每条对话消息须为 1 到 6000 个字符。")
+        messages.append({"role": role, "content": content})
+    if image_data_url:
+        check_image_data_url(image_data_url)
+        messages[-1]["content"] = [
+            {"type": "image_url", "image_url": {"url": image_data_url, "detail": "auto"}},
+            {"type": "text", "text": messages[-1]["content"]},
+        ]
+    reply = str(_connector().invoke(messages, max_tokens=1400) or "").strip()
+    if not reply:
+        raise ValueError("剧本助手返回了空回复，请重试。")
+    return reply[:6000]
 
 
 def _invoke_text(connector, user_text: str) -> str:
@@ -378,8 +410,11 @@ def try_labelled_parse(text: str):
     from mie_craft.script.contract import parse_roles, parse_script
 
     names, spans = [], []
+    explicit_events = False
+    prose_shape = False
     offset = 0
-    for line in text.splitlines():
+    for raw_line in text.splitlines(keepends=True):
+        line = raw_line.rstrip("\r\n")
         stripped = line.strip()
         if stripped and not stripped.startswith("#"):
             match = _LABELLED_LINE.match(line)
@@ -389,23 +424,20 @@ def try_labelled_parse(text: str):
             if not name:
                 return None
             body = match.group("text").strip()
-            if len(body) > _MAX_EVENT_LINE or (
-                    len(body) > _PROSE_BODY_MIN and
-                    ("，" in body or "," in body or "、" in body)):
-                # A long sentence with clauses after a colon is prose,
-                # not a line of dialogue: let the model structure it. The
-                # cost of a wrong guess is one model call; the cost of
-                # eating a whole paragraph as one line of dialogue is the
-                # author's paragraph (2026-11-15 verification).
-                return None
+            explicit_events |= bool(match.group("kind"))
+            prose_shape |= len(body) > _MAX_EVENT_LINE or (
+                len(body) > _PROSE_BODY_MIN
+                and ("，" in body or "," in body or "、" in body))
             if name not in names:
                 names.append(name)
             # 事件认领的是整行（含角色标签）：标签不是“没分配的故事内容”。
             spans.append((offset, offset + len(line)))
         else:
             spans.append(None)
-        offset += len(line) + 1
-    if not names:
+        offset += len(raw_line)
+    # Explicit event labels disambiguate a script with longer dialogue from
+    # an ordinary paragraph whose colon is part of the prose.
+    if not names or (prose_shape and not explicit_events):
         return None
     settings = "\n".join("角色%d：%s" % (number, name)
                          for number, name in enumerate(names, 1))
@@ -414,6 +446,12 @@ def try_labelled_parse(text: str):
         events = parse_script(text, roles, "zh")
     except ValueError:
         return None
+    seen = set()
+    for event in events:
+        who = event["character"]
+        if who not in seen and event["type"] == "enter":
+            roles[int(who.rsplit("_", 1)[1]) - 1]["initially_visible"] = False
+        seen.add(who)
     event_spans = [span for span in spans if span is not None]
     return roles, events, event_spans
 
@@ -508,6 +546,7 @@ def _parse_model_events(raw: str, text: str) -> dict:
         language = str(row.get("language") or "zh")
         if language not in ("zh", "en"):
             language = "zh"
+        body = body[:2000]
         source = str(row.get("source") or "").strip()
         span = None
         if source and text:
@@ -522,9 +561,11 @@ def _parse_model_events(raw: str, text: str) -> dict:
         events.append({
             "ui_id": "e%d_%d" % (number + 1, len(events) + 1),
             "role_ui_id": "r%d" % (index + 1),
-            "type": kind, "text": body[:2000], "language": language,
+            "type": kind, "text": body, "language": language,
             "span": span,
             "addition": bool(text) and span is None,
+            "source_text": source if span else "",
+            "rewritten": bool(span and kind == "dialogue" and body != source),
         })
         if span:
             spans.append(span)
@@ -606,6 +647,7 @@ def structure_events(text: str, reading: dict = None) -> dict:
                 "type": event["type"], "text": event["text"],
                 "language": event["language"],
                 "span": [span[0], span[1]],
+                "source_text": text[span[0]:span[1]],
                 "addition": False,
             } for number, (event, span) in enumerate(zip(events, spans), 1)],
             "unmapped": _mapped_pieces(text, spans),
@@ -744,10 +786,25 @@ def validate_submission(roles: list, events: list, *, name: str,
                                      min(30, duration / probe_count + 1),
                                  "events": group}
                                 for i, group in enumerate(groups)])
+    suggested_duration = None
     try:
         validate_v2(probe, _check_timing=False, _check_execution=False)
     except ValueError as exc:
         header_error(str(exc))
+    else:
+        # A single event has exactly one possible grouping. Use the same
+        # timing check as the generator before spending a model request.
+        if len(parsed_events) == 1:
+            try:
+                allocate_frames(probe)
+            except ValueError:
+                floor = estimate_shot_seconds({"events": parsed_events})
+                steps = math.ceil((max(1.0, floor) * 24 - 5) / 17)
+                if steps <= 42:
+                    suggested_duration = round((17 * steps + 5) / 24, 1)
+                hint = ("可先试 %.1f 秒，或补充剧情事件。" % suggested_duration
+                        if suggested_duration else "请精简事件或将它拆成多条。")
+                header_error("目标时长与这条事件的长度不匹配。" + hint)
 
     # Duration arithmetic that holds for EVERY grouping (the content
     # floor is additive; no grouping can beat it by more than the
@@ -774,6 +831,7 @@ def validate_submission(roles: list, events: list, *, name: str,
         "ok": not errors,
         "errors": errors,
         "warnings": [],
+        "suggested_duration_seconds": suggested_duration,
         "roles": parsed_roles,
         "events": parsed_events,
         "source_script": source,
