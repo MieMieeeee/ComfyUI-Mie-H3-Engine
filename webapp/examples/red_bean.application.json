@@ -1,0 +1,588 @@
+{
+  "schema": "mie.h3.script-application.v1",
+  "script": {
+    "version": 2,
+    "name": "红豆派_五幕联调",
+    "language": "zh",
+    "roles": [
+      {
+        "id": "character_1",
+        "name": "点餐顾客",
+        "presence": "on_screen",
+        "initially_visible": true,
+        "position": "center",
+        "voice": ""
+      },
+      {
+        "id": "character_2",
+        "name": "插队大姐",
+        "presence": "on_screen",
+        "initially_visible": true,
+        "position": "left",
+        "voice": ""
+      },
+      {
+        "id": "character_3",
+        "name": "服务员",
+        "presence": "on_screen",
+        "initially_visible": true,
+        "position": "right",
+        "voice": ""
+      }
+    ],
+    "camera": {
+      "framing": "medium_shot",
+      "movement": "locked",
+      "perspective": "observer"
+    },
+    "look": "手工微缩喜剧",
+    "setting": "面包店柜台",
+    "constraints": "柜台三人的相对大小和站位保持一致。幻想里只有点餐顾客开口。",
+    "target_duration_seconds": 25.125,
+    "continuation_overlap_frames": 0,
+    "audio_mode": "reference",
+    "source_script": "character_2 action：站在原位，抬起下巴抢先喊。\ncharacter_2 dialogue：两个红豆派，快点我赶时间。\ncharacter_1 action：闭着嘴侧目看向插队大姐。\ncharacter_3 action：双手扶着柜台，看向插队大姐。\ncharacter_3 dialogue：不好意思，是这位女士先来的，请您排队。\ncharacter_2 action：安静下来，双脚留在原位。\ncharacter_1 action：看向红豆派。\ncharacter_1 action：瞪大眼睛，得意地笑，伸手揽向整盘红豆派。\ncharacter_1 dialogue：直接全买走\ncharacter_1 action：抬眼看向服务员。\ncharacter_1 dialogue：红豆派还有几个？\ncharacter_3 dialogue：九十五个。\ncharacter_1 action：惊讶地眨眼，愣在原地。\ncharacter_2 action：站在原位，安静等候。\ncharacter_1 action：眉头紧锁，双肩垂下。\ncharacter_1 dialogue：这么多……怎么办？\ncharacter_1 action：停顿一下，眼睛一亮，挺直肩膀。\ncharacter_1 dialogue：有了！\ncharacter_1 action：身体不动，转头看向左边的插队大姐，忍住笑。\ncharacter_1 dialogue：听见没有还有这么多，急什么。\ncharacter_2 action：尴尬地眨眼。\ncharacter_3 action：留在柜台后，安静看着两位顾客。",
+    "event_locations": {
+      "event_001": {
+        "name": "面包店柜台",
+        "en": "the bakery counter with a tall window on the left and a curved glass display on the right",
+        "blocking": {
+          "点餐顾客": "点单口，面向柜台",
+          "插队大姐": "顾客左后方一位，面向服务员",
+          "服务员": "画面右侧柜台内，面向两位顾客"
+        },
+        "id": "bakery"
+      },
+      "event_008": {
+        "name": "点餐顾客的幻想",
+        "en": "an imagined stage with a warm spotlight, plum curtains and a tray of red bean pies",
+        "blocking": {
+          "点餐顾客": "单人正面居中，面前有一盘红豆派"
+        },
+        "kind": "fantasy",
+        "id": "fantasy"
+      },
+      "event_010": {
+        "name": "面包店柜台",
+        "en": "the bakery counter with a tall window on the left and a curved glass display on the right",
+        "blocking": {
+          "点餐顾客": "点单口，面向柜台",
+          "插队大姐": "顾客左后方一位，面向服务员",
+          "服务员": "画面右侧柜台内，面向两位顾客"
+        },
+        "id": "bakery"
+      },
+      "event_015": {
+        "name": "点餐顾客的幻想",
+        "en": "an imagined stage with a warm spotlight, plum curtains and a tray of red bean pies",
+        "blocking": {
+          "点餐顾客": "单人正面居中，面前有一盘红豆派"
+        },
+        "kind": "fantasy",
+        "id": "fantasy"
+      },
+      "event_019": {
+        "name": "面包店柜台",
+        "en": "the bakery counter with a tall window on the left and a curved glass display on the right",
+        "blocking": {
+          "点餐顾客": "点单口，面向柜台",
+          "插队大姐": "顾客左后方一位，面向服务员",
+          "服务员": "画面右侧柜台内，面向两位顾客"
+        },
+        "id": "bakery"
+      }
+    },
+    "shots": [
+      {
+        "id": "scene_01",
+        "duration_seconds": 7.291666666666667,
+        "events": [
+          {
+            "id": "event_001",
+            "type": "action",
+            "character": "character_2",
+            "text": "站在原位，抬起下巴抢先喊。",
+            "language": "zh"
+          },
+          {
+            "id": "event_002",
+            "type": "dialogue",
+            "character": "character_2",
+            "text": "两个红豆派，快点我赶时间。",
+            "language": "zh"
+          },
+          {
+            "id": "event_003",
+            "type": "action",
+            "character": "character_1",
+            "text": "闭着嘴侧目看向插队大姐。",
+            "language": "zh"
+          },
+          {
+            "id": "event_004",
+            "type": "action",
+            "character": "character_3",
+            "text": "双手扶着柜台，看向插队大姐。",
+            "language": "zh"
+          },
+          {
+            "id": "event_005",
+            "type": "dialogue",
+            "character": "character_3",
+            "text": "不好意思，是这位女士先来的，请您排队。",
+            "language": "zh"
+          },
+          {
+            "id": "event_006",
+            "type": "action",
+            "character": "character_2",
+            "text": "安静下来，双脚留在原位。",
+            "language": "zh"
+          },
+          {
+            "id": "event_007",
+            "type": "action",
+            "character": "character_1",
+            "text": "看向红豆派。",
+            "language": "zh"
+          }
+        ]
+      },
+      {
+        "id": "scene_02",
+        "duration_seconds": 3.75,
+        "events": [
+          {
+            "id": "event_008",
+            "type": "action",
+            "character": "character_1",
+            "text": "瞪大眼睛，得意地笑，伸手揽向整盘红豆派。",
+            "language": "zh"
+          },
+          {
+            "id": "event_009",
+            "type": "dialogue",
+            "character": "character_1",
+            "text": "直接全买走",
+            "language": "zh"
+          }
+        ]
+      },
+      {
+        "id": "scene_03",
+        "duration_seconds": 5.166666666666667,
+        "events": [
+          {
+            "id": "event_010",
+            "type": "action",
+            "character": "character_1",
+            "text": "抬眼看向服务员。",
+            "language": "zh"
+          },
+          {
+            "id": "event_011",
+            "type": "dialogue",
+            "character": "character_1",
+            "text": "红豆派还有几个？",
+            "language": "zh"
+          },
+          {
+            "id": "event_012",
+            "type": "dialogue",
+            "character": "character_3",
+            "text": "九十五个。",
+            "language": "zh"
+          },
+          {
+            "id": "event_013",
+            "type": "action",
+            "character": "character_1",
+            "text": "惊讶地眨眼，愣在原地。",
+            "language": "zh"
+          },
+          {
+            "id": "event_014",
+            "type": "action",
+            "character": "character_2",
+            "text": "站在原位，安静等候。",
+            "language": "zh"
+          }
+        ]
+      },
+      {
+        "id": "scene_04",
+        "duration_seconds": 4.458333333333333,
+        "events": [
+          {
+            "id": "event_015",
+            "type": "action",
+            "character": "character_1",
+            "text": "眉头紧锁，双肩垂下。",
+            "language": "zh"
+          },
+          {
+            "id": "event_016",
+            "type": "dialogue",
+            "character": "character_1",
+            "text": "这么多……怎么办？",
+            "language": "zh"
+          },
+          {
+            "id": "event_017",
+            "type": "action",
+            "character": "character_1",
+            "text": "停顿一下，眼睛一亮，挺直肩膀。",
+            "language": "zh"
+          },
+          {
+            "id": "event_018",
+            "type": "dialogue",
+            "character": "character_1",
+            "text": "有了！",
+            "language": "zh"
+          }
+        ]
+      },
+      {
+        "id": "scene_05",
+        "duration_seconds": 4.458333333333333,
+        "events": [
+          {
+            "id": "event_019",
+            "type": "action",
+            "character": "character_1",
+            "text": "身体不动，转头看向左边的插队大姐，忍住笑。",
+            "language": "zh"
+          },
+          {
+            "id": "event_020",
+            "type": "dialogue",
+            "character": "character_1",
+            "text": "听见没有还有这么多，急什么。",
+            "language": "zh"
+          },
+          {
+            "id": "event_021",
+            "type": "action",
+            "character": "character_2",
+            "text": "尴尬地眨眼。",
+            "language": "zh"
+          },
+          {
+            "id": "event_022",
+            "type": "action",
+            "character": "character_3",
+            "text": "留在柜台后，安静看着两位顾客。",
+            "language": "zh"
+          }
+        ]
+      }
+    ],
+    "execution": {
+      "look": "Handcrafted miniature comedy.",
+      "setting": "Bakery counter.",
+      "visible_state": "Character 1 faces the counter. Character 2 stands behind her on the left. Character 3 is behind the counter on the right.",
+      "voices": {
+        "character_1": "",
+        "character_2": "",
+        "character_3": ""
+      },
+      "directions": {
+        "event_001": "Character 2 raises her chin and calls out from her place in line.",
+        "event_003": "Character 1 glances sideways at Character 2 with lips closed.",
+        "event_004": "Character 3 rests both hands on the counter and looks at Character 2.",
+        "event_006": "Character 2 falls silent and stays at her mark.",
+        "event_007": "Character 1 looks at the pies.",
+        "event_008": "Character 1 widens her eyes, smirks and reaches for the entire tray.",
+        "event_010": "Character 1 looks up at Character 3.",
+        "event_013": "Character 1 blinks in surprise and holds still.",
+        "event_014": "Character 2 waits silently at her mark.",
+        "event_015": "Character 1 frowns and lets her shoulders sag.",
+        "event_017": "Character 1 pauses, then brightens and straightens her shoulders.",
+        "event_019": "Character 1 turns her head to the left toward Character 2 and suppresses a smile.",
+        "event_021": "Character 2 blinks sheepishly.",
+        "event_022": "Character 3 stays in view behind the counter watching the two customers quietly."
+      }
+    }
+  },
+  "scenes": [
+    {
+      "id": "bakery",
+      "name": "面包店柜台",
+      "kind": "reality",
+      "description": "the bakery counter with a tall window on the left and a curved glass display on the right",
+      "blocking": {
+        "character_1": "点单口，面向柜台",
+        "character_2": "顾客左后方一位，面向服务员",
+        "character_3": "画面右侧柜台内，面向两位顾客"
+      }
+    },
+    {
+      "id": "fantasy",
+      "name": "点餐顾客的幻想",
+      "kind": "fantasy",
+      "description": "an imagined stage with a warm spotlight, plum curtains and a tray of red bean pies",
+      "blocking": {
+        "character_1": "单人正面居中，面前有一盘红豆派"
+      }
+    }
+  ],
+  "acts": [
+    {
+      "id": "act_01",
+      "scene_id": "bakery",
+      "transition": "start",
+      "shot_ids": [
+        "scene_01"
+      ],
+      "event_ids": [
+        "event_001",
+        "event_002",
+        "event_003",
+        "event_004",
+        "event_005",
+        "event_006",
+        "event_007"
+      ],
+      "duration_seconds": 7.291666666666667,
+      "present": [
+        "character_1",
+        "character_2",
+        "character_3"
+      ],
+      "blocking": {
+        "character_1": "点单口，面向柜台",
+        "character_2": "顾客左后方一位，面向服务员",
+        "character_3": "画面右侧柜台内，面向两位顾客"
+      },
+      "silent": [
+        "character_1"
+      ],
+      "offscreen_speakers": []
+    },
+    {
+      "id": "act_02",
+      "scene_id": "fantasy",
+      "transition": "hard_cut",
+      "shot_ids": [
+        "scene_02"
+      ],
+      "event_ids": [
+        "event_008",
+        "event_009"
+      ],
+      "duration_seconds": 3.75,
+      "present": [
+        "character_1"
+      ],
+      "blocking": {
+        "character_1": "单人正面居中，面前有一盘红豆派"
+      },
+      "silent": [],
+      "offscreen_speakers": []
+    },
+    {
+      "id": "act_03",
+      "scene_id": "bakery",
+      "transition": "hard_cut",
+      "shot_ids": [
+        "scene_03"
+      ],
+      "event_ids": [
+        "event_010",
+        "event_011",
+        "event_012",
+        "event_013",
+        "event_014"
+      ],
+      "duration_seconds": 5.166666666666667,
+      "present": [
+        "character_1",
+        "character_2",
+        "character_3"
+      ],
+      "blocking": {
+        "character_1": "点单口，面向柜台",
+        "character_2": "顾客左后方一位，面向服务员",
+        "character_3": "画面右侧柜台内，面向两位顾客"
+      },
+      "silent": [
+        "character_2"
+      ],
+      "offscreen_speakers": []
+    },
+    {
+      "id": "act_04",
+      "scene_id": "fantasy",
+      "transition": "hard_cut",
+      "shot_ids": [
+        "scene_04"
+      ],
+      "event_ids": [
+        "event_015",
+        "event_016",
+        "event_017",
+        "event_018"
+      ],
+      "duration_seconds": 4.458333333333333,
+      "present": [
+        "character_1"
+      ],
+      "blocking": {
+        "character_1": "单人正面居中，面前有一盘红豆派"
+      },
+      "silent": [],
+      "offscreen_speakers": []
+    },
+    {
+      "id": "act_05",
+      "scene_id": "bakery",
+      "transition": "hard_cut",
+      "shot_ids": [
+        "scene_05"
+      ],
+      "event_ids": [
+        "event_019",
+        "event_020",
+        "event_021",
+        "event_022"
+      ],
+      "duration_seconds": 4.458333333333333,
+      "present": [
+        "character_1",
+        "character_2",
+        "character_3"
+      ],
+      "blocking": {
+        "character_1": "点单口，面向柜台",
+        "character_2": "顾客左后方一位，面向服务员",
+        "character_3": "画面右侧柜台内，面向两位顾客"
+      },
+      "silent": [
+        "character_2",
+        "character_3"
+      ],
+      "offscreen_speakers": []
+    }
+  ],
+  "bindings": [
+    {
+      "slot_id": "portrait:character_1",
+      "kind": "portrait",
+      "role_id": "character_1",
+      "mode": "existing",
+      "status": "ready",
+      "asset_id": "kitten",
+      "source": {
+        "kind": "character",
+        "name": "绿裙小猫咪",
+        "index": 0
+      },
+      "preprocess": {
+        "crop": {
+          "x": 0,
+          "y": 0,
+          "width": 640,
+          "height": 1088
+        }
+      }
+    },
+    {
+      "slot_id": "voice:character_1",
+      "kind": "voice",
+      "role_id": "character_1",
+      "mode": "existing",
+      "status": "ready",
+      "asset_id": "kitten",
+      "source": {
+        "kind": "character",
+        "name": "绿裙小猫咪",
+        "index": 0
+      },
+      "preprocess": {}
+    },
+    {
+      "slot_id": "portrait:character_2",
+      "kind": "portrait",
+      "role_id": "character_2",
+      "mode": "existing",
+      "status": "ready",
+      "asset_id": "lamb",
+      "source": {
+        "kind": "character",
+        "name": "帽子咩",
+        "index": 0
+      },
+      "preprocess": {
+        "crop": {
+          "x": 938,
+          "y": 0,
+          "width": 939,
+          "height": 1536
+        }
+      }
+    },
+    {
+      "slot_id": "voice:character_2",
+      "kind": "voice",
+      "role_id": "character_2",
+      "mode": "existing",
+      "status": "ready",
+      "asset_id": "lamb",
+      "source": {
+        "kind": "character",
+        "name": "帽子咩",
+        "index": 0
+      },
+      "preprocess": {}
+    },
+    {
+      "slot_id": "portrait:character_3",
+      "kind": "portrait",
+      "role_id": "character_3",
+      "mode": "existing",
+      "status": "ready",
+      "asset_id": "grandpa",
+      "source": {
+        "kind": "character",
+        "name": "小眼镜猫爷爷",
+        "index": 0
+      },
+      "preprocess": {
+        "crop": {
+          "x": 0,
+          "y": 0,
+          "width": 640,
+          "height": 1088
+        }
+      }
+    },
+    {
+      "slot_id": "voice:character_3",
+      "kind": "voice",
+      "role_id": "character_3",
+      "mode": "existing",
+      "status": "ready",
+      "asset_id": "grandpa",
+      "source": {
+        "kind": "character",
+        "name": "小眼镜猫爷爷",
+        "index": 0
+      },
+      "preprocess": {}
+    },
+    {
+      "slot_id": "composition:bakery",
+      "kind": "composition",
+      "scene_id": "bakery",
+      "mode": "existing",
+      "status": "ready",
+      "asset_id": "bakery_counter_B",
+      "source": {
+        "kind": "input_image",
+        "ref": "h3_red_bean_blocking_ab/red_bean_blocking_1209163909_B.png"
+      },
+      "preprocess": {}
+    }
+  ]
+}
