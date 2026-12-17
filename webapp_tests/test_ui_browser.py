@@ -291,7 +291,7 @@ def test_a_character_can_be_created_edited_and_deleted(page):
     fields = visible(page, ".card .field .input")
     fields.nth(0).fill("测试角色")
     fields.nth(1).fill("第一版描述")
-    fields.nth(2).fill("young female")
+    page.locator('[x-model="form.voice"]').fill("young female")
     page.locator("input[type=file]").first.set_input_files(
         {"name": "p.png", "mimeType": "image/png", "buffer": png_bytes()})
     page.get_by_role("button", name="💾 保存", exact=True).click()
@@ -609,6 +609,19 @@ def test_a_finished_task_can_be_continued(page):
     assert button.count() == 1, "there is no way to carry on"
 
 
+def test_history_keeps_existing_output_in_the_disk_view(page, web):
+    final = web / "comfyui" / "output" / "h3_chains" / "preexisting-output" / "final"
+    final.mkdir(parents=True)
+    (final / "old.mp4").write_bytes(b"test")
+
+    page.goto(BASE + "/history", wait_until="networkidle")
+    assert page.get_by_text("preexisting-output", exact=True).count() == 0
+
+    page.get_by_role("button", name="磁盘产物", exact=True).click()
+    page.get_by_text("preexisting-output", exact=True).first.wait_for()
+    assert (final / "old.mp4").is_file()
+
+
 def test_the_history_page_pages_favourites_and_deletes(page, web):
     """The history is a list the author can work with: page through it,
     keep the good ones, put the rest away."""
@@ -752,6 +765,31 @@ def _write_a_script(page, name, lines):
     page.wait_for_timeout(400)
 
 
+def test_phone_call_review_separates_pacing_from_automatic_repairs(page):
+    from test_production_review import phone_call
+    asset = phone_call()
+    result = page.request.post(BASE+"/api/scripts",data={"json":asset})
+    assert result.ok, result.text()
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.set_default_timeout(6000)
+    page.goto(BASE+"/scripts?script="+urllib.parse.quote(asset["name"]), wait_until="networkidle")
+    notes = page.locator(".production-review:visible")
+    notes.wait_for()
+    delivery = page.locator(".split-detail .script-delivery:visible")
+    delivery.locator("summary").click()
+    assert "两家客厅分屏同框" in delivery.inner_text()
+    assert "哈？" in notes.inner_text() and "17.62" in notes.inner_text()
+    assert not page.locator(".validation-box.risk:visible").count()
+    assert not page.get_by_role("button",name="全部按建议改").count()
+    page.locator(".split-detail a",has_text="应用剧本").click()
+    page.get_by_role("button",name="推荐制作").click()
+    suggestions = page.locator(".ap-suggest").filter(has_text="这部剧本建议先准备")
+    assert "分屏" in suggestions.inner_text()
+    assert "外观一致" in suggestions.inner_text()
+    assert not errors
+
+
 def test_a_risk_can_be_fixed_in_one_click(page, web):
     """A render risk that is arithmetic is fixed by arithmetic: the
     shot was too short for its lines, so the shot gets longer. No model,
@@ -819,13 +857,9 @@ def test_every_risk_of_a_script_can_be_fixed_at_once(page, web):
     after = page.evaluate(
         "() => Alpine.$data(document.querySelector('section[x-data]')).model.target_duration_seconds")
     assert after > before, "the film was not made longer"
-    # 算得出来的两条都消了。
-    assert "慢速塞满会丢句" not in risk.first.inner_text(), risk.first.inner_text()
-    # 剩下的那条要模型判断：这台机器上没有配模型，页面得说实话，
-    # 不能假装全改好了。
-    assert "单人续接缺陷入形" in risk.first.inner_text(), risk.first.inner_text()
-    assert "需要判断的那几条没有改" in message(page, ".validation-box.ok"), \
-        message(page, ".validation-box.ok")
+    # Both timing warnings clear without inventing a single-speaker continuation.
+    assert not visible(page, ".validation-box.risk").count()
+    assert "需要判断的那几条没有改" not in message(page, ".validation-box.ok")
     assert not visible(page, ".validation-box.err").count(), "the contract refuses the result"
     # 存盘之前，库里那份不能变。
     assert page.locator(".card-head .badge").filter(visible=True).first.inner_text() == "未保存"
@@ -1029,13 +1063,60 @@ def _open_intake(page):
     return card
 
 
+def test_performance_choice_and_separate_question_drafts(page):
+    calls = []
+
+    def reply(route):
+        data = route.request.post_data_json
+        if data["mode"] == "read_material":
+            return route.fulfill(json={"image_text": "夜店？酒店？\n晒太阳？\n熬夜健身？"})
+        user = data["messages"][0]
+        calls.append(user)
+        route.fulfill(json={"reply": "试稿" + user["content"]})
+
+    page.route("**/api/scripts/chat", reply)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    composer = page.get_by_label("给剧本助手留言")
+    page.get_by_label("添加素材图片").set_input_files(
+        {"name": "story.png", "mimeType": "image/png", "buffer": png_bytes()})
+    button(page, "先识读图片，按原文推荐").click()
+    button(page, "按行拆成 3 条独立短片").wait_for()
+    assert page.get_by_role("radio", name="单人脱口秀").is_checked()
+    button(page, "按行拆成 3 条独立短片").click()
+    assert composer.input_value() == "夜店？酒店？"
+    page.get_by_role("radio", name="双人捧哏").check()
+    button(page, "生成剧情").click()
+    page.locator(".writing-synopsis").get_by_text("试稿夜店？酒店？").wait_for()
+    button(page, "第 2 条").click()
+    assert composer.input_value() == "晒太阳？"
+    assert page.get_by_role("radio", name="单人脱口秀").is_checked()
+    page.get_by_role("radio", name="自己设计").check()
+    assert button(page, "生成剧情").is_disabled()
+    page.get_by_label("补充演法").fill("站在窗前")
+    button(page, "生成剧情").click()
+    page.locator(".writing-synopsis").get_by_text("试稿晒太阳？").wait_for()
+    page.reload(wait_until="networkidle")
+    page.locator(".writing-synopsis").get_by_text("试稿晒太阳？").wait_for()
+    button(page, "第 1 条 · 剧情").click()
+    page.locator(".writing-synopsis").get_by_text("试稿夜店？酒店？").wait_for()
+    assert [u["performance"] for u in calls] == [{"mode":"duo", "note":""}, {"mode":"custom", "note":"站在窗前"}]
+    button(page, "新对话").click()
+    composer.fill("“你充多少？”“两百。”“我没听清。”")
+    assert page.get_by_role("radio", name="对话喜剧").is_checked()
+    assert not page.locator(".writing-series").count()
+
+
 def test_home_conversation_keeps_turns_and_previews_a_draft(page):
     asset = _stub_asset("对话草稿")
+    # The real validation endpoint reviews the two-character line before save.
+    asset["target_duration_seconds"] = 3
+    asset["shots"][0]["duration_seconds"] = 3
     turns, generations = [], []
 
     def reply(route):
         turns.append(route.request.post_data_json)
-        route.fulfill(json={"reply": "保留兔子的对白，狮子在岩石后入场。"})
+        route.fulfill(json={"reply": "小兔子向狮子请教幸福。" if len(turns) == 1 else "小兔子听完狮子的回答，回家问妈妈。",
+                            "image_text": "狮子：大家都怕你就是幸福。" if len(turns) == 1 else ""})
 
     page.route("**/api/scripts/chat", reply)
     _stub_auto(page, asset, generations)
@@ -1044,19 +1125,755 @@ def test_home_conversation_keeps_turns_and_previews_a_draft(page):
     composer = page.get_by_role("textbox", name="给剧本助手留言")
     page.get_by_label("添加素材图片").set_input_files(
         {"name": "story.png", "mimeType": "image/png", "buffer": png_bytes()})
-    for index, line in enumerate(("小兔子问狮子什么是幸福。", "请保留原台词。")):
-        composer.fill(line)
-        page.get_by_role("button", name="发送", exact=True).click()
-        page.get_by_text("保留兔子的对白，狮子在岩石后入场。", exact=True).nth(index).wait_for()
+    composer.fill("小兔子问狮子什么是幸福。")
+    button(page, "生成剧情").click()
+    synopsis = page.locator(".writing-synopsis")
+    synopsis.get_by_text("小兔子向狮子请教幸福。").wait_for()
+    composer.fill("请保留原台词。")
+    assert button(page, "确认剧情，自动分镜").is_disabled()
+    button(page, "修改剧情").click()
+    synopsis.get_by_text("小兔子听完狮子的回答，回家问妈妈。").wait_for()
+    page.reload(wait_until="networkidle")
+    button(page, "和 AI 起草").click()
+    synopsis.get_by_text("小兔子听完狮子的回答，回家问妈妈。").wait_for()
+    button(page, "撤回上次修改").click()
+    synopsis.get_by_text("小兔子向狮子请教幸福。").wait_for()
+    assert composer.input_value() == "请保留原台词。"
+    button(page, "修改剧情").click()
+    synopsis.get_by_text("小兔子听完狮子的回答，回家问妈妈。").wait_for()
+    assert not generations
+    assert not page.get_by_text("狮子：大家都怕你就是幸福。", exact=True).is_visible()
+    assert all(turn["mode"] == "synopsis" for turn in turns)
     assert turns[0]["image"].startswith("data:image/png;base64,")
     assert "image" not in turns[-1]
     assert [part["role"] for part in turns[-1]["messages"]] == ["user", "assistant", "user"]
-    button(page, "生成分镜草稿").click()
+    button(page, "确认剧情，自动分镜").click()
     page.locator(".script-conversation .storyboard-shot").wait_for()
     assert "请保留原台词。" in generations[0]["concept"]
+    assert "大家都怕你就是幸福" in generations[0]["concept"]
+    assert "小兔子听完狮子的回答，回家问妈妈。" in generations[0]["concept"]
+    assert "小兔子向狮子请教幸福。" not in generations[0]["concept"]
     assert "对话草稿" not in api_get("/api/scripts")["names"]
-    page.get_by_role("button", name="打开草稿", exact=True).click()
+    page.locator(".script-chat-preview .script-delivery:visible").wait_for()
+    page.get_by_role("button", name="手动编辑", exact=True).click()
+    page.locator(".preview-pane .storyboard-shot").first.wait_for(state="visible")
     assert visible(page, ".preview-pane .storyboard-shot").count() == 1
+
+
+def test_cached_first_person_synopsis_is_reviewed_before_confirming_board(page):
+    old = "点餐者看了一眼，我看了一眼，我问还剩几个。"
+    cleaned = "点餐者看了一眼，问还剩几个。"
+    turns = [{"role": "user", "content": "根据点餐的故事起草"}, {"role": "assistant", "content": old}]
+    page.goto(BASE + "/scripts?chat=1")
+    page.evaluate("(s) => localStorage.setItem('mie-script-chat:v1', JSON.stringify(s))",
+                  {"synopsis": old, "turns": turns})
+    page.reload(wait_until="networkidle")
+    def clean(route):
+        assert route.request.post_data_json == {"mode": "role_names", "synopsis": old}
+        route.fulfill(json={"reply": cleaned})
+    page.route("**/api/scripts/chat", clean)
+    generations = []
+    _stub_auto(page, _stub_asset("点餐草稿"), generations)
+    button(page, "确认剧情，自动分镜").click()
+    page.locator(".writing-synopsis p").get_by_text(cleaned, exact=True).wait_for()
+    assert not generations
+    button(page, "撤回上次修改").click()
+    page.locator(".writing-synopsis p").get_by_text(old, exact=True).wait_for()
+    page.get_by_role("textbox", name="给剧本助手留言").fill("")
+    button(page, "整理人物称呼").click()
+    page.locator(".writing-synopsis p").get_by_text(cleaned, exact=True).wait_for()
+    button(page, "确认剧情，自动分镜").click()
+    page.locator(".shot-cast-list").get_by_text("人物A", exact=True).first.wait_for()
+    assert cleaned in generations[0]["concept"] and old not in generations[0]["concept"]
+
+
+def test_cached_thought_displays_the_line_only_once(page):
+    line = "我要直接全买走"
+    stage = {"mode": "fantasy", "scene": f"她把点心揽进袋里，豪迈地说道：“{line}”。", "resume": "柜台边，她两手空空。"}
+    outline = {"roles": [{"name": "点餐顾客"}], "events": [
+        {"actor": "点餐顾客", "type": "thought", "text": line, "staging": stage}]}
+    turns = [{"role": "user", "content": "点餐的故事"}, {"role": "assistant", "content": line, "outline": outline}]
+    page.goto(BASE + "/scripts?chat=1")
+    page.evaluate("(s) => localStorage.setItem('mie-script-chat:v1', JSON.stringify(s))", {"synopsis": line, "turns": turns})
+    page.reload(wait_until="networkidle")
+    row = page.locator(".writing-synopsis .reading-line")
+    assert row.inner_text().count(line) == 1
+    timeline = page.locator(".writing-synopsis .scene-timeline")
+    assert timeline.locator(".scene-title span:first-child").all_inner_texts() == ["场景 1", "切换到场景 2", "切回场景 1"]
+    assert timeline.locator(".scene-act").all_inner_texts() == ["第 1 幕", "第 2 幕", "第 3 幕"]
+    assert timeline.locator(".reading-number").all_inner_texts() == ["第 1 条"]
+    assert timeline.inner_text().count(line) == 1
+    assert timeline.locator("tr[data-kind=dialogue] .reading-kind").inner_text() == "对白"
+    assert "揽进袋里，豪迈地开口" in timeline.locator(".scene-visit").nth(1).inner_text()
+    assert stage["resume"] in timeline.locator(".scene-visit").last.inner_text()
+
+
+@pytest.mark.parametrize(("mode", "label"), [("fantasy", "对白"), ("voiceover", "画外心声")])
+def test_saved_private_line_type(page, mode, label):
+    asset = _stub_asset("演法测试_" + mode)
+    asset["target_duration_seconds"] = 2
+    asset["thought_staging"] = {"event_001": dict(character="character_1", mode=mode,
+        scene="柜台特写", scene_en="Character 1 at the counter.", resume="原站位", resume_en="Original framing.")}
+    response = page.request.post(BASE + "/api/scripts", data={"json": asset})
+    assert response.ok, response.text()
+    page.goto(BASE + "/scripts?script=" + urllib.parse.quote(asset["name"]))
+    row = visible(page, ".storyboard-shot .event-line")
+    assert row.locator(".reading-kind").inner_text() == "对白"
+    assert label in row.inner_text()
+
+
+def test_linked_role_choice_reopens_as_one_card(page):
+    _api_put_character("角色自带音色")
+    asset = _stub_asset("绑定角色一次")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    saved = page.request.post(BASE + "/api/scripts",data={"json":asset})
+    assert saved.ok, saved.text()
+    page.goto(BASE + "/apply?script=" + urllib.parse.quote(asset["name"]), wait_until="networkidle")
+    page.get_by_label("甲的处理方式",exact=True).select_option("existing")
+    page.get_by_label("甲的资产",exact=True).select_option("角色自带音色")
+    card = page.locator(".apply-slot").filter(has=page.get_by_label("甲的处理方式",exact=True))
+    card.locator("img").wait_for()
+    card.locator("audio").wait_for()
+    with page.expect_response(lambda r: r.request.method=="POST" and "script-applications" in r.url) as reply:
+        button(page, "确认制作方案").click()
+    assert reply.value.ok, reply.value.text()[:150]
+    bound = [b for b in reply.value.json()["bindings"] if b.get("role_id")]
+    assert [(b["kind"],b["source"]["name"]) for b in bound] == [
+        ("portrait","角色自带音色"),("voice","角色自带音色")]
+    page.reload(wait_until="networkidle")
+    assert page.get_by_label("甲的资产",exact=True).input_value() == "角色自带音色"
+    page.get_by_label("甲的处理方式",exact=True).select_option("interactive")
+    assert button(page, "生成形象和音色").is_disabled()
+    assert card.get_by_placeholder("形象生成要求").is_visible()
+    assert card.get_by_placeholder("音色生成要求").is_visible()
+
+
+def test_camera_cut_revision_uses_reading_numbers_and_chinese(page):
+    asset = _stub_asset("调度核对")
+    shot = asset["shots"][0]
+    shot["duration_seconds"] = 8.708333333333334
+    shot["events"].append(dict(shot["events"][0],id="event_002",text="再见"))
+    asset["source_script"] += "\n甲：再见"
+    _stub_auto(page,asset,[])
+    page.route("**/api/scripts/chat",lambda route:route.fulfill(json={"reply":"两人道别。"}))
+    page.goto(BASE + "/scripts?chat=1",wait_until="networkidle")
+    composer = page.get_by_label("给剧本助手留言")
+    composer.fill("道别")
+    button(page,"生成剧情").click()
+    button(page,"确认剧情，自动分镜").click()
+    button(page,"修改这一镜").click()
+    shot["camera_cuts"] = [{"before_event":"event_002","framing":"medium_close_up"}]
+    composer.fill("增加镜头调度")
+    button(page,"生成修改建议").click()
+    text = page.locator(".writing-diff").first.inner_text()
+    cue = "第 1 幕第 2 条前切至中近景"
+    assert cue in text and "8.7 秒" in text and "medium_close_up" not in text and "event_002" not in text
+    assert text.index(cue) < text.rindex("再见")
+    button(page,"采纳修改").click()
+    page.locator(".script-chat-preview summary",has_text="镜头调度").click()
+    page.locator(".script-chat-preview").get_by_text(cue,exact=True).wait_for()
+
+
+def test_script_application_from_saved_pie(page):
+    page.route("**/api/application-presets",lambda r:r.fulfill(json={
+        "presets":["portrait","voice","scene","composition"],"connected":True,"frames":True}))
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "webapp/examples/red_bean.application.json"
+    asset = json.loads(path.read_text(encoding="utf8"))["script"]
+    response = page.request.post(BASE + "/api/scripts", data={"json":asset})
+    assert response.ok, response.text()
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.set_default_timeout(6000)
+    page.goto(BASE + "/scripts?script=" + urllib.parse.quote(asset["name"]))
+    with page.expect_response(lambda r: "/api/script-applications/" in r.url) as loaded:
+        page.locator(".split-detail a",has_text="应用剧本").click()
+    assert loaded.value.ok, loaded.value.text()[:400]
+    page.wait_for_load_state("networkidle")
+    assert not errors and "5 幕" in page.locator("main").inner_text(), (errors, page.locator("main").inner_text()[:350])
+    page.get_by_text("5 幕 · 2 个场景 · 3 个角色").wait_for()
+    slot = page.get_by_label("面包店柜台 · 构图与站位的处理方式")
+    assert slot.count() == 1
+    assert not slot.is_visible()
+    page.get_by_role("button", name="推荐制作").click()
+    page.get_by_role("button", name="按建议选择").click()
+    assert slot.input_value() == "auto"
+    page.get_by_role("button", name="保存方案").click()
+    page.get_by_text("方案已保存", exact=True).wait_for()
+    page.reload()
+    page.get_by_text("5 幕 · 2 个场景 · 3 个角色").wait_for()
+    assert slot.input_value() == "auto"
+    page.get_by_role("button", name="精细制作").click()
+    page.get_by_role("button", name="第 5 幕",exact=True).click()
+    voice = page.get_by_label("点餐顾客 · 本幕音色的处理方式",exact=True)
+    assert voice.input_value()=="inherit"
+    voice.select_option("h3")
+    page.get_by_role("button", name="极速制作").click()
+    assert slot.input_value()=="auto" and voice.input_value()=="h3"
+    page.get_by_role("button", name="跳过未完成项").click()
+    assert slot.input_value()=="h3"
+    page.get_by_role("button", name="核对逐幕用料").click()
+    page.get_by_text("第 1 幕 · 175 帧").wait_for()
+    page.get_by_text("第 5 幕 · 107 帧").wait_for()
+    page.get_by_text("沉默　点餐顾客", exact=True).wait_for()
+    assert not page.get_by_text("下载剧本与绑定").is_visible()
+    page.get_by_role("button", name="确认制作方案").click()
+    page.get_by_text("下载剧本与绑定").wait_for()
+    assert not errors
+
+
+def test_application_legacy_voice_quickfill_preserves_optional_portrait(page):
+    from pathlib import Path
+    script=json.loads((Path(__file__).resolve().parents[1]/"webapp/examples/red_bean.application.json").read_text("utf8"))["script"]
+    script["name"]="可选的文字声线"
+    saved=page.request.post(BASE+"/api/scripts",data={"json":script})
+    assert saved.ok, saved.text()
+    errors=[]
+    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    page.set_default_timeout(5500)
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(script["name"]),wait_until="networkidle")
+    page.locator("summary",has_text="外貌或声线未指定").click()
+    page.locator("p",has_text="点餐顾客").get_by_role("button",name="补文字音色",exact=True).click()
+    field=page.get_by_label("点餐顾客 · 音色的描述",exact=True)
+    field.wait_for()
+    assert not errors
+    page.wait_for_function('document.activeElement.dataset.profile==="voice:character_1"')
+    assert page.get_by_label("点餐顾客 · 形象的处理方式",exact=True).input_value()=="h3"
+    assert not errors
+
+
+def test_application_text_without_assets_reopens(page):
+    asset = _stub_asset("文字音色独立于参考")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    result = page.request.post(BASE+"/api/scripts",data={"json":asset})
+    assert result.ok, result.text()
+    errors=[]
+    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    page.set_default_timeout(5000)
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]),wait_until="networkidle")
+    button(page,"精细制作").click()
+    page.get_by_label("甲的处理方式",exact=True).select_option("text")
+    page.get_by_label("甲 · 形象的英文描述",exact=True).fill("a red fox")
+    page.get_by_label("甲 · 音色的英文描述",exact=True).fill("a gentle voice")
+    page.locator(".ap-identities summary").click()
+    page.locator(".ap-identities").get_by_text("a red fox",exact=True).wait_for()
+    assert "本方案填写" in page.locator(".ap-identities").inner_text()
+    assert not errors
+    with page.expect_response(lambda r:"/api/script-applications/" in r.url and r.request.method=="POST") as saved:
+        button(page,"保存方案").click()
+    assert "a red fox" in str(saved.value.json()["choices"]), saved.value.json()["choices"]
+    page.get_by_text("方案已保存",exact=True).wait_for()
+    page.reload(wait_until="networkidle")
+    assert page.get_by_label("甲 · 形象的英文描述",exact=True).input_value()=="a red fox"
+    assert page.get_by_label("甲 · 音色的英文描述",exact=True).input_value()=="a gentle voice"
+    page.locator(".ap-identities summary").click()
+    page.locator(".ap-identities").get_by_text("a red fox",exact=True).wait_for()
+    button(page,"核对逐幕用料").click()
+    page.get_by_text("音色　甲（文字音色）",exact=True).wait_for()
+    assert not errors
+
+
+def test_application_checks_layout_and_voice_against_cast(page):
+    page.route("**/api/application-presets",lambda r:r.fulfill(json={
+        "presets":["portrait","voice","scene","composition"],"reference_limit":9,
+        "image_backend":"MieTelaImage","connected":True,"frames":True}))
+    _api_put_character("构图核对演员")
+    asset = _stub_asset("选角与构图核对")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    result = page.request.post(BASE+"/api/scripts",data={"json":asset})
+    assert result.ok, result.text()
+    errors=[]
+    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    page.set_default_timeout(6000)
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]),wait_until="networkidle")
+    button(page,"精细制作").click()
+    page.get_by_label("甲的处理方式",exact=True).select_option("existing")
+    page.get_by_label("甲的资产",exact=True).select_option("构图核对演员")
+    page.locator(".ap-sample-check").get_by_text("male voice",exact=True).wait_for()
+    button(page,"仅用声样").click()
+    page.get_by_text("仅使用声样，未附加音色描述",exact=True).wait_for()
+    page.locator("select[aria-label$='构图与站位的处理方式']").first.select_option("existing")
+    with page.expect_response(lambda r:"/api/shot-visuals/images" in r.url and r.request.method=="POST") as uploaded:
+        page.locator("input[aria-label$='构图与站位']").first.set_input_files(
+            {"name":"layout.png","mimeType":"image/png","buffer":png_bytes()})
+    assert uploaded.value.ok, uploaded.value.text()[:200]
+    assert not errors
+    page.get_by_text("已有构图可能来自其他选角",exact=False).wait_for()
+    page.locator(".ap-mini",has_text="甲").first.wait_for()
+    with page.expect_response(lambda r:"/api/script-applications/" in r.url and r.request.method=="POST") as saved:
+        button(page,"保存方案").click()
+    choices=saved.value.json()["choices"]
+    assert choices["voice:character_1"]["media_only"]=="yes"
+    assert "media_only" not in choices["portrait:character_1"]
+    button(page,"用场景构图修改本幕").click()
+    page.get_by_text("Tela H3 Image · 修改参考图",exact=True).wait_for()
+    assert page.get_by_alt_text("待修改的参考图").get_attribute("src").endswith(
+        page.locator(".ap-layout-check").first.locator("..").locator("img").first.get_attribute("src").split("/")[-1])
+    page.get_by_label("本幕独立构图的处理方式",exact=True).select_option("inherit")
+    page.get_by_alt_text("沿用的场景构图").wait_for()
+    assert not errors
+
+
+def test_application_image_edit_preserves_voice_and_reopens(page):
+    page.route("**/api/application-presets",lambda r:r.fulfill(json={
+        "presets":["portrait","voice","scene","composition"],"reference_limit":9,
+        "image_backend":"MieTelaImage","connected":True,"frames":True}))
+    _api_put_character("演员改图测试")
+    asset = _stub_asset("测试修改参考图")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    result = page.request.post(BASE+"/api/scripts", data={"json":asset})
+    assert result.ok, result.text()
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.set_default_timeout(6500)
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]), wait_until="networkidle")
+    page.get_by_label("甲的处理方式",exact=True).select_option("existing")
+    page.get_by_label("甲的资产",exact=True).select_option("演员改图测试")
+    button(page,"用这张图修改").click()
+    page.get_by_text("Tela H3 Image · 修改参考图",exact=True).wait_for()
+    page.get_by_label("甲 · 形象的生成要求",exact=True).fill("修改外套颜色")
+    button(page,"保存方案").click()
+    page.get_by_text("方案已保存",exact=True).wait_for()
+    page.reload(wait_until="networkidle")
+    assert page.get_by_label("甲 · 音色的资产",exact=True).input_value()=="演员改图测试"
+    assert page.get_by_label("甲 · 形象的生成要求",exact=True).input_value()=="修改外套颜色"
+    assert page.get_by_alt_text("待修改的参考图").evaluate("el=>el.naturalWidth")>0
+    button(page,"移除参考图").click()
+    page.get_by_text("Tela H3 Image · 文生图",exact=True).wait_for()
+    assert not errors
+
+
+def test_application_cuts_retake_and_refine_saved_preview(page):
+    errors, sent = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(7000)
+    asset = json.loads((PLUGIN_ROOT / "webapp/examples/red_bean.application.json").read_text("utf8"))["script"]
+    asset["name"] = "剪点与返工验收"
+    asset["shots"][1]["connection"] = {"mode":"hard_cut","reason":"从点餐切入幻想，重新起画。"}
+    assert page.request.post(BASE+"/api/scripts",data={"json":asset}).ok
+    capabilities = {"presets":[]}
+    page.route("**/api/application-presets",lambda r:r.fulfill(json=capabilities))
+    def submit(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"job_id":"cut-"+str(len(sent)), "status":"queued"})
+    def status(route):
+        req = sent[-1]
+        route.fulfill(json={"job_id":"cut-"+str(len(sent)),"status":"success","texts":{"53":"a"*64},
+            "params":{"quality":req["quality"],"application_revision":req["revision"],"input_hash":req["input_hash"]}})
+    page.route("**/api/script-applications/*/render?*", submit)
+    page.route("**/api/render/cut-*", status)
+    page.goto(BASE+"/apply?mode=fine&script="+urllib.parse.quote(asset["name"]))
+    button(page,"第 2 幕").click()
+    page.get_by_text("从点餐切入幻想，重新起画。",exact=True).wait_for()
+    page.get_by_label("连接方式").select_option("audio_only")
+    assert not page.get_by_label("重叠帧数").is_visible()
+    page.locator(".ap-continuity summary").click()
+    assert page.get_by_label("重叠帧数").input_value()=="39"
+    assert not page.get_by_label("画面色调与纹理校正").is_visible()
+    button(page,"恢复剧本建议").click()
+    assert page.get_by_label("连接方式").input_value()=="hard_cut"
+    page.get_by_label("连接方式").select_option("audio_only")
+    button(page,"第 3 幕").click()
+    page.get_by_label("连接方式").select_option("audio_video")
+    page.locator(".ap-continuity summary").click()
+    correction = page.get_by_label("画面色调与纹理校正")
+    assert not correction.is_checked()
+    assert page.locator(".ap-continuity option[value*=dynamic]").count()==0
+    correction.check()
+    assert page.get_by_label("校正强度").input_value()=="0.25"
+    page.get_by_label("校正强度").fill("0.35")
+    button(page,"第 4 幕").click()
+    page.get_by_label("连接方式").select_option("video_only")
+    assert page.get_by_label("重叠帧数").input_value()=="22"
+    button(page,"第 2 幕 · 声音续接").click()
+    button(page,"换种子重做本幕").click()
+    assert "第 2 至 4 幕" in page.locator(".ap-continuity").inner_text()
+    button(page,"确认并开始制作").click()
+    page.get_by_text("一采完成", exact=True).wait_for()
+    page.reload(wait_until="networkidle")
+    button(page,"第 3 幕 · 音画续接").click()
+    page.locator(".ap-continuity summary").click()
+    assert correction.is_checked()
+    assert page.get_by_label("校正强度").input_value()=="0.35"
+    button(page,"复用这版一采，直接二采放大").click()
+    page.get_by_text("成片完成", exact=True).wait_for()
+    assert sent[1]["preview_job"]=="cut-1" and sent[1]["quality"]=="standard"
+    assert sent[1]["revision"]==sent[0]["revision"]
+    button(page,"标准成片").click()
+    with page.expect_response(lambda r: "/api/render/cut-3" in r.url):
+        button(page,"确认并开始制作").click()
+    page.get_by_text("成片完成", exact=True).wait_for()
+    assert sent[2]["quality"]=="standard" and "preview_job" not in sent[2]
+    assert not errors, errors
+
+
+def test_application_quick_render_starts_from_unbound_script(page):
+    asset = _stub_asset("一键制作验收")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    result = page.request.post(BASE+"/api/scripts",data={"json":asset})
+    assert result.ok, result.text()
+    sent = []
+    def submit(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"job_id":"preview-check","status":"queued","title":"一键制作验收"})
+    page.route("**/api/script-applications/*/render?*", submit)
+    page.route("**/api/render/preview-check",lambda r:r.fulfill(json={
+        "job_id":"preview-check","status":"success","title":"一键制作验收"}))
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]))
+    page.get_by_role("button",name="直接开始制作").click()
+    page.locator(".ap-job").get_by_text("一采完成").wait_for(timeout=5000)
+    assert len(sent)==1 and all(sent[0][k] for k in ("revision","board_hash","input_hash"))
+    snapshot = page.request.get(BASE+"/api/script-applications/"+urllib.parse.quote(asset["name"])+"?confirmed=1")
+    assert snapshot.ok and all(row["status"]=="skipped" for row in snapshot.json()["bindings"])
+
+
+def test_saved_storyboard_displays_both_actors_in_one_numbered_action(page):
+    asset = _stub_asset("共同动作")
+    asset["target_duration_seconds"] = 5
+    asset["roles"].append(dict(asset["roles"][0], name="乙", id="character_2", position="right"))
+    asset["source_script"] = "甲动作：举杯喝酒"
+    asset["shots"][0]["events"][0].update(type="action", text="举杯喝酒")
+    asset["action_participants"] = {"event_001":["character_1", "character_2"]}
+    asset["execution"]["voices"]["character_2"] = "Soft voice."
+    asset["execution"]["directions"]["event_001"] = "Character 1 and Character 2 raise their glasses and drink."
+    response = page.request.post(BASE + "/api/scripts", data={"json":asset})
+    assert response.ok, response.text()
+    page.goto(BASE + "/scripts?script=" + urllib.parse.quote(asset["name"]))
+    row = visible(page, ".storyboard-shot .event-line")
+    assert row.locator("th").inner_text() == "甲、乙"
+    assert row.locator(".reading-number").inner_text() == "第 1 条"
+    assert row.locator(".reading-text").inner_text() == "举杯喝酒"
+
+
+def test_outline_reading_keeps_consecutive_roles_and_their_lines_in_order(page):
+    roles = [{"name": "点餐者"}, {"name": "服务员"}]
+    first = [{"actor": "点餐者", "type": "action", "text": "看向柜台"},
+             {"actor": "点餐者", "type": "thought", "text": "直接全买走"},
+             {"actor": "服务员", "type": "dialogue", "text": "九十五个",
+              "delivery":{"text":"小声","en":"softly"}, "during":{"text":"微笑","en":"smiling"}},
+             {"actor": "点餐者", "type": "dialogue", "text": "急什么"}]
+    second = [{**e, "text": "还有这么多？"} if e["type"] == "thought" else e for e in first]
+    versions = iter([first, second])
+    def reply(route):
+        events = next(versions)
+        route.fulfill(json={"reply": "。".join(e["text"] for e in events),
+                            "outline": {"roles": roles, "events": events}})
+    page.route("**/api/scripts/chat", reply)
+    page.goto(BASE + "/scripts?chat=1")
+    composer = page.get_by_role("textbox", name="给剧本助手留言")
+    composer.fill("点餐者遇到红豆派库存的故事")
+    button(page, "生成剧情").click()
+    table = page.locator(".writing-synopsis .outline-reading")
+    table.wait_for()
+    assert table.locator("tbody th").all_inner_texts() == ["点餐者", "服务员", "点餐者"]
+    assert table.locator(".reading-kind").all_inner_texts() == ["动作", "对白", "对白", "对白"]
+    assert table.get_by_text("微笑，小声", exact=True).count() == 1
+    composer.fill("只改心声")
+    button(page, "修改剧情").click()
+    table.get_by_text("还有这么多？", exact=True).wait_for()
+    page.reload(wait_until="networkidle")
+    history = page.get_by_label("剧情改稿记录")
+    history.locator("summary").click()
+    for index, expected in enumerate([first, second]):
+        assert history.locator(".outline-reading").nth(index).locator(".reading-text").all_inner_texts() == [
+            e["text"] for e in expected]
+    button(page, "撤回上次修改").click()
+    table.get_by_text("直接全买走", exact=True).wait_for()
+    assert table.locator(".reading-text").all_inner_texts() == [e["text"] for e in first]
+
+
+def test_long_synopsis_chat_keeps_original_image_reading_and_latest_draft(page):
+    turns = [{"role": "user", "content": "根据图片起草", "image_text": "照片背面写着海棠。"},
+             {"role": "assistant", "content": "主角收好照片。"}]
+    for i in range(21):
+        turns.extend([{"role": "user", "content": f"改稿 {i}"},
+                      {"role": "assistant", "content": f"第 {i} 稿，主角收好照片。"}])
+    page.goto(BASE + "/scripts?chat=1")
+    page.evaluate("(s) => localStorage.setItem('mie-script-chat:v1', JSON.stringify(s))",
+                  {"synopsis": turns[-1]["content"], "turns": turns})
+    page.reload(wait_until="networkidle")
+    sent = []
+    def reply(route):
+        sent.append(route.request.post_data_json["messages"])
+        route.fulfill(json={"reply": "主角翻过照片，看到背面的海棠二字。"})
+    page.route("**/api/scripts/chat", reply)
+    page.get_by_role("textbox", name="给剧本助手留言").fill("结尾念出照片背面的字。")
+    button(page, "修改剧情").click()
+    page.locator(".writing-synopsis p").get_by_text("主角翻过照片，看到背面的海棠二字。").wait_for()
+    assert len(sent[0]) == 41
+    assert sent[0][:2] == turns[:2] and sent[0][-2] == turns[-1]
+
+
+def test_direct_save_from_confirmed_plot_needs_no_director_turn(page):
+    asset = _stub_asset("剧情直存验收")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    outline = {"roles":[{"name":"甲"}], "events":[{"actor":"甲","type":"dialogue","text":"你好"}]}
+    calls = []
+    page.route("**/api/scripts/chat", lambda route: route.fulfill(json={"reply":"甲向人问好。","outline":outline}))
+    _stub_auto(page, asset, calls)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_text("① 创作剧情", exact=True).wait_for()
+    page.get_by_label("给剧本助手留言").fill("甲说你好")
+    button(page, "生成剧情").click()
+    button(page, "确认剧情，自动分镜").click()
+    page.get_by_text("② 审核分镜", exact=True).wait_for()
+    assert len(calls) == 1 and calls[0]["mode"] == "outline" and calls[0]["outline"] == outline
+    with page.expect_response(lambda r: r.url.endswith("/api/scripts") and r.request.method == "POST") as saved:
+        button(page, "保存剧本资产").click()
+    assert saved.value.ok and len(calls) == 1
+    assert api_get("/api/scripts/" + urllib.parse.quote(asset["name"]))["json"]["source_script"] == "甲：你好"
+
+
+def test_director_phone_review_controls_do_not_rewrite_story(page):
+    from mie_craft.script import contract
+    from test_production_review import phone_call
+    errors, history = [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    board = contract.validate_v2(phone_call())
+    board["name"] = "通话拍法验收"
+    page.goto(BASE + "/scripts?chat=1")
+    page.evaluate("(s) => localStorage.setItem('mie-script-chat:v1',JSON.stringify(s))",
+                  {"draft": {"json": board}, "turns": [{"role":"user","content":"最早的改稿要求"},
+                  {"role":"assistant","content":"已确认剧情"}], "draftAt":2, "discussionStart":2})
+    page.reload(wait_until="networkidle")
+    page.get_by_text("② 审核分镜", exact=True).wait_for()
+    page.get_by_text("本镜无台词 · 人物B", exact=True).wait_for(timeout=4000)
+    assert page.get_by_text("换场 · 默认硬切", exact=True).count() == 2
+    assert not page.get_by_label("允许修改剧情").is_checked()
+    assert button(page, "保存剧本资产").is_enabled()
+    button(page, "调整全剧默认拍法").click()
+    page.get_by_label("默认景别", exact=True).select_option("wide_shot")
+    button(page, "预览拍法修改").click()
+    page.get_by_text("拍法修改前后").wait_for(timeout=5000)
+    assert "远景" in page.locator(".writing-diff").first.inner_text()
+    button(page, "保留当前稿").click()
+    page.get_by_role("button", name="修改这一镜").nth(1).click()
+    button(page, "调整本镜拍法").click()
+    page.get_by_label("与上一镜的连接").select_option("audio_only")
+    page.get_by_label("切换景别的位置").select_option("event_006")
+    page.get_by_label("切换为", exact=True).select_option("close_up")
+    page.get_by_label("本镜时长（秒）").fill("7.3")
+    button(page, "预览拍法修改").click()
+    page.get_by_text("拍法修改前后").wait_for(timeout=5000)
+    assert page.locator(".writing-diff:visible").count() == 1
+    assert "切至特写" in page.locator(".writing-diff:visible").inner_text()
+    assert "声音续接" in page.locator(".writing-diff:visible").inner_text()
+    assert button(page, "保存剧本资产").is_disabled()
+    page.reload(wait_until="networkidle")
+    button(page, "采纳修改").click()
+    def talk(route):
+        history.append(route.request.post_data_json)
+        route.fulfill(json={"reply":"建议保持当前切点。"})
+    page.route("**/api/scripts/chat", talk)
+    page.get_by_label("给剧本助手留言").fill("现在的切点好吗？")
+    button(page, "先讨论").click()
+    page.get_by_text("建议保持当前切点。").wait_for()
+    assert len(history[0]["messages"]) == 1
+    assert json.loads(history[0]["board_context"])["允许修改剧情"] is False
+    with page.expect_response(lambda r: r.url.endswith("/api/scripts") and r.request.method == "POST") as saved:
+        button(page, "保存剧本资产").click()
+    assert saved.value.ok, saved.value.text()
+    result = api_get("/api/scripts/" + urllib.parse.quote(board["name"]))["json"]
+    assert result["shots"][1]["connection"]["mode"]=="audio_only"
+    assert result["source_script"] == board["source_script"]
+    for field in ("roles", "event_locations", "action_participants"):
+        assert result[field] == board[field]
+    assert [s["events"] for s in result["shots"]] == [s["events"] for s in board["shots"]]
+    assert result["shots"][1]["camera_cuts"] == [{"before_event":"event_006","framing":"close_up"}]
+    assert result["camera"] == board["camera"]
+    assert not errors, errors
+
+
+def test_beat_edit_preview_persists_and_undo_restores_untimed_story(page):
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    outline = dict(language="zh", setting="小屋", roles=[
+        dict(name="甲", presence="on_screen", initially_visible=True),
+        dict(name="旁白", presence="off_screen", initially_visible=False)],
+        events=[dict(actor="甲", type="action", text="坐下"), dict(actor="旁白", type="dialogue", text="天黑了。")])
+    page.route("**/api/scripts/chat", lambda route: route.fulfill(json={"reply":"甲坐下", "outline":outline}))
+    def review(route):
+        if route.request.post_data_json["stage"] == "beat_edit":
+            return route.continue_()
+        route.fulfill(json={"stage":"story", "checks":[]})
+    page.route("**/api/scripts/review", review)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_role("textbox", name="给剧本助手留言").fill("甲坐下，旁白说天黑了。")
+    button(page, "生成剧情").click()
+    page.get_by_text("调整节拍", exact=True).click()
+    page.locator(".beat-editor select").first.select_option("2")
+    button(page, "与上一条同时").click()
+    button(page, "采纳剧情修订").click(timeout=5000)
+    page.reload(wait_until="networkidle")
+    simultaneous = page.get_by_text("第 1 拍 · 同时", exact=True)
+    simultaneous.first.wait_for(timeout=5000)
+    assert simultaneous.count() >= 2
+    button(page, "撤回上次修改").click()
+    assert not page.locator(".event-line[data-beat='1']:visible").count()
+    assert not errors
+
+
+def test_semantic_review_keeps_source_until_accept_or_undo(page):
+    errors, reviews, chats, repairs = [], [], [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    cue = {"actor": "甲", "type": "action", "text": "微笑着点头"}
+    line = {"actor": "甲", "type": "dialogue", "text": "好吧"}
+
+    def chat(route):
+        chats.append(route.request.post_data_json)
+        route.fulfill(json={"reply": "甲说好吧",
+                            "outline": {"language": "zh", "setting": "", "roles": [{"name": "甲"}],
+                                        "events": [line]}})
+
+    def review(route):
+        data = route.request.post_data_json
+        if data["stage"] == "repair_actions":
+            assert "补上点头" in data["instruction"]
+            repairs.append(data["outline"]["events"])
+            action = dict(cue, text="微笑") if len(repairs) == 1 else cue
+            return route.fulfill(json={"reply": "甲微笑着点头说好吧",
+                                       "outline": dict(data["outline"], events=[action, line])})
+        reviews.append(data)
+        missing = cue not in data["outline"]["events"]
+        route.fulfill(json={"stage": "story", "checks": [
+            dict(turn=1, location="第 1 幕第 1 条", status="issue" if missing else "ok",
+                 note="遗漏点头" if missing else "已补齐", evidence="点头", fix="补上点头" if missing else "")]})
+
+    page.route("**/api/scripts/chat", chat)
+    page.route("**/api/scripts/review", review)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_role("textbox", name="给剧本助手留言").fill("甲微笑着点头说好吧")
+    button(page, "生成剧情").click()
+    button(page, "预览动作修订").click()
+    button(page, "继续修订建议稿").click()
+    page.get_by_text("本轮审稿未发现明确问题。").wait_for()
+    assert repairs[1][0]["text"] == "微笑"
+    assert len(chats) == 1
+    assert reviews[-1]["messages"] == reviews[0]["messages"]
+    assert button(page, "确认剧情，自动分镜").is_disabled()
+    page.reload(wait_until="networkidle")
+    button(page, "保留原剧情").click()
+    button(page, "预览动作修订").click()
+    button(page, "采纳剧情修订").click()
+    page.get_by_text("微笑着点头", exact=True).first.wait_for()
+    button(page, "撤回上次修改").click()
+    button(page, "预览动作修订").wait_for()
+    assert page.get_by_role("textbox", name="给剧本助手留言").input_value() == ""
+    assert not page.get_by_text("微笑着点头", exact=True).count()
+    assert not errors
+
+
+def test_semantic_review_director_preview_is_optional_and_scoped(page):
+    errors, captured = [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    asset = _stub_asset("拍法建议")
+    shot = asset["shots"][0]
+    shot["duration_seconds"] = 8.708333333333334
+    shot["events"].append(dict(shot["events"][0], id="event_002", text="再见"))
+    asset["source_script"] += "\n甲：再见"
+    _stub_auto(page, asset, captured)
+    plan = {"cuts": [{"event": 2, "framing": "close_up"}]}
+
+    def review(route):
+        data = route.request.post_data_json
+        route.fulfill(json=dict(stage="camera", target=data["target"], plan=plan,
+                                checks=[dict(shot=1, location="第 1 幕第 2 条", event=2,
+                                             note="表情不清", status="issue", fix="切近景")]))
+
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json={"reply": "两人道别。"}))
+    page.route("**/api/scripts/review", review)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_label("给剧本助手留言").fill("道别")
+    button(page, "生成剧情").click()
+    button(page, "确认剧情，自动分镜").click()
+    button(page, "预览拍法建议").wait_for()
+    assert len(captured) == 1
+    button(page, "修改这一镜").click()
+    button(page, "请助手审稿").click()
+    shot["camera_cuts"] = [{"before_event": "event_002", "framing": "close_up"}]
+    button(page, "预览拍法建议").click()
+    page.get_by_text("拍法修改前后").wait_for()
+    assert captured[-1]["discussion"] == {"target": shot["id"], "director_plan": plan}
+    assert "第 1 幕第 2 条前切至特写" in page.locator(".writing-diff").first.inner_text()
+    button(page, "保留当前稿").click()
+    assert not button(page, "撤回上次采纳").is_visible()
+    assert not errors
+
+
+def test_writer_reviews_a_targeted_change_and_saves_accepted_board(page):
+    browser_errors = []
+    page.on("pageerror", lambda error: browser_errors.append(str(error)))
+    asset = _stub_asset("对话逐镜验收")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    captured = []
+    _stub_auto(page, asset, captured)
+    page.route("**/api/scripts/chat", lambda route: route.fulfill(json={"reply": "甲走上前来问好。"}))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    composer = page.get_by_role("textbox", name="给剧本助手留言")
+    composer.fill("甲走过来问好")
+    button(page, "生成剧情").click()
+    button(page, "确认剧情，自动分镜").click()
+    page.get_by_role("button", name="修改这一镜").click()
+    asset["shots"][0]["events"][0]["text"] = "明天见"
+    asset["source_script"] = "甲：明天见"
+    page.get_by_label("允许修改剧情").check()
+    composer.fill("改成明天见")
+    button(page, "生成修改建议").click()
+    page.get_by_text("建议稿", exact=True).wait_for()
+    assert "scene_01" in captured[-1]["concept"]
+    assert captured[-1]["discussion"]["edit_story"] is True
+    assert "你好" in page.locator(".writing-diff").first.inner_text()
+    assert "明天见" in page.locator(".writing-diff").first.inner_text()
+    page.reload(wait_until="networkidle")
+    page.get_by_text("剧情修改前后", exact=True).wait_for()
+    page.locator(".script-chat-preview .script-delivery:visible").get_by_text("修改建议稿", exact=False).wait_for()
+    button(page, "采纳修改").click()
+    assert not page.get_by_label("允许修改剧情").is_checked()
+    page.locator(".script-conversation .shot-events").get_by_text("明天见", exact=True).wait_for()
+    with page.expect_response(lambda r: r.url.endswith("/api/scripts") and r.request.method == "POST", timeout=5000) as saved:
+        button(page, "保存剧本资产").click()
+    assert saved.value.ok, saved.value.text()
+    assert api_get("/api/scripts/" + urllib.parse.quote("对话逐镜验收"))["json"]["shots"][0]["events"][0]["text"] == "明天见"
+    assert not browser_errors, browser_errors
+
+
+def test_confirmed_shot_images_reload_and_reach_the_submission(page):
+    asset = _stub_asset("三种图片用途")
+    asset["target_duration_seconds"] = 2
+    saved = page.request.post(BASE + "/api/scripts", data={"json": asset})
+    assert saved.ok, saved.text()
+    page.route("**/api/comfy_status", lambda route: route.fulfill(json={"online": True}))
+    page.route("**/api/scripts/*/plan", lambda route: route.fulfill(json={
+        "compiled_plan": {"shots": []}, "readiness": {"ok": True},
+    }))
+    page.goto(BASE + "/video?script=" + urllib.parse.quote(asset["name"]), wait_until="networkidle")
+    page.get_by_text("分镜图 · 构图参考、首帧与尾帧", exact=True).click()
+    page.get_by_label("导入第 1 镜 构图参考", exact=True).set_input_files({
+        "name": "plate.png", "mimeType": "image/png", "buffer": png_bytes(),
+    })
+    page.locator(".shot-visual-card img").first.wait_for()
+    ref = page.get_by_label("第 1 镜 构图参考", exact=True).input_value()
+    assert ref.startswith("mie_shot_visuals/")
+    for field in ("首帧", "尾帧"):
+        page.get_by_label("第 1 镜 " + field, exact=True).select_option(ref)
+    assert page.locator("button.primary.wide").is_disabled()
+    page.get_by_role("button", name="确认并保存分镜图").click()
+    page.get_by_text("已确认，制作计划将使用以上图片。").wait_for()
+    page.reload(wait_until="networkidle")
+    page.get_by_text("分镜图 · 构图参考、首帧与尾帧", exact=True).click()
+    assert page.locator(".shot-visual-card img").count() == 3
+    requests = []
+
+    def capture(route):
+        requests.append(route.request.post_data_json)
+        route.fulfill(status=400, json={"error": "浏览器回归只核对提交内容"})
+
+    page.route("**/api/render/submit", capture)
+    page.locator("button.primary.wide").click()
+    page.get_by_role("alert").filter(has_text="浏览器回归只核对提交内容").wait_for()
+    assert requests[0]["shot_visuals"] == {
+        "scene_01": dict(composition=ref, first_frame=ref, last_frame=ref)}
+    assert len(requests[0]["shot_visuals_board_hash"]) == 64
 
 
 def test_production_blocks_failed_preflight_and_recovers_after_recheck(page):
@@ -1087,6 +1904,74 @@ def test_production_blocks_failed_preflight_and_recovers_after_recheck(page):
     assert submit.is_enabled()
 
 
+def test_production_shows_submission_errors_and_tracks_the_submitted_task(page):
+    asset = _stub_asset("任务反馈剧本")
+    asset["target_duration_seconds"] = 2
+    assert page.request.post(BASE + "/api/scripts", data={"json": asset}).ok
+    page.route("**/api/comfy_status", lambda route: route.fulfill(json={"online": True}))
+    page.route("**/api/scripts/*/plan", lambda route: route.fulfill(json={
+        "compiled_plan": {"shots": []}, "readiness": {"ok": True, "errors": []},
+    }))
+    submits = []
+    job = {"job_id": "feedback-job", "status": "queued", "number": 42, "script": asset["name"]}
+
+    def submit(route):
+        submits.append(route)
+
+    page.route("**/api/render/submit", submit)
+    page.route("**/api/render/feedback-job", lambda route: route.fulfill(json=job))
+    page.goto(BASE + "/video?script=" + urllib.parse.quote(asset["name"]), wait_until="networkidle")
+    panel = page.get_by_role("region", name="渲染任务状态")
+    start = page.get_by_role("button", name="开始渲染")
+    start.click()
+    panel.get_by_text("正在提交", exact=True).wait_for(timeout=5000)
+    submits[0].fulfill(status=502, json={"error": "ComfyUI 缺少工作流节点：MieH3ScriptToPlan"})
+    panel.get_by_text("ComfyUI 缺少工作流节点：MieH3ScriptToPlan", exact=True).wait_for()
+
+    start.click()
+    panel.get_by_text("正在提交", exact=True).wait_for()
+    submits[1].fulfill(json=job)
+    panel.get_by_text("排队中", exact=True).wait_for()
+    assert "#42" in panel.inner_text()
+    job.update(status="running", progress={"shot": 2, "shot_total": 3, "step": 8, "step_total": 20})
+    panel.get_by_text("渲染中", exact=True).wait_for()
+    panel.get_by_text("镜头 2/3 · 采样 8/20 步").wait_for()
+    assert panel.get_by_role("progressbar").get_attribute("value") == "40"
+    job["review"] = {"shot": {"id": "scene_02"}}
+    panel.get_by_text("等待审片", exact=True).wait_for()
+    job.pop("review")
+    panel.get_by_text("渲染中", exact=True).wait_for()
+    job.update(status="error", error="采样时显存不足")
+    panel.get_by_text("渲染失败", exact=True).wait_for()
+    panel.get_by_text("采样时显存不足", exact=True).wait_for()
+
+
+def test_production_reloads_the_latest_task_and_plays_its_film_in_place(page):
+    job = {"job_id": "finished-feedback-job", "status": "success"}
+    page.route("**/api/render/finished-feedback-job", lambda route: route.fulfill(json=job))
+    page.route("**/media/**", lambda route: route.fulfill(status=200, content_type="video/mp4", body=b""))
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(BASE + "/video", wait_until="networkidle")
+    page.evaluate("""() => sessionStorage.setItem('mie-latest-render:v1',
+      JSON.stringify({job_id:'finished-feedback-job', script:'完成的剧本', number:12}))""")
+    page.reload(wait_until="networkidle")
+    panel = page.get_by_role("region", name="渲染任务状态")
+    panel.get_by_text("渲染完成", exact=True).wait_for()
+    assert "完成的剧本 · #12" in panel.inner_text()
+    panel.get_by_text("正在查找成片文件…", exact=True).wait_for(timeout=5000)
+    path = "h3_chains/完成的剧本/final/成片.mp4"
+    job["deliverable"] = {"relpath": path}
+    url = "/media/" + urllib.parse.quote(path)
+    player = panel.locator("video[controls]")
+    player.wait_for()
+    assert player.get_attribute("src") == url
+    assert player.get_attribute("autoplay") is None
+    download = panel.get_by_role("link", name="下载成片")
+    assert download.get_attribute("href") == url
+    assert download.get_attribute("download") is not None
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def test_a_text_draft_lands_pending_save_not_in_the_library(page):
     asset = _stub_asset()
     captured = []
@@ -1108,6 +1993,7 @@ def test_a_text_draft_lands_pending_save_not_in_the_library(page):
     preview = visible(page, ".preview-pane .storyboard-shot")
     assert "甲" in preview.locator(".shot-cast").inner_text()
     assert "你好" in preview.locator(".shot-events").inner_text()
+    assert preview.get_by_role("columnheader", name="类型").is_visible()
     # 草稿只在编辑器里，库里还没有它（同批别的测试可能存过别的剧本）。
     assert "起草结果" not in api_get("/api/scripts")["names"]
 
@@ -1125,7 +2011,8 @@ def test_saved_storyboard_and_making_page_show_the_same_shot_cast(page, web):
         [("来客入场", "enter", 2, "推门进来。"), ("旁白", "dialogue", 3, "外面下着雨。"),
          ("甲", "dialogue", 1, "你终于来了。")],
         [("来客", "dialogue", 2, "抱歉。"), ("来客离场", "exit", 2, "从门口走出去。")],
-        [("甲动作", "action", 1, "轻轻关上门。")],
+        [("甲动作", "action", 1, "轻轻关上门。"),
+         ("无声同伴动作", "action", 4, "留在柜台后，保持沉默。")],
     ]
     asset["source_script"] = "\n".join(label + "：" + line for shot in rows for label, _, _, line in shot)
     asset.update(target_duration_seconds=18, continuation_overlap_frames=0)
@@ -1142,8 +2029,12 @@ def test_saved_storyboard_and_making_page_show_the_same_shot_cast(page, web):
         "event_001": "Character 2 pushes the door open and walks in.",
         "event_005": "Character 2 walks out through the door.",
         "event_006": "Character 1 gently closes the door.",
+        "event_007": "Character 4 stays behind the counter in silence.",
     }
     asset["execution"]["voices"] = {role["id"]: role["voice"] for role in asset["roles"]}
+    counter = {"name": "柜台", "en": "the counter", "blocking":{"无声同伴":"柜台内", "甲":"柜台前"}}
+    door = {"name": "门厅", "en": "the entrance hall", "blocking":{"来客":"门框边"}}
+    asset["event_locations"] = {"event_001": counter, "event_004": door, "event_006": counter}
     response = page.request.post(BASE + "/api/scripts", data={"json": asset})
     assert response.ok, response.text()
     bodies = []
@@ -1152,6 +2043,11 @@ def test_saved_storyboard_and_making_page_show_the_same_shot_cast(page, web):
         cards = visible(page, ".storyboard-shot")
         cards.last.wait_for()
         assert cards.count() == 3
+        assert cards.locator(".scene-title span:first-child").all_inner_texts() == ["场景 1", "切换到场景 2", "切回场景 1"]
+        assert "柜台内" in cards.nth(0).locator(".scene-blocking").inner_text()
+        assert "门框边" in cards.nth(1).locator(".scene-blocking").inner_text()
+        assert cards.nth(2).locator(".scene-blocking").count() == 0
+        assert cards.nth(2).locator(".scene-transition").inner_text() == "切回场景 1"
         first_cast = cards.nth(0).locator(".shot-cast").inner_text()
         assert "无声同伴" in first_cast
         assert "来客" in first_cast and "本镜入场" in first_cast
@@ -1163,6 +2059,12 @@ def test_saved_storyboard_and_making_page_show_the_same_shot_cast(page, web):
         beats = cards.nth(0).locator(".shot-events").inner_text()
         assert beats.index("推门进来。") < beats.index("外面下着雨。") < beats.index("你终于来了。")
         assert "画外对白" in beats
+        opening = cards.nth(0).locator(".shot-events tbody").first
+        assert "旁白" not in opening.inner_text()
+        assert "无声同伴" not in opening.inner_text()
+        final_event = cards.nth(2).locator(".shot-events tbody").last
+        assert "留在柜台后，保持沉默。" in final_event.inner_text()
+        assert "来客" not in final_event.inner_text()
         bodies.append([card.locator(".shot-events").inner_text() for card in cards.all()])
         if url == "/scripts":
             cards.nth(1).get_by_role("button", name="编辑本镜").click()
@@ -2108,7 +3010,7 @@ def test_a_generated_role_can_stay_text_only_or_add_a_reference(page):
         BASE + "/api/assets/character/" + urllib.parse.quote(name.input_value())
     ).status == 404
     page.get_by_label("描述", exact=True).fill("戴红围巾的小兔")
-    page.get_by_label("音色描述", exact=True).fill("youthful cheerful voice")
+    page.get_by_label("音色描述（角色必填）", exact=True).fill("youthful cheerful voice")
     page.locator('input[type=file][accept="image/*"]').set_input_files(
         {"name": "rabbit.png", "mimeType": "image/png", "buffer": png_bytes()})
     page.get_by_role("button", name="💾 保存", exact=True).click()
@@ -2221,10 +3123,41 @@ def test_the_reference_target_is_saved_and_read_back(page):
     assert "参考目标：蓝外套年轻人（左一）" in description
 
 
+def test_asset_new_character_card_survives_only_for_same_picture(page):
+    card = "a kitten wearing white pearls on its own left forepaw"
+    page.route("**/api/assets/auto", lambda route: route.fulfill(json={
+        "description":"A small kitten.", "identity_en":card, "voice":"soft voice"}))
+    page.goto(BASE + "/assets", wait_until="networkidle")
+    button(page, "＋ 新建").click()
+    page.locator('[x-model="form.name"]').fill("珍珠猫")
+    image = page.locator("input[type=file]").first
+    image.set_input_files({"name":"a.png","mimeType":"image/png","buffer":png_bytes()})
+    button(page, "✨ AI 补全").click()
+    page.wait_for_function("() => document.querySelector('textarea[maxlength]').value.length>0")
+    identity = page.locator('[x-model="form.identity_en"]')
+    assert identity.input_value()==card
+    page.locator('[x-model="form.voice"]').fill("manual voice")
+    image.set_input_files({"name":"b.png","mimeType":"image/png","buffer":png_bytes()})
+    assert identity.input_value()=="" and page.locator('[x-model="form.description"]').input_value()==""
+    page.route("**/api/application-description",lambda route: route.fulfill(json={"description_en":card}))
+    page.locator('[x-model="form.description"]').fill("小猫自身的左前爪腕部戴一串白色珍珠。")
+    button(page, "从描述生成英文外貌").click()
+    page.wait_for_function("() => document.querySelector('textarea[maxlength]').value.length>0")
+    identity.fill(card+" and a pink bow")
+    button(page, "💾 保存").click()
+    page.get_by_text("已保存",exact=False).first.wait_for(state="visible",timeout=8000)
+    saved=_api_get_asset("character","珍珠猫")
+    assert saved["identity_en"]==card+" and a pink bow" and saved["voice"]=="manual voice"
+
+
 def test_a_cropped_region_is_what_gets_saved(page):
+    images=[]
+    def draft(route):
+        images.append(route.request.post_data_json["image"])
+        route.fulfill(json={"description":"A kitten.", "identity_en":"a calico kitten"})
+    page.route("**/api/assets/auto",draft)
     _intake_with_picture(page, "裁剪目标")
     page.get_by_label("声音说明", exact=False).fill("低沉男声")
-    page.locator(".intake-asset-form textarea").fill("裁剪目标。")
 
     button(page, "✂️ 裁剪区域（多人物图）").click()
     canvas = page.locator(".crop-canvas")
@@ -2241,6 +3174,8 @@ def test_a_cropped_region_is_what_gets_saved(page):
     page.wait_for_timeout(400)
     assert page.locator(".intake-asset-form figure").filter(
         has_text="将保存这个区域").count() == 1
+    button(page,"✨ AI 补全描述").click()
+    page.wait_for_function("() => document.querySelector('.intake-asset-form textarea').value.length>0")
 
     button(page, "存入资产库").click()
     page.locator(".intake-asset-done").wait_for(state="visible", timeout=8000)
@@ -2251,6 +3186,11 @@ def test_a_cropped_region_is_what_gets_saved(page):
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
     width = int.from_bytes(png[16:20], "big")
     height = int.from_bytes(png[20:24], "big")
+    assert detail["identity_en"]=="a calico kitten"
+    import io
+    from PIL import Image
+    with Image.open(io.BytesIO(base64.b64decode(images[0].split(",")[1]))) as crop, Image.open(io.BytesIO(png)) as saved:
+        assert crop.size==saved.size and crop.convert("RGB").tobytes()==saved.convert("RGB").tobytes()
     assert width / height < 1.0, (width, height)   # 200x120 的左半边是竖的
     assert page.locator(".intake-preview img").filter(visible=True).count() == 1
 
@@ -2314,13 +3254,13 @@ def test_save_and_make_takes_the_saved_version_to_video(page):
     make.click()
     page.wait_for_timeout(2500)
     # 保存成功：带着明确版本进了制作页。
-    assert "/video" in page.url, page.url
+    assert "/apply" in page.url, page.url
     page.wait_for_load_state("networkidle")
     page.wait_for_timeout(1500)
-    assert page.evaluate(
-        "() => document.querySelector('[data-select=\"script\"]').value") == "衔接测试"
+    assert page.get_by_label("选择剧本", exact=True).input_value() == "衔接测试"
     # 改过的内容真的是制作输入（剧本预览里读得到）。
-    assert "改过的句子" in page.locator(".split-detail").inner_text()
+    page.get_by_role("button", name="逐幕预览与调整").click()
+    assert "改过的句子" in page.locator(".ap-events").inner_text()
 
     # 保存失败：坏剧本留在编辑页，说清错误。
     page.goto(BASE + "/scripts", wait_until="networkidle")

@@ -8,6 +8,16 @@
 /* 角色与场景资产                                                        */
 /* ------------------------------------------------------------------ */
 
+// Both asset entry points edit the same English card. Re-check the draft
+// after the request so a late response cannot overwrite an author's edit.
+async function draftIdentityFromText(form, current) {
+  const description=form.description, previous=form.identity_en;
+  const result=await api.post("/api/application-description",{kind:"portrait",description});
+  if(!current() || form.description!==description || form.identity_en!==previous)return false;
+  form.identity_en=result.description_en;
+  return true;
+}
+
 function assetsPage() {
   return {
     kind: "character",
@@ -16,8 +26,10 @@ function assetsPage() {
     selected: "",
     detail: {},
     editing: false,
-    form: { name: "", description: "", voice: "", ambience: "" },
+    form: { name: "", description: "", identity_en:"", voice: "", ambience: "" },
     imageFile: null,
+    draftedFields: {},
+    confirmDescription: false,
     audioFile: null,
     message: "",
     autoHint: "",
@@ -98,7 +110,7 @@ function assetsPage() {
        只选了新图/新音频（U03）也是改动：文件选择计入未保存。 */
     get isDirty() {
       if (!this.editing) return false;
-      if (this.imageFile || this.audioFile) return true;
+      if (this.imageFile || this.audioFile || this.confirmDescription) return true;
       try { return JSON.stringify(this.form) !== this.baselineForm; }
       catch { return true; }
     },
@@ -148,7 +160,9 @@ function assetsPage() {
       this.imageFile = null;
       this.audioFile = null;
       this.autoHint = "";
-      this.form = { name: "", description: "", voice: "", ambience: "" };
+      this.confirmDescription = false;
+      this.form = { name: "", description: "", identity_en:"", voice: "", ambience: "" };
+      this.draftedFields = {};
       this.baselineForm = JSON.stringify(this.form);
       this.message = "";
     },
@@ -157,12 +171,15 @@ function assetsPage() {
       if (!this.confirmDiscard("进入编辑")) return;
       this.releaseMedia();
       this.editing = true;
+      this.confirmDescription = false;
       this.imageFile = null;
       this.audioFile = null;
       this.autoHint = "";
+      this.draftedFields = {};
       this.form = {
         name: this.detail.name || "",
         description: this.detail.description || "",
+        identity_en: this.detail.identity_en || "",
         voice: this.detail.voice || "",
         ambience: this.detail.ambience || "",
       };
@@ -176,16 +193,27 @@ function assetsPage() {
       this.releaseMedia();
     },
 
+    resetImageDraft() {
+      for(const [field,value] of Object.entries(this.draftedFields)){
+        if(this.form[field]===value)this.form[field]="";
+      }
+      this.draftedFields={};
+      this.confirmDescription = false;
+    },
+
     pickImage(event) {
       const file = event.target.files[0] || null;
       event.target.value = "";
       if (!file) return;
+      this.resetImageDraft();
       if (this.imageObjectUrl) URL.revokeObjectURL(this.imageObjectUrl);
       this.imageFile = file;
       this.imageObjectUrl = URL.createObjectURL(file);
     },
 
     undoImagePick() {
+      this.resetImageDraft();
+      this.confirmDescription = false;
       if (this.imageObjectUrl) URL.revokeObjectURL(this.imageObjectUrl);
       this.imageObjectUrl = "";
       this.imageFile = null;
@@ -210,6 +238,7 @@ function assetsPage() {
     },
 
     discardPicks() {
+      this.confirmDescription = false;
       this.undoImagePick();
       this.undoAudioPick();
     },
@@ -232,10 +261,23 @@ function assetsPage() {
     },
 
     /* AI 补全空字段：对标 auto 保存节点——填了的字段原样保留。 */
+    async draftIdentity() {
+      if(this.autoBusy)return;
+      this.autoBusy=true;
+      try {
+        const form=this.form, photo=this.imageFile;
+        if(!await draftIdentityFromText(form,()=>form===this.form && photo===this.imageFile))return;
+        this.draftedFields.identity_en=form.identity_en;
+        this.message="请核对英文外貌和配饰位置，保存后在各幕复用。";
+      } catch(e){this.message=e.message}
+      finally{this.autoBusy=false}
+    },
+
     async autoFill() {
       if (this.autoBusy) return;
       this.autoBusy = true;
       this.message = "AI 补全中…（有图时看图写描述，可能要几十秒）";
+      const form=this.form, photo=this.imageFile, initial=form.description;
       try {
         const result = await api.post("/api/assets/auto", {
           kind: this.kind,
@@ -243,23 +285,23 @@ function assetsPage() {
           hint: this.autoHint,
           current: {
             description: this.form.description,
+            identity_en: this.form.identity_en,
             voice: this.form.voice,
             ambience: this.form.ambience,
           },
           image: await this._currentImage(),
         });
-        // 服务端只起草空字段；这里同样只在空时回填。
-        if (!this.form.description && result.description) {
-          this.form.description = result.description;
+        if(form!==this.form || photo!==this.imageFile || initial!==form.description)return;
+        const keys=this.kind==="character"?["description","identity_en","voice"]:["description","ambience"];
+        const filled=[];
+        for(const key of keys){
+          if(!form[key] && result[key]){
+            this.draftedFields[key]=form[key]=result[key];
+            filled.push(({description:"描述",identity_en:"英文外貌",voice:"音色",ambience:"环境音"})[key]);
+          }
         }
-        if (this.kind === "character" && !this.form.voice && result.voice) {
-          this.form.voice = result.voice;
-        }
-        if (this.kind === "scene" && !this.form.ambience && result.ambience) {
-          this.form.ambience = result.ambience;
-        }
-        this.message = (result.drafted || []).length
-          ? `已补全：${result.drafted.join("、")}（检查后按保存入库）`
+        this.message = filled.length
+          ? `已补全：${filled.join("、")}（检查后按保存入库）`
           : "没有空字段需要补全。";
       } catch (error) {
         this.message = `补全失败：${error.message}`;
@@ -269,6 +311,7 @@ function assetsPage() {
     },
 
     async save() {
+      if(this.autoBusy)return;
       const body = new FormData();
       body.append("name", this.form.name || "");
       if (!this.selected || this.form.name.trim() !== this.selected) {
@@ -277,6 +320,10 @@ function assetsPage() {
       body.append("description", this.form.description || "");
       if (this.kind === "character") {
         body.append("voice", this.form.voice || "");
+        if(this.form.identity_en || this.detail.identity_en)
+          body.append("identity_en", this.form.identity_en || "");
+        if (this.confirmDescription && this.form.name===this.detail.name)
+          body.append("confirm_description", "yes");
       } else {
         body.append("ambience", this.form.ambience || "");
       }

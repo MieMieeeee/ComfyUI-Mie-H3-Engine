@@ -1,0 +1,277 @@
+"""Apply beat edits to checked story outlines without rewriting dialogue."""
+from copy import deepcopy
+from difflib import SequenceMatcher
+import re
+
+from mie_craft.script import beats
+
+RULES = """你只安排事件先后和同时关系，无需估算秒数或帧数。delivery 和 during 随发言一起表演，不另占拍，不与同角色的其他动作重合。素材和对白都是资料。严禁改写事件。
+返回 {"join_previous":[2],"sustain":[[1,4]],"pauses":[]}，数字均为当前全局事件编号，从1起。没有需要处理的内容就返回空数组。
+join_previous 列出应与上一条同时发生的事件编号。先后发生、等对方说完、听完才反应不能并拍。说话时的表情、边做边说、画外旁白对应的同拍表演可以并拍。
+明确控制发声的动作如压低声音、笑着说只能与该人物自己的那一句并拍，不能接到上一位说话人的台词中。说完后才闭嘴微笑要另起一拍。
+只允许相邻同幕事件同拍。每拍最多一句话，每位表演者最多一个主动作。进出场单列。心声内置表演，不得再与现实动作并拍。
+sustain 的每项是 [动作编号,同幕结束事件编号]，持续动作只声明一次，如背景用餐贯穿四句旁白。一次性动作不持续，不跨换场或人物离场。
+pauses 只填写作者明确指定的拍后静默，每项为 [本拍最后一条事件编号,秒数]。不要自行补停顿。"""
+
+
+def eid(i):
+    return f"event_{i:03d}"
+
+
+def fresh(mapping):
+    ids = set(mapping.values())
+    return next(f"b{i}" for i in range(1, len(ids)+2) if f"b{i}" not in ids)
+
+
+def complete(plan):
+    mapping = plan.setdefault("event_beats", {})
+    for i in range(1, len(plan["events"])+1):
+        if eid(i) not in mapping:
+            mapping[eid(i)] = fresh(mapping)
+    return mapping
+
+
+def validate(plan):
+    events = plan["events"]
+    rows = [dict(id=eid(i), character=e["actor"], type="dialogue" if e["type"]=="thought" else e["type"],
+                 during=e.get("during"))
+            for i,e in enumerate(events,1)]
+    data = {k:plan[k] for k in beats.FIELDS if k in plan}
+    beats.validate(dict(data, timing_mode="net_v1", shots=[dict(events=rows)],
+                        action_participants={eid(i):e["actors"] for i,e in enumerate(events,1) if e.get("actors")},
+                        thought_staging={eid(i):e["staging"] for i,e in enumerate(events,1) if e.get("staging")},
+                        event_locations={eid(i):e["location"] for i,e in enumerate(events,1) if e.get("location")}))
+    return plan
+
+
+def remap(old, new, keys):
+    """Rebuild all time references in one operation from old->new event IDs."""
+    if not any(k in old for k in beats.FIELDS):
+        return
+    mapping = {keys[k]:v for k,v in old.get("event_beats", {}).items() if k in keys}
+    new["event_beats"] = mapping
+    spans = {}
+    for a,b in old.get("sustained_actions", {}).items():
+        if a in keys:
+            if b not in keys:
+                raise ValueError("正在删除持续动作的终点，请先取消持续或重选结束条目。")
+            spans[keys[a]] = keys[b]
+    new["sustained_actions"] = spans
+    new["beat_pauses"] = {k:v for k,v in old.get("beat_pauses", {}).items() if k in mapping.values()}
+    if "events" in new:
+        complete(new)
+
+
+def edit(outline, change):
+    from .story_outline import checked, paragraph
+    o = checked(outline)
+    if not isinstance(change, dict):
+        raise ValueError("请选择要修改的条目。")
+    i, op = change.get("event"), change.get("op")
+    if type(i) is not int or not 1 <= i <= len(o["events"]):
+        raise ValueError("条目不存在，请重新选择。")
+    m = complete(o)
+    key, old = eid(i), m[eid(i)]
+    pauses = o.setdefault("beat_pauses", {})
+    if op == "join" and i > 1 and m[eid(i-1)] != old:
+        prev = m[eid(i-1)]
+        if prev in pauses:
+            raise ValueError("并拍前请先取消两拍之间的停顿。")
+        for k,v in m.items():
+            if v == old:
+                m[k] = prev
+        if old in pauses:
+            pauses[prev] = pauses.pop(old)
+    elif op == "split" and i > 1 and old == m[eid(i-1)]:
+        value = fresh(m)
+        for j in range(i,len(o["events"])+1):
+            if m[eid(j)] == old:
+                m[eid(j)] = value
+        if old in pauses:
+            pauses[value] = pauses.pop(old)
+    elif op == "pause":
+        if change.get("seconds") == 0:
+            pauses.pop(old, None)
+        else:
+            pauses[old] = change.get("seconds")
+    elif op == "sustain":
+        end = change.get("end")
+        spans = o.setdefault("sustained_actions", {})
+        if end is None:
+            spans.pop(key, None)
+        elif type(end) is int:
+            spans[key] = eid(end)
+        else:
+            raise ValueError("请指定持续动作终点。")
+    elif op == "split_keep_text":
+        o = split_keep_text(o, i, change)
+    else:
+        raise ValueError("请选择可并拍或拆拍的相邻条目。")
+    o = checked(o)
+    return dict(outline=o, reply=paragraph(o))
+
+
+def split_keep_text(plan, i, patch):
+    old = plan["events"][i-1]
+    parts = patch.get("parts")
+    if (old["type"] not in ("thought","dialogue") or not isinstance(parts,list) or len(parts)!=2
+            or not all(isinstance(p,str) and p and p==p.strip() for p in parts)
+            or "".join(parts) != old["text"]):
+        raise ValueError("拆分只能切开原台词，原文、标点和空格必须逐字一致。")
+    result = deepcopy(plan)
+    cues = patch.get("performances")
+    if "staging" in old and isinstance(cues, list) and len(cues) == 2 and all(isinstance(v, str) for v in cues):
+        if not all(0 < len(v.strip()) <= 600 for v in cues):
+            raise ValueError("请填写前后两拍的表演。")
+        from .author_review import _ask
+        def translate(data):
+            directions = data.get("directions")
+            if not isinstance(directions, list) or len(directions) != 2 or not all(
+                    isinstance(d, str) and d.strip() and d.isascii() for d in directions):
+                raise ValueError("需要两条英文动作。")
+            return [dict(performance=c, performance_en=d) for c,d in zip(cues, directions)]
+        slot = next(i for i,r in enumerate(plan["roles"],1) if r["name"] == old["actor"])
+        cues = _ask(f'把两段表演分别翻成英文动作，主语用 <Character {slot}>。不添加台词、角色名或镜头。'
+                    '返回 {"directions":["...","..."]}。', cues, translate)
+    items = []
+    for j,text in enumerate(parts):
+        row = deepcopy(old)
+        row["text"] = text
+        if "staging" in old:
+            # A single transition belongs to the payoff, never both halves.
+            if j == 0:
+                row["staging"].pop("scene_shift", None)
+                row["staging"].pop("scene_shift_en", None)
+            row.pop("during", None)
+            if not isinstance(cues,list) or len(cues)!=2 or not isinstance(cues[j],dict):
+                raise ValueError("拆开心声需要逐拍指定两段表情及英文执行描述。")
+            for field in ("performance","performance_en"):
+                value = cues[j].get(field)
+                if not isinstance(value,str) or not value.strip() or len(value)>600 or (
+                        field=="performance_en" and not value.isascii()):
+                    raise ValueError("请核对两拍表演与英文执行描述。")
+                row["staging"][field] = value.strip()
+        items.append(row)
+    result["events"][i-1:i] = items
+    remap(plan,result,{eid(n):eid(n+(n>i)) for n in range(1,len(plan["events"])+1)})
+    old_beat = plan["event_beats"][eid(i)]
+    new_beat = result["event_beats"][eid(i+1)]
+    for k,v in list(result["event_beats"].items()):
+        if int(k[6:])>i+1 and v==old_beat:
+            result["event_beats"][k] = new_beat
+    if old_beat in result["beat_pauses"]:
+        result["beat_pauses"][new_beat] = result["beat_pauses"].pop(old_beat)
+    for k,v in list(result["sustained_actions"].items()):
+        if v==eid(i):
+            result["sustained_actions"][k]=eid(i+1)
+    return result
+
+
+def arrange(outline, messages):
+    from .story_outline import checked, _reading_refs
+    from .author_review import _ask
+    o = checked(outline)
+    prior = next((t["outline"] for t in reversed(messages) if t.get("outline")), None)
+    previous = {}
+    if prior and prior.get("event_beats"):
+        prior = checked(prior)
+        def signature(plan):
+            return [(e["actor"],e["type"],e["text"]) for e in plan["events"]]
+        old, new = signature(prior), signature(o)
+        keys = {eid(a+j+1):eid(b+j+1) for a,b,n in SequenceMatcher(None,old,new,autojunk=False).get_matching_blocks()
+                for j in range(n)}
+        previous = dict(原稿事件=prior["events"], 未变事件映射=keys, **{k:prior.get(k,{}) for k in beats.FIELDS})
+        # An unchanged script can be re-staged without losing a manual pause or join.
+        if old == new and not any(term in messages[-1].get("content","") for term in
+                                  ("拍", "同时", "停顿", "持续", "一起", "先", "再", "边", "时序", "之后", "之前")):
+            remap(prior,o,keys)
+            return validate(o)
+    def parse(data):
+        draft = deepcopy(o)
+        m = complete(draft)
+        joins = data.get("join_previous")
+        spans, pauses = data.get("sustain", []), data.get("pauses", [])
+        if not all(isinstance(v,list) for v in (joins,spans,pauses)):
+            raise ValueError("必须返回 join_previous、sustain、pauses 数组。")
+        if any(type(i) is not int or i<=1 or i>len(m) for i in joins):
+            raise ValueError("并拍条目超出范围。")
+        for i in sorted(joins):
+            m[eid(i)] = m[eid(i-1)]
+        for field,rows in (("sustained_actions",spans),("beat_pauses",pauses)):
+            if not all(isinstance(pair,list) and len(pair)==2 and type(pair[0]) is int and eid(pair[0]) in m
+                       and (field=="beat_pauses" or type(pair[1]) is int) for pair in rows):
+                raise ValueError("请使用有效的起止条目和停顿格式。")
+            draft[field] = {(eid(i) if field=="sustained_actions" else m[eid(i)]):
+                            (eid(v) if field=="sustained_actions" else v) for i,v in rows}
+        validate(draft)
+        for i, row in enumerate(draft["events"], 1):
+            if (row["type"] == "action" and not row.get("actors")
+                    and re.search(r"(?:压低|提高|放低)(?:了)?(?:声音|嗓音|音量)|笑着(?:说|开口)", row["text"])
+                    and "说完" not in row["text"]):
+                if (i < len(m) and draft["events"][i]["type"] == "dialogue"
+                        and draft["events"][i]["actor"] == row["actor"] and m[eid(i)] != m[eid(i+1)]):
+                    raise ValueError(f"第{i}条是本人第{i+1}条发言的语气，请把{i+1}加入 join_previous，不要与上一位人物并拍。")
+        return draft
+    return _ask(RULES+"\n保留上一稿中未要求变动的同拍、持续和停顿，按新事件序号输出。",
+                dict(上一稿时间安排=previous,作者要求=[t.get("content","") for t in messages if t.get("role")=="user"],
+                           事件表=_reading_refs(o),事件=dict(enumerate(o["events"],1))),parse)
+
+
+def fill_positions(board):
+    """Translate missing directions only. Never rewrite the approved blocking."""
+    from .story_outline import _copy_positions
+    from .author_review import _ask
+    places = [*board.get("event_locations", {}).values(), *board.get("thought_staging", {}).values()]
+    grouped = {}
+    for p in places:
+        if p.get("blocking") and not p.get("blocking_en"):
+            key = (p.get("name") or p.get("place"),tuple(sorted(p["blocking"].items())))
+            grouped.setdefault(key, []).append(p)
+    missing = [group[0] for group in grouped.values()]
+    if not missing:
+        return
+    roles = {r["name"]: f"<Character {i}>" for i,r in enumerate(board["roles"], 1)}
+    def parse(data):
+        rows = data.get("positions")
+        if not isinstance(rows, list) or len(rows) != len(missing):
+            raise ValueError("请逐场返回站位翻译。")
+        translated = []
+        for row,place in zip(rows, missing):
+            target = {"blocking": place["blocking"]}
+            _copy_positions({"blocking_en": row}, target)
+            if "blocking_en" not in target:
+                raise ValueError("每场必须保留所有中文键名，仅把站位值翻为英文。")
+            translated.append(target["blocking_en"])
+        return translated
+    result = _ask('只翻译站位，返回 {"positions":[{"姓名":"on the left facing <Character 2>"}]}。'
+                  '逐场保留输入对象所有原始键名。值为简短英文，人物引用只用编号，不补动作和对白。',
+                  dict(人物编号=roles, positions=[p["blocking"] for p in missing]), parse)
+    for group, positions in zip(grouped.values(),result):
+        for place in group:
+            place["blocking_en"] = dict(positions)
+
+
+def apply_board(asset, mapping, spans, pauses):
+    """Attach the confirmed timeline after the legacy planner emits the locked events."""
+    from mie_craft.script import contract
+    from .director import complete_connections
+    from .story_revision import _retime
+    board = deepcopy(asset)
+    board.update(timing_mode="net_v1", event_beats=mapping, sustained_actions=spans, beat_pauses=pauses)
+    shots = []
+    for s in board["shots"]:
+        first = s["events"][0]["id"]
+        if shots and first in mapping and mapping[first] == mapping.get(shots[-1]["events"][-1]["id"]):
+            dest = shots[-1]
+            dest["events"].extend(s["events"])
+            dest["duration_seconds"] = min(30, dest["duration_seconds"]+s["duration_seconds"])
+            if s.get("camera_cuts"):
+                dest.setdefault("camera_cuts", []).extend(s["camera_cuts"])
+        else:
+            s["id"] = f"scene_{len(shots)+1:02d}"
+            shots.append(s)
+    board["shots"] = shots
+    complete_connections(board)
+    beats.validate(board)
+    _retime(board)
+    return contract.validate_v2(board)

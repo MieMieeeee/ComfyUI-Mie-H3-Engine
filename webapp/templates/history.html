@@ -17,14 +17,12 @@
               :disabled="interrupting" @click="interruptRender()"
               title="停掉正在跑的那一个；跑着好几个时会让你先选">⏹ 停止当前渲染</button>
       <button class="btn" type="button" @click="load()">🔄 刷新</button>
-      <a class="btn" href="/video">🎞️ 去制作</a>
+      <a class="btn" href="/apply">🎞️ 去制作</a>
     </div>
   </div>
 
-  <p class="muted">
-    按<b>作品</b>看：一个运行目录是一部作品，它下面的每次生成是一次尝试。
-    成片挂在作品上，展开看每一次尝试的时间和状态。移出列表不会删掉硬盘上的成片。
-  </p>
+  <p class="muted" x-show="filter !== 'disk'">这里显示工作台提交的任务，同一次作品的多次生成会归在一起。</p>
+  <p class="muted" x-show="filter === 'disk'">这里显示 ComfyUI 输出目录中没有提交记录的产物。</p>
 
   <div class="filter-bar">
     <button class="pill" :class="{ active: filter === 'all' }"
@@ -37,6 +35,8 @@
             @click="setFilter('done')">已完成</button>
     <button class="pill" :class="{ active: filter === 'failed' }"
             @click="setFilter('failed')">失败/中断</button>
+    <button class="pill" :class="{ active: filter === 'disk' }"
+            @click="setFilter('disk')">磁盘产物</button>
     <!-- U06：搜索作品（运行名 / 剧本 / 标题 / 错误文本），整部作品一起命中 -->
     <input class="input history-search" x-model="searchQuery"
            @input.debounce.400ms="page = 1; load()"
@@ -58,7 +58,8 @@
       </div>
     </div>
 
-    <p class="muted" x-show="!loading && !works.length">这里还没有作品。</p>
+    <p class="muted" x-show="!loading && !works.length"
+       x-text="filter === 'disk' ? '输出目录里没有独立的磁盘产物。' : '这里还没有制作任务。'"></p>
     <p class="muted" x-show="loading">正在读…</p>
 
     <!-- 一部作品（一个运行目录）一张卡；尝试在卡内展开（U06）。 -->

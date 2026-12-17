@@ -14,6 +14,84 @@ from test_library import SCRIPT
 # the workflow builder
 # --------------------------------------------------------------------------- #
 
+def _native_windows_registry(graph):
+    registry = {node["class_type"]: {} for node in graph.values()}
+    registry.update({name: {} for name in (
+        "MiniMaxH3SelectWindowSample|MieH3", "ManualSigmas", "VAEDecodeTiled")})
+    registry["MiniMaxH3ContextWindows"] = {"input": {"required": {
+        key: ["INT", {}] for key in ("sequential_steps", "carry_frames")}}}
+    registry["LoraLoaderModelOnly"] = {"input": {"required": {"lora_name": [[
+        "community/pika_h3_flex_ref2va_v1_bf16.safetensors"]]}}}
+    return registry
+
+
+def test_long_script_gets_window_sampling_through_the_normal_chain(plugin_root):
+    long_script = json_copy(SCRIPT)
+    long_script["shots"][0]["duration_seconds"] = 14
+    graph = workflow.build("测试剧本", long_script, {})
+    preset = workflow.configure_native_windows(graph, long_script,
+                                               _native_windows_registry(graph))
+    assert preset["window_frames"] == 243
+    by_type = {n["class_type"]: (key, n["inputs"]) for key, n in graph.items()}
+    select_id, select = by_type["MiniMaxH3SelectWindowSample|MieH3"]
+    assert select["length"] == ["15", 6]
+    assert select["continuation"] == ["24", 2]
+    assert select["standard_latent"] == ["13", 0]
+    assert select["standard_images"] == ["12", 0]
+    assert graph["23"]["inputs"]["images"] == [select_id, 1]
+    assert graph["25"]["inputs"]["sampled_latent"] == [select_id, 0]
+    assert graph["11"]["inputs"]["samples"] == [select_id, 0]
+    assert by_type["MiniMaxH3ContextWindows"][1]["sequential_steps"] == 4
+    assert len(by_type["ManualSigmas"][1]["sigmas"].split(",")) == 7
+    assert graph["3"]["inputs"]["generation_fingerprint"] != "v1"
+
+
+def test_windows_keep_existing_graph_for_short_referenced_and_old_core(plugin_root):
+    long_script = json_copy(SCRIPT)
+    long_script["shots"][0]["duration_seconds"] = 14
+    for board, roles, old_core in ((SCRIPT, {}, False),
+                                  (long_script, {"character_1": "甲"}, False),
+                                  (long_script, {}, True)):
+        graph = workflow.build("测试剧本", board, roles)
+        previous = json_copy(graph)
+        registry = _native_windows_registry(graph)
+        if old_core:
+            del registry["MiniMaxH3ContextWindows"]["input"]["required"]["carry_frames"]
+        assert workflow.configure_native_windows(graph, board, registry) is None
+        assert graph == previous
+
+
+def test_submit_pins_native_windows_and_refuses_to_switch_when_resuming(client, monkeypatch):
+    from webapp.services import runner
+
+    long_script = json_copy(SCRIPT)
+    long_script["shots"][0]["duration_seconds"] = 14
+    monkeypatch.setattr(library, "get_storyboard", lambda name: {"json": long_script})
+    registry = _native_windows_registry(workflow.preset())
+    monkeypatch.setattr(runner.comfy, "object_info", lambda: registry)
+    queued = []
+
+    def submit(graph, **kwargs):
+        queued.append(graph)
+        return {"prompt_id": "window-job", "number": 1}
+
+    monkeypatch.setattr(runner.comfy, "submit", submit)
+    args = {"script": "测试剧本", "role_assets": {}}
+    response = client.post("/api/render/submit", json=args)
+    assert response.status_code == 200
+    first = response.get_json()
+    assert first["params"]["native_windows"]["window_frames"] == 243
+    assert any(n["class_type"] == "MiniMaxH3ContextWindows" for n in queued[0].values())
+    runner._jobs[first["job_id"]]["status"] = "error"
+    del registry["MiniMaxH3ContextWindows"]
+    response = client.post("/api/render/submit", json={
+        **args, "continue_run": True, "continue_from": first["job_id"],
+    })
+    assert response.status_code == 400
+    assert "原生窗口采样" in response.get_json()["error"]
+    assert len(queued) == 1
+
+
 def test_the_slots_follow_the_scripts_roles(plugin_root):
     graph = workflow.build("测试剧本", SCRIPT,
                            {"character_1": "甲"}, run_name="run")

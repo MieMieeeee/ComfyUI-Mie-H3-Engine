@@ -20,13 +20,14 @@ a missing key is reported as a friendly error before any call.
 from __future__ import annotations
 
 import json
+import re
+from copy import deepcopy
 
 from mie_craft.assets.library import (
     AMBIENCE_MAX_CHARS,
     DESCRIPTION_MAX_CHARS,
     VOICE_MAX_CHARS,
 )
-from mie_prompt.h3_prompts import caption_reference_prompt
 
 from webapp.services import llm, versions
 
@@ -42,6 +43,237 @@ def _connector():
     if not row.get("host") and not llm.read_keys().get(key):
         raise ValueError("平台 %s 还没有配置 API Key：先到大模型页设置" % key)
     return llm.build_connector(row)
+
+
+def _align_transition_notes(asset):
+    """Reconcile an explicit per-shot transition in the global notes with its sole event."""
+    notes = asset.get("constraints", "")
+    if "第" not in notes:
+        return
+    names = {role["id"]: role["name"] for role in asset["roles"]}
+    ordinals = "一 二 三 四 五 六 七 八 九 十 十一 十二 十三 十四 十五 十六 十七 十八 十九 二十".split()
+    for i, shot in enumerate(asset["shots"], 1):
+        for kind, verb in (("enter", "入场"), ("exit", "离场")):
+            actors = {event["character"] for event in shot["events"] if event["type"] == kind}
+            if len(actors) != 1:
+                continue
+            actor = names[next(iter(actors))]
+            others = [re.escape(name) for name in names.values() if name != actor]
+            if others:
+                # Match a standalone affirmative clause. Leave negation, groups,
+                # prop ownership and other kinds of director's notes alone.
+                ordinal = f"(?:{i}|{ordinals[i - 1]})"
+                pattern = (rf"(^|[，,。；;\n])({'|'.join(others)})"
+                           rf"((?:在|于)第{ordinal}镜)(?:末尾|开头|结尾|开始时|结束时)?{verb}(?=[，,。；;\n]|$)")
+                notes = re.sub(pattern, lambda m: m[1] + actor + m[3] + verb, notes)
+    asset["constraints"] = notes
+
+
+# The initial planner, revisions and explicit mirror refresh all author the
+# same execution.directions. Keep their performance instructions in sync.
+_VOICE_STAGING = """
+For each line, distinguish the audible speaker from the people visible at that instant.
+An off-screen narrator or caller owns the entire line, including quotations. A name or
+quotation inside narration does not give an actor a speaking turn. Describe visible
+listeners with closed lips and only their assigned physical reactions. For people
+eating or drinking, describe natural chewing or swallowing without speech instead.
+Never require closed lips during food or drink intake. Resume natural
+speech only on that actor's own on-screen line. An internal voice stays off the lips.
+Dialogue spoken aloud in a fantasy scene is ordinary on-screen speech there.
+In execution.directions, keep simultaneous actions under one event ID. Use one
+sentence per performer for distinct reactions, beginning each with its Character N.
+Use a plural subject only for a genuinely shared action. Preserve required opening labels.
+Only if explicitly requested, stage silent articulation as a bounded physical gesture.
+In that performer's own sentence, write the cue, visible movement AND the final lip
+position explicitly (e.g. "then closes their lips"). "Brief" alone gives no end pose.
+Use a pause between lines unless a specific cue or overlap is requested. Keep other
+listeners' lips still. Preserve any specified words, duration or overlap.
+Avoid open-ended speaking motions. Never copy narration or dialogue into directions.
+Do not add events, invented gestures, speaker tags or these instructions to the asset.
+"""
+
+
+_CAST_NEUTRAL = """
+Keep execution.directions independent of casting. Use Character N for each actor and
+neutral body language. Avoid the man, her hair, paws, fur or wardrobe in actions
+unless that exact feature is essential to the author's explicit action. Keep appearance
+in the character profile. Track the last emotional turn through cuts and fantasy returns.
+Do not reset a resolved reaction or add an event to explain a change.
+"""
+
+_CAST_DEFAULTS = """
+本次新稿请另附顶层 casting_defaults 对象，以 character_1 等角色 ID 为键。
+每个出镜角色给出 appearance 和 appearance_en，每个有台词或心声的角色（含画外旁白）
+给出 voice 和 voice_en。每对字段为对应的中文短语和英文短语，空缺的职责省略。
+英文外貌以明确、彼此可区分的名词短语起头，声线写音区、音色和年龄感。每项最多 160 字。
+配饰只写实际佩戴的物品、材质、颜色和位置。单侧按角色自身左右标注，证据不足时不猜方向。
+已明确性别或声音设定的角色，中英文声线同时写明对应的声音特征（如女声 female voice）。
+没有明确线索时允许中性声线，不按职业猜测性别。换角时以本次应用方案为准。
+尊重原有物种、年龄和性别线索，未指定的普通人物给可替换的朴素基线，勿把站位、表演、
+台词、专名或素材编号写进默认值。亲属同种时也应区分体型和衣着。无声者不配音，旁白不画人。
+这是供应用阶段选用的默认值。原 asset_header、locked_events 和已有作者设定保持原样，
+其余 V2 字段仍遵守原契约。不要在 execution 中抢先写入与源字段不配对的值。
+"""
+
+
+def _apply_cast_defaults(board, defaults):
+    """Merge bilingual pairs only after Craft has verified the locked header."""
+    from mie_craft.script.contract import validate_v2
+    if not board.get("roles") or not board.get("execution"):
+        return board, []
+    candidate = deepcopy(board)
+    spoken = {e["character"] for s in board["shots"] for e in s["events"] if e["type"] == "dialogue"}
+    execution = candidate["execution"]
+    missing = []
+    for role in candidate["roles"]:
+        rid = role["id"]
+        row = defaults.get(rid) if isinstance(defaults, dict) else None
+        for field, label in (("appearance", "外貌"), ("voice", "声线")):
+            if field == "appearance":
+                if role["presence"] != "on_screen" or rid in candidate.get("character_designs", {}):
+                    continue
+            elif rid not in spoken or role.get("voice"):
+                continue
+            pair = [row.get(k) for k in (field, field+"_en")] if isinstance(row, dict) else []
+            if (not pair or not all(isinstance(v, str) and 0 < len(v.strip()) <= 160
+                                    and not re.search(r"[<>\r\n]|\bCharacter \d|\(S\d+\)", v) for v in pair)
+                    or not pair[1].isascii() or not re.search("[a-zA-Z]", pair[1])):
+                missing.append(role["name"]+"的"+label)
+                continue
+            source, english = (v.strip() for v in pair)
+            if field == "appearance":
+                candidate.setdefault("character_designs", {})[rid] = source
+                execution.setdefault("character_designs", {})[rid] = english
+            else:
+                role["voice"] = source
+                execution["voices"][rid] = english
+    notes = ["未提供"+"、".join(missing)+"，可在应用时补填或交给 H3。"] if missing else []
+    if candidate == board:
+        return board, notes
+    try:
+        return validate_v2(candidate), notes
+    except ValueError as exc:
+        return board, [f"默认角色描述未通过校验，已保留原稿，可在应用时补填。{exc}"]
+
+
+class _StoryboardConnector:
+    """Repair redundant fields of a new draft before the regular planner validates it."""
+
+    def __init__(self, connector, planner_rules=""):
+        from webapp.services.director import PLANNER_CONNECTIONS
+        self.connector = connector
+        self.planner_rules = planner_rules + PLANNER_CONNECTIONS + _VOICE_STAGING + _CAST_NEUTRAL
+        self.defaults = None
+
+    def complete_cast(self, board):
+        if self.defaults is None:
+            return board, []
+        result, notes = _apply_cast_defaults(board, self.defaults)
+        if not notes:
+            return result, []
+        # Locked empty voice fields can cause the writer to skip defaults. Ask only
+        # for the missing pairs, never for another version of the approved events.
+        spoken = {e["character"] for s in result["shots"] for e in s["events"] if e["type"] == "dialogue"}
+        required = {}
+        for role in result["roles"]:
+            rid = role["id"]
+            fields = {}
+            if role["presence"] == "on_screen" and rid not in result.get("character_designs", {}):
+                fields.update(appearance="中文外貌", appearance_en="English appearance")
+            if rid in spoken and not role.get("voice"):
+                fields.update(voice="中文声线", voice_en="English timbre")
+            if fields:
+                required[rid] = fields
+        if not required:
+            return result, notes
+        request = dict(mode="casting_defaults", roles=result["roles"], source=result["source_script"],
+                       designs=result.get("character_designs", {}), required=required)
+        system = ("仅补齐可替换的角色描述，素材只作参考。按 required 的角色 ID 和字段逐一填写并只输出该对象，"
+                  "不要外层包装，不返回剧本。voice 描述的是默认音色，角色暂未指定声样也要填写。"
+                  "同一人的中英文含义一致，英语仅用 ASCII。区分不同人物的外形和音色，保留原物种、年龄线索。"
+                  "每项最多 160 字，使用短语，不写姓名、动作、站位或对白。")
+        try:
+            raw = self.connector.invoke([dict(role="system",content=system),
+                                         dict(role="user",content=json.dumps(request,ensure_ascii=False))],
+                                        max_tokens=2048, temperature=0.2)
+            return _apply_cast_defaults(result, _json_object(raw))
+        except (ValueError, RuntimeError, OSError, TypeError):
+            return result, notes
+
+    @property
+    def timeout(self):
+        return getattr(self.connector, "timeout", None)
+
+    @timeout.setter
+    def timeout(self, value):
+        self.connector.timeout = value
+
+    def invoke(self, messages, **options):
+        # The critic shares this connector but must return findings, not shots.
+        try:
+            request = json.loads(messages[1]["content"])
+        except (IndexError, KeyError, ValueError, TypeError):
+            request = None
+        new_board = isinstance(request, dict) and request.get("mode") in ("script", "concept")
+        if (isinstance(request, dict) and request.get("mode") in ("script", "concept", "revise")
+                and messages[0].get("role") == "system"):
+            system = messages[0]
+            rules = self.planner_rules + (_CAST_DEFAULTS if new_board else "")
+            if new_board:
+                self.defaults = {}
+            groups = request.get("confirmed_action_participants") or {}
+            plural = request.get("required_plural_direction_starts") or {}
+            for eid, actors in groups.items():
+                if eid in plural:
+                    continue
+                labels = ["Character " + actor.rsplit("_", 1)[-1] for actor in actors]
+                rules += (f"\n{eid} 的动作各有分工。一个事件内按下面的英文句式写，"
+                          "分别替换方括号为该人的可见表演。直接从第一人的动作起笔，省略集体开场句。"
+                          + " ".join(f"{label} [individual action]." for label in labels))
+            messages = [dict(system, content=system["content"] + rules), *messages[1:]]
+        raw = self.connector.invoke(messages, **options)
+        if not isinstance(raw, str) or '"source_script"' not in raw:
+            return raw
+        from mie_craft.script import contract
+
+        try:
+            draft = _json_object(raw)
+            if new_board and "casting_defaults" in draft:
+                self.defaults = draft.pop("casting_defaults")
+                raw = json.dumps(draft, ensure_ascii=False)
+            if draft.get("version") != 2:
+                return raw
+            source = contract.parse_script(draft["source_script"], draft["roles"], draft["language"])
+            events = [event for shot in draft["shots"] for event in shot["events"]]
+            if len(events) != len(source):
+                return raw
+            for event, original in zip(events, source):
+                if any(event[k] != original[k] for k in ("id", "type", "character", "language")):
+                    return raw
+                # The source owns punctuation. Substantive differences still go to validation.
+                ending = "，。！？；,.!?; "
+                if event["text"].rstrip(ending) != original["text"].rstrip(ending):
+                    return raw
+                event["text"] = original["text"]
+            contract.validate_v2(draft, _check_execution=False)
+        except (KeyError, TypeError, AttributeError, ValueError):
+            return raw
+        # Dialogue is already locked in source_script. Some planners also
+        # translate it into the action map, which the contract forbids.
+        execution = draft.get("execution")
+        directions = execution.get("directions") if isinstance(execution, dict) else None
+        if isinstance(directions, dict):
+            for event in events:
+                if event["type"] == "dialogue":
+                    directions.pop(event["id"], None)
+        try:
+            contract.validate_v2(draft)
+        except ValueError:
+            try:
+                draft["execution"] = execution_mirror(draft, attempts=2)["execution"]
+            except ValueError:
+                pass  # The ordinary contract and critic still judge this candidate.
+        return json.dumps(draft, ensure_ascii=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -66,9 +298,37 @@ def storyboard(mode: str, concept: str, *, base_asset=None, name: str = "新剧�
         raise ValueError("点子/修改要求是空的：写一段话再生成")
     if mode == "revise" and not isinstance(base_asset, dict):
         raise ValueError("修订模式需要当前剧本作为底稿：先打开它再点修订")
-    planner = AssetStoryboardEnhancer(_connector(), timeout=300)
-    asset = planner(concept, int(shot_count) if shot_count else 0,
-                    mode=mode, base_asset=base_asset,
+    connector = _connector()
+    writer = _StoryboardConnector(connector)
+    planner = AssetStoryboardEnhancer(writer, timeout=300)
+    # Authoring guidance belongs to the planner request, outside the saved
+    # asset. Locked script mode below receives the author's events verbatim.
+    brief = (
+        "编剧审阅要求（仅指导写稿）：逐镜核对谁在场、何时出入、谁在画外发言。"
+        "每个独立人物占一个可选角的 character_N。优先用梗概里稳定的姓名或身份，未知才用人物A、人物B等。"
+        "把素材叙述者的‘我’归到同一个实际角色。动作使用第三人称，保留原话和心声里的第一人称。"
+        "修订时沿用已有角色 ID 和名字，除非作者明确要求更名、增删人物。"
+        "对白和动作分别归到实际角色。素材或用户确认的沉默、留在原位、注视某人等"
+        "有剧情意义的表演，用对应角色的 action 事件写明；多人同场时保留沉默在场者。"
+        "只有没写台词不足以推出主动沉默、点头或移动。已有事件或场面设定已交代的"
+        "表演不要重复补写。锁定的事件和台词照原文；修订只改用户指定之处。"
+        "已确认梗概中的幻想和内心独白必须与现场对白区分。按剧情在进入、退出内心戏时"
+        "切换镜头或用源动作事件交代可见的主观画面转换，并同步到 execution；"
+        "独白仍归原角色，其他角色听不见，不接话。保留原稿中可辨认的表情转折。"
+        "在独立地点、时间跳跃或现实与幻想硬切处拆镜。保留已确认的称呼和身份线索。"
+        "新设计幻想时用具体意象、色彩和光线呈现情绪。独自入镜仍需布景，只有作者指定才留白。"
+        "不同布景分别命名。同一幻想内转念时，光影变化跟随对应那句的表演，不提前揭示或另切场。"
+        "场景切换使用 event_locations 声明新地点和 blocking 开场站位。切镜本身不产生进出场。"
+        "light_text 和 execution.light 会用于全片。只写各场共有的光照，分场时间与灯光只写到对应场景 en。"
+        "仅人物确实走入或离开画面才写 enter/exit；已在 blocking 的人物不得重复 enter。"
+        "每条 execution.directions 必须以对应事件角色的 Character N 开头，尤其是硬切处。"
+        "如 character_2 的 exit 写 Character 2 disappears from view at the cut. 不要用镜头术语开头。"
+        "constraints 只写成片中可观察到的连续性事实；保留原话、锁定时长、禁止添戏等编辑指令不可写入资产。"
+        "execution 内的角色设计、声音、动作和场景全部写英文，不含中文角色名。"
+        "例如原稿写「小猫」，execution.character_designs 对应角色写 a small kitten。"
+        "保留中文原文和对白在源字段。使用原有 v2 字段，以上编剧规则留在工作指令中。\n\n用户素材或修订意见：\n"
+        + concept)
+    options = dict(mode=mode, base_asset=base_asset,
                     name=str(name or "新剧本").strip() or "新剧本",
                     language=language if language in ("zh", "en") else "zh",
                     target_duration_seconds=float(target_duration_seconds or 20),
@@ -77,7 +337,43 @@ def storyboard(mode: str, concept: str, *, base_asset=None, name: str = "新剧�
                     character_settings=str(character_settings or ""),
                     critic="on" if critic != "off" else "off",
                     seed=0)
-    return {"json": asset, "notes": list(planner.warnings)}
+    count = int(shot_count) if shot_count else 0
+    try:
+        asset = planner(brief, count, **options)
+    except RuntimeError as exc:
+        prefix = "storyboard asset validation failed after 3 attempts: "
+        if not str(exc).startswith(prefix):
+            raise
+        # The previous conversation is anchored on a rejected full JSON draft.
+        # Replan from the author's original material with the precise contract finding.
+        finding = str(exc)[len(prefix):][:1000]
+        retry = brief + "\n\n上次分镜未通过校验，请从原稿重新编排。检查这一处：" + finding
+        asset = planner(retry, count, **options)
+    from webapp.services.intake import _first_person
+
+    def check_cast(board):
+        for role in board["roles"]:
+            if role["name"].strip(" “”。「」\"'").casefold() in {"我", "我们", "本人", "自己", "i", "me", "myself", "we", "us"}:
+                return "将角色表中的第一人称改为已有姓名、身份或人物代号，并同步所有引用。"
+        for shot in board["shots"]:
+            for event in shot["events"]:
+                if event["type"] != "dialogue" and _first_person(event["text"]):
+                    return f"{shot['id']} 中 {event['id']} 的动作含第一人称。用该角色的固定称呼表达。"
+        return ""
+
+    issue = check_cast(asset)
+    if issue:
+        asset = planner(brief + "\n请修正本次角色归属问题：" + issue, count, **options)
+        if issue := check_cast(asset):
+            raise ValueError(issue)
+    profile_notes = []
+    if mode == "concept":
+        asset, profile_notes = writer.complete_cast(asset)
+        _align_transition_notes(asset)
+    from webapp.services.director import complete_connections
+    complete_connections(asset)
+    from webapp.services.production_review import draft_notes
+    return {"json": asset, "notes": draft_notes(planner.warnings) + profile_notes}
 
 
 # --------------------------------------------------------------------------- #
@@ -226,7 +522,8 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
                       audio_mode: str = "generated", critic: str = "on",
                       camera: dict = None, look: str = "", setting: str = "",
                       scene: str = "", constraints: str = "",
-                      material_context: str = "",
+                      material_context: str = "", thought_staging=None, event_locations=None,
+                      action_participants=None, event_beats=None, sustained_actions=None, beat_pauses=None,
                       light: str = "follow_image",
                       light_text: str = "") -> dict:
     """Generate from the author's CONFIRMED roles and events.
@@ -259,7 +556,25 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
     confirmed = _round_trip(source, len(roles), settings, events, language)
 
     camera = dict(camera or {})
-    planner = AssetStoryboardEnhancer(_connector(), timeout=300)
+    keys = [e["id"] for e in confirmed if e["type"] != "dialogue"]
+    planner_rules = ("\n分镜 JSON 的 execution.directions 只包含以下动作、出入场事件编号，逐条写英文表演，"
+                         "不能漏掉动作，也不能加入台词编号。无动作则使用空对象。编号列表 " + json.dumps(keys))
+    if thought_staging:
+        planner_rules += ("\n保留已确认的幻想布景与各句光影变化。跳出幻想不继承幻想光效。"
+                          "单人幻想以表情转折为主且未指定景别时，优先选 medium_close_up。"
+                          "同一内心空间内的情绪转折用表演完成，不拆成独立采样段。")
+        material_context += "\n已确认的心声画面及返回现实的安排（对应事件 ID）：" + json.dumps(thought_staging, ensure_ascii=False)
+    if event_beats:
+        material_context += "\n节拍映射如下。相同节拍内的事件同时发生，不能拆镜或在中间切换景别。" + json.dumps(event_beats)
+    if action_participants:
+        planner_rules += "\n同一条多人动作在一个连续画面同步执行。画外旁白覆盖同一地点的动作，保持同镜，换地点再切镜。"
+    if event_beats:
+        planner_rules += ("\n只翻译每个动作本身。每个地点保持在同镜直到换场或需要超过时长上限。不要自行添加定格、"
+                          "停留、沉默、口型管理等拍摄指令。无旁白时不需要安排听者闭嘴。仅在对应场景写布景、机位和灯光，不把地点混入全局风格。")
+    if any(r.get("presence") == "off_screen" for r in roles):
+        planner_rules += "\n同一地点同时发生的画外发言和画内反应保留在同一生成镜头，按事件顺序标清每个反应对应的语句。"
+    writer = _StoryboardConnector(_connector(), planner_rules)
+    planner = AssetStoryboardEnhancer(writer, timeout=300)
     asset = planner(
         source,                                   # the FIRST argument
         int(shot_count) if shot_count else 0,
@@ -277,11 +592,126 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
         look=str(look or ""), setting=str(setting or ""),
         scene=str(scene or ""), constraints=str(constraints or ""),
         material_context=material_context,
+        thought_staging=thought_staging,
+        event_locations=event_locations,
+        action_participants=action_participants,
         light=str(light or "follow_image"), light_text=str(light_text or ""),
         critic="on" if critic != "off" else "off",
         seed=0)
-    return {"json": asset, "notes": list(planner.warnings),
+    asset, profile_notes = writer.complete_cast(asset)
+    from mie_craft.script.contract import tag_cast
+    # The locked source carries literal speech only. Restore performance by
+    # verified event ID, independent of any camera regrouping by the planner.
+    if any("delivery" in row or "during" in row for row in events):
+        from mie_craft.script.contract import speech_cues, validate_v2
+        result = [e for shot in asset["shots"] for e in shot["events"]]
+        for actual, original, row in zip(result, confirmed, events, strict=True):
+            if any(actual.get(k) != original[k] for k in ("id","character","type","text","language")):
+                raise ValueError("分镜改变了对白归属或原文，无法保留表演。")
+            actual.update(speech_cues(row))
+        asset = validate_v2(asset)
+    if action_participants and asset.get("action_participants") != action_participants:
+        raise ValueError("分镜未保留多人动作，请检查本机 Mie Craft 是否已更新。")
+    from webapp.services.director import complete_connections
+    if event_beats:
+        from .beat_edit import apply_board, fill_positions
+        asset = apply_board(asset, event_beats, sustained_actions or {}, beat_pauses or {})
+        fill_positions(asset)
+        if not shot_count and not constraints and not material_context.startswith("只提取作者对镜头连接的要求"):
+            asset = _group_short_visits(asset)
+    if not shot_count and action_participants and event_locations:
+        grouped = _group_narrated_actions(asset)
+        if grouped is not asset:
+            from webapp.services.production_review import storyboard_warnings
+            complete_connections(grouped)
+            return {"json": tag_cast(grouped), "notes": storyboard_warnings(grouped) + profile_notes, "events": confirmed}
+    complete_connections(asset)
+    from webapp.services.production_review import draft_notes
+    return {"json": tag_cast(asset), "notes": draft_notes(planner.warnings) + profile_notes,
             "events": confirmed}
+
+
+def _group_short_visits(asset):
+    """Default draft only. Avoid a separate sample for each line of one short scene."""
+    from webapp.services import director, script_application
+    from mie_craft.script import contract
+    if asset.get("timing_mode") != "net_v1" or not asset.get("thought_staging"):
+        return asset
+    visits, previous, starts, kinds = [], None, [], []
+    for i, (_, event, place, _, _) in enumerate(script_application._locations(asset), 1):
+        key = (place.get("kind", "reality"), place["name"])
+        if key != previous:
+            visits.append([])
+            kinds.append(key[0])
+            starts.append(i)
+            previous = key
+        visits[-1].append(event)
+    if len(visits) > 20 or any(contract.estimate_shot_seconds(
+            {"events": events}, asset=asset, rate=5.5, beat_seconds=1.2, travel_seconds=2) > 14.9
+            for events in visits):
+        return asset
+    first = {events[0]["id"] for events in visits}
+    # A link belongs to its immediate predecessor. A return to an earlier
+    # fantasy cannot inherit the picture of the intervening reality shot.
+    links = {s["events"][0]["id"]:s.get("connection", {}) for s in asset["shots"]}
+    resets = [{"shot":i+1, "connection":{"mode":"hard_cut", "reason":"现实与幻想切换，画面和声音重新开始。"}}
+              for i, events in enumerate(visits) if i and kinds[i] != kinds[i-1]
+              and links.get(events[0]["id"], {}).get("mode") in ("video_only","audio_video")]
+    if not resets and first == set(links):
+        return asset
+    if any(c["before_event"] in first for s in asset["shots"] for c in s.get("camera_cuts", [])):
+        return asset
+    try:
+        return director.apply(asset, {"starts": starts, "connections": resets})
+    except ValueError:
+        # Preserve validated planner splits if a cut or duration cannot be represented.
+        return asset
+
+
+def _group_narrated_actions(asset):
+    """Keep a short ensemble performance and its narration in the same clip."""
+    from mie_craft.script import contract
+
+    voices = {r["id"] for r in asset["roles"] if r["presence"] == "off_screen"}
+    if not voices or asset.get("thought_staging"):
+        return asset
+    clips = []
+    place = None
+    for shot in asset["shots"]:
+        cuts = {cut["before_event"]: cut for cut in shot.get("camera_cuts", [])}
+        for event in shot["events"]:
+            eid = event["id"]
+            if event["type"] == "dialogue" and event["character"] not in voices:
+                return asset
+            location = asset["event_locations"].get(eid, {}).get("name", place)
+            if not location:
+                return asset
+            if location != place:
+                place = location
+                clips.append({"id": f"scene_{len(clips)+1:02d}", "events": []})
+            clip = clips[-1]
+            if eid in cuts:
+                if not clip["events"]:
+                    return asset  # preserve an explicit cut across locations
+                clip.setdefault("camera_cuts", []).append(cuts[eid])
+            clip["events"].append(event)
+    if [s["events"] for s in clips] == [s["events"] for s in asset["shots"]]:
+        return asset
+    links = {s["events"][0]["id"]: s["connection"] for s in asset["shots"] if "connection" in s}
+    for clip in clips:
+        events = clip["events"]
+        if events[0]["id"] in links:
+            clip["connection"] = links[events[0]["id"]]
+        if not (any(e["id"] in asset["action_participants"] for e in events)
+                and any(e["type"] == "dialogue" for e in events)):
+            return asset
+        clip["duration_seconds"] = max(1, contract.estimate_shot_seconds(clip))
+    candidate = {**asset, "shots": clips}
+    try:
+        contract.allocate_frames(candidate)
+    except ValueError:
+        return asset  # long acts may require multiple clips
+    return contract.validate_v2(candidate)
 
 
 # --------------------------------------------------------------------------- #
@@ -295,8 +725,27 @@ _SCENE_DESCRIPTION_HINT = (
     "where). Output only the description, no preamble."
 )
 
+PORTRAIT_DETAILS = (
+    "For clothing and accessories, name the pieces actually worn, in positive terms. "
+    "Include their materials, colors and placement. For a one-sided accessory "
+    "use the character's own left or right, independent of the viewer or pose. "
+    "Check all available views or author notes. If the side is unclear, leave it unspecified. "
+    "Do not list absent items or describe the opposite side as bare."
+)
+
+# The generic reference captioner also covers scenery and requests an explicit
+# absence of clothing. A portrait is reused across scenes and needs positive facts.
+_CHARACTER_IMAGE_HINT = (
+    "Write a reusable English portrait of the named character from the reference. "
+    "Combine turnaround views of the same character into one description. Start with "
+    "a noun phrase giving species, apparent age, build, colors, face and distinguishing "
+    "features. Then describe wardrobe and accessories in short complete sentences. "
+    "Exclude poses, actions, props being held, background, lighting, layout and camera. "
+    "Use short sentences. Output only the portrait, without tags or directions."
+)
+
 _CHARACTER_TEXT_HINT = (
-    "Describe the CHARACTER in one paragraph (60-100 words, English): "
+    "Describe the CHARACTER in one English paragraph of up to 420 characters: "
     "age build, hair, clothing, and the impression they give. Output "
     "only the description, no preamble."
 )
@@ -373,11 +822,13 @@ def asset_fields(kind: str, name: str, hint: str = "", current: dict = None,
         if kind == "scene":
             system, task = _SCENE_DESCRIPTION_HINT, "Describe this place for a scene reference image."
         else:
-            system, task = caption_reference_prompt(), "Describe this character for the identity reference image."
+            system, task = _CHARACTER_IMAGE_HINT, "Describe this character for the identity reference image."
         if not image_data_url:
             system = (_CHARACTER_TEXT_HINT if kind == "character"
                       else _SCENE_DESCRIPTION_HINT)
             task = "No reference image is available; draft from the name and notes alone."
+        if kind == "character":
+            system += "\n" + PORTRAIT_DETAILS
         user_text = "Name: %s\n%s" % (name, task)
         if hint:
             user_text += ("\n\nAuthor notes (facts you must respect; keep the output "
@@ -415,6 +866,9 @@ def asset_fields(kind: str, name: str, hint: str = "", current: dict = None,
         out["ambience"] = ambience
         drafted.append("ambience")
 
+    if kind == "character":
+        from mie_craft.assets.identity import extract_identity
+        out["identity_en"] = current.get("identity_en") or extract_identity(out["description"])
     return {"drafted": drafted, **out}
 
 
@@ -428,7 +882,7 @@ _EXECUTION_SYSTEM = (
     "is visible, the voice of every character and the action of every "
     "non-dialogue event.\n"
     "Rules:\n"
-    "- English only, one or two sentences per field.\n"
+    "- English only. Use short sentences, one per distinct on-screen reaction.\n"
     "- Output ONE JSON object and nothing else: no prose, no code fence.\n"
     "- voices maps EVERY role id exactly once, using the ids you are given.\n"
     "- directions maps EVERY non-dialogue event id exactly once, using the "
@@ -438,6 +892,7 @@ _EXECUTION_SYSTEM = (
     "or a place the source does not mention.\n"
     "- Write directions as positive visual descriptions of what is on "
     "screen. \"Character 2 does not move\" is not a description.\n"
+    + _VOICE_STAGING + _CAST_NEUTRAL
 )
 
 
@@ -497,6 +952,9 @@ def _mirror_prompt(script: dict) -> str:
             role.get("position"), role.get("voice") or ""))
 
     lines.append("")
+    if script.get("character_designs"):
+        lines.append("Translate these appearance defaults under character_designs, preserving the exact IDs:")
+        lines.append(json.dumps(script["character_designs"], ensure_ascii=False))
     lines.append("Events (id | type | character | text):")
     for event in events:
         lines.append("- %s | %s | %s | %s" % (
@@ -505,13 +963,21 @@ def _mirror_prompt(script: dict) -> str:
 
     actions = [e for e in events if e.get("type") != "dialogue"]
     if actions:
+        subjects = {}
+        if script.get("action_participants"):
+            from mie_craft.script.contract import shared_subjects
+            subjects = shared_subjects(script, actions)
         lines.append("")
         lines.append("Directions are required for these events, and each one "
                      "has to OPEN with the exact words given here:")
         for event in actions:
-            label = _actor_label(event.get("character"), roles)
+            label = subjects.get(event.get("id")) or _actor_label(event.get("character"), roles)
             lines.append("- %s: must start with %r, then say what is on screen"
                          % (event.get("id"), label + " "))
+            actors = script.get("action_participants", {}).get(event.get("id"))
+            if actors:
+                lines.append("  Same beat. Give each distinct reaction its own sentence. Participants: " +
+                             ", ".join(_actor_label(a, roles) for a in actors))
 
     shape = {
         "look": "...",
@@ -522,6 +988,8 @@ def _mirror_prompt(script: dict) -> str:
             event.get("character"), roles)
                        for event in actions},
     }
+    if script.get("character_designs"):
+        shape["character_designs"] = dict.fromkeys(script["character_designs"], "...")
     if script.get("scene"):
         shape["scene"] = "..."
     if script.get("light") == "custom":
@@ -573,8 +1041,10 @@ def execution_mirror(script: dict, attempts: int = 3) -> dict:
                         "Fix exactly that and answer again, with the JSON only."
                       % complaint)
             continue
-        return {"execution": proposed, "diff": execution_diff(
-            script.get("execution") or {}, proposed)}
+        contract.tag_cast(dict(roles=script["roles"], execution=proposed))
+        prior = deepcopy(script.get("execution") or {})
+        contract.tag_cast(dict(roles=script["roles"], execution=prior))
+        return {"execution": proposed, "diff": execution_diff(prior, proposed)}
     raise ValueError("生成的执行描述不符合契约：%s" % complaint)
 
 
@@ -607,7 +1077,7 @@ def execution_diff(before: dict, after: dict) -> list:
         old, new = str(before.get(key) or ""), str(after.get(key) or "")
         if old != new:
             rows.append({"field": key, "before": old, "after": new})
-    for key in ("voices", "directions"):
+    for key in ("voices", "directions", "character_designs"):
         old_map = before.get(key) or {}
         new_map = after.get(key) or {}
         for name in sorted(set(old_map) | set(new_map)):

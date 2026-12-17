@@ -1,0 +1,304 @@
+"""Local, operator-installed API-format presets for script preparation."""
+import base64
+import hashlib
+import io
+import json
+import re
+import secrets
+
+from PIL import Image
+
+from webapp import config
+from webapp.services import comfy, library, shot_visuals
+
+
+def _preset(kind):
+    return config.SETTINGS_FILE.parent / "asset_presets" / (kind + ".json")
+
+
+def available():
+    return [k for k in ("portrait","voice","scene","composition","first_frame","last_frame")
+            if _preset(k).is_file()]
+
+
+def media_path(ref, audio):
+    if not audio:
+        return shot_visuals.image_path(ref)
+    if not isinstance(ref, str) or not re.fullmatch(r"mie_shot_visuals/[0-9a-f]{64}\.wav", ref):
+        raise ValueError("音频引用无效")
+    return config.COMFYUI_ROOT / "input" / ref
+
+
+def import_audio(data):
+    raw = library.to_wav_bytes(data)
+    import soundfile
+    with soundfile.SoundFile(io.BytesIO(raw)) as sample:
+        if not sample.frames:
+            raise ValueError("没有可用音频")
+    ref = f"mie_shot_visuals/{hashlib.sha256(raw).hexdigest()}.wav"
+    path = media_path(ref, True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_bytes(raw)
+    return ref
+
+
+def _image_bytes(source):
+    if "ref" in source:
+        return media_path(source["ref"], False).read_bytes()
+    load = library.get_scene if source["kind"] == "scene" else library.get_character
+    image = load(source["name"])["images"][source["index"]]
+    return base64.b64decode(image.split(",", 1)[1])
+
+
+def portrait_crop(source, region):
+    with Image.open(io.BytesIO(_image_bytes(source))) as image:
+        w,h = image.size
+    if w < 3:
+        raise ValueError("图片过窄，无法按三视图裁切")
+    i = ("left","middle","right").index(region)
+    x = w*i//3
+    return dict(x=x, y=0, width=w*(i+1)//3-x, height=h)
+
+
+def input_image(item):
+    source = item["source"]
+    crop = item["preprocess"].get("crop")
+    if source.get("ref") and not crop:
+        return source["ref"]
+    stream = io.BytesIO(_image_bytes(source))
+    if crop:
+        with Image.open(stream) as image:
+            stream = io.BytesIO()
+            image.crop((crop["x"], 0, crop["x"]+crop["width"], crop["height"])).save(stream, "PNG")
+            stream.seek(0)
+    return shot_visuals.import_image(stream)
+
+
+def _prepare(slot, draft, choice, items):
+    # Browser data is always literal input. It cannot set a graph, node or filename.
+    from webapp.services import application_presets
+    inputs = slot["depends_on"]
+    layout = None
+    if slot["kind"] in ("first_frame", "last_frame"):
+        layout = items[inputs[0]]
+        if layout["status"] == "skipped":
+            base = next(s for s in draft["slots"] if s["slot_id"] == inputs[0])
+            inputs = [*base["depends_on"], *inputs[1:]]
+    keys = [k for k in inputs if items[k]["status"] == "ready"]
+    cast_ids = slot.get("frame_cast",slot.get("opening",draft["acts"][slot["acts"][0]-1]["present"]))
+    keys = [k for k in keys if items[k]["kind"]!="portrait" or items[k]["role_id"] in cast_ids]
+    refs = [items[k] for k in keys if items[k].get("source")]
+    labels = {s["slot_id"]:s["label"] for s in draft["slots"]}
+    custom = slot["kind"] in available()
+    descriptions = []
+    for item in refs:
+        key = item["slot_id"]
+        if item["kind"] == "portrait":
+            who = labels[key].removesuffix(" · 形象")
+            actor = item["source"].get("name", "")
+            descriptions.append(f"{who}的造型参考，取其中一个{actor or '角色'}扮演{who}，"
+                                "保持该角色的服装款式、颜色、图案和配饰，按指定站位调整姿态")
+        elif item["kind"] == "scene":
+            descriptions.append("场地布景参考，可调整镜头角度和空间，为人物留出位置")
+        else:
+            descriptions.append("构图参考，保持人物身份、相对大小和站位")
+    if choice.get("base_ref"):
+        base = choice["base_ref"]
+        if not media_path(base, False).is_file():
+            raise ValueError("参考图已丢失，请重新选择")
+        descriptions.insert(0, "待修改的原图，保留未提及的画面细节和构图，按修改要求调整")
+        refs.insert(0, dict(source=dict(kind="input_image",ref=base),preprocess={}))
+    spec = (json.loads(_preset(slot["kind"]).read_text(encoding="utf-8"))
+            if custom else application_presets.defaults(slot["kind"], descriptions))
+    if not spec:
+        raise ValueError("尚未配置此类素材的生成工作流，可选择已有素材或交给 H3")
+    graph = spec["graph"]
+
+    def put(target, value):
+        node, field = target
+        inputs = graph[str(node)]["inputs"]
+        if field not in inputs:
+            raise ValueError("生成预设的输入字段不存在")
+        inputs[field] = value
+
+    board = draft["script"]
+    role_names = {r["id"]:r["name"] for r in board["roles"]}
+    context = []
+    if not custom:
+        if slot["kind"] == "portrait":
+            context.append("单个角色正面全身定妆照，背景简洁，面部清晰，身体完整，单一视角，无文字")
+        elif slot["kind"] == "scene":
+            context.append("无人空景，平视广角，留出前景和人物活动的地面，单幅无文字")
+        elif slot["kind"] in ("composition", "first_frame", "last_frame"):
+            cast = [role_names[r] for r in cast_ids]
+            context.append("一张横向全景剧照，所有角色处在同一个连贯空间内，视线自然，画面无文字")
+            if cast:
+                context.append(f"共{len(cast)}个角色，各出现一次，清晰可见，互不遮挡："+"、".join(cast))
+            else:
+                context.append("开场空景，不画出后续才入场的人物")
+    if slot["kind"] in ("portrait", "scene", "composition", "first_frame", "last_frame"):
+        context.append(board.get("look"))
+    if slot["kind"] == "portrait":
+        context.append(board.get("character_designs", {}).get(slot["role_id"]))
+    if slot["kind"] == "voice":
+        voice = next(r.get("voice") for r in board["roles"] if r["id"] == slot["role_id"])
+        context.append(voice or board.get("execution", {}).get("voices", {}).get(slot["role_id"]))
+    for key in keys:
+        upstream = items[key]
+        desc = upstream.get("environment_en")
+        if desc:
+            context.append(labels[key]+" "+desc)
+    if slot["kind"] in ("composition","first_frame","last_frame"):
+        from tela_production.reference_prompt import effective_identity
+        for rid in cast_ids:
+            portrait = "portrait:"+rid
+            text, _ = effective_identity(board, rid, items.get(portrait), layout)
+            if text:
+                context.append(labels[portrait]+" "+text)
+    for i in slot["acts"]:
+        act = draft["acts"][i-1]
+        if slot["kind"] in ("composition", "scene", "first_frame", "last_frame"):
+            scene = next(s for s in draft["scenes"] if s["id"] == act["scene_id"])
+            picked = items.get("scene:"+act["scene_id"], {}) if slot["kind"]!="scene" else {}
+            if picked.get("status")!="ready":
+                context.append(scene["name"]+" "+scene["description"])
+        if slot["kind"] in ("composition", "first_frame", "last_frame"):
+            context.append("，".join(role_names[k]+pos for k,pos in act["blocking"].items()
+                                     if k in cast_ids))
+    if slot["kind"] in ("first_frame", "last_frame"):
+        shot = next(s for s in board["shots"] if s["id"] == slot["shot_id"])
+        context.append("描绘开场状态" if slot["kind"] == "first_frame" else "描绘动作完成后的状态")
+        for event in shot["events"]:
+            if slot["kind"]=="first_frame" or event["type"] in ("enter","exit") or event["character"] not in cast_ids:
+                continue
+            stage = board.get("thought_staging", {}).get(event["id"], {})
+            if stage.get("performance"):
+                context.append(stage["performance"])
+            if event["type"] != "dialogue":
+                who = board.get("action_participants", {}).get(event["id"], [event["character"]])
+                context.append("、".join(role_names[r] for r in who)+" "+event["text"])
+    put(spec["prompt"], "。".join(dict.fromkeys(filter(None, [spec.get("prefix"),slot["label"], *context, choice.get("prompt")]))))
+    if "seed" in spec:
+        put(spec["seed"], secrets.randbits(48))
+    if len(refs) != len(spec.get("images", [])):
+        raise ValueError(f"已准备 {len(refs)} 张参考图，当前生成预设需要 {len(spec.get('images', []))} 张。请调整参考图或更换预设。")
+    for target, item in zip(spec.get("images", []), refs):
+        put(target, input_image(item))
+    output = str(spec["output"])
+    if output not in graph:
+        raise ValueError("生成预设的输出节点不存在")
+    return graph, output
+
+
+def _collect(choice, audio):
+    job = choice["job"]
+    if job["url"] != comfy.base_url():
+        raise ValueError("ComfyUI 地址已变化，请切回原服务核对任务")
+    entry = comfy.history(job["id"])
+    if not entry:
+        return
+    artifacts = entry.get("outputs", {}).get(job["output"], {}).get("audio" if audio else "images", [])
+    if not artifacts:
+        for tag, detail in entry.get("status", {}).get("messages", []):
+            if tag != "execution_error":
+                continue
+            message = str(detail.get("exception_message", ""))
+            if "out of memory" in message.lower():
+                raise ValueError("显存不足，请等其他 GPU 任务结束后再重试")
+            if "video vae encoder not found" in message.lower():
+                raise ValueError("Tela 找不到参考图所需的视频 VAE。请检查 Tela 模型目录 vae 下的 "
+                                 "minimax_h3_video_vae_fp16.safetensors，或改用文生图")
+            if detail.get("node_type") == "MieTelaImage":
+                raise ValueError("Tela 生图失败，请检查本机 Tela 运行环境和 ComfyUI 任务记录")
+        raise ValueError("工作流执行失败或缺少所需输出，请检查 ComfyUI 任务记录")
+    file = artifacts[0]
+    root = (config.COMFYUI_ROOT / "output").resolve()
+    path = (root / file.get("subfolder", "") / file["filename"]).resolve()
+    if file.get("type") != "output" or not path.is_relative_to(root) or not path.is_file():
+        raise ValueError("找不到本机预设输出，请检查输出目录")
+    with path.open("rb") as stream:
+        choice["ref"] = import_audio(stream.read()) if audio else shot_visuals.import_image(stream)
+    choice.pop("job")
+
+
+_MEDIA_ERRORS = (KeyError, ValueError, RuntimeError, OSError, IndexError, TypeError)
+
+
+def _generate(draft, slots, items, explicit):
+    """Check both workflows before queuing either. Retry only unfinished parts."""
+    choices = draft["choices"]
+    pending = []
+    for slot in slots:
+        key = slot["slot_id"]
+        mode = choices.get(key, {}).get("mode")
+        if mode not in ("interactive", "auto") or (not explicit and mode != "auto"):
+            continue
+        if items[key]["status"] == "generating":
+            return
+        if any(items[d]["status"] not in ("ready","skipped") for d in slot["depends_on"]):
+            if explicit:
+                raise ValueError("请先准备或跳过依赖的上游素材")
+            continue
+        if items[key]["status"] == "pending" or (explicit and items[key]["status"] == "failed"):
+            pending.append(slot)
+    if not pending and explicit:
+        pending = [s for s in slots if choices.get(s["slot_id"], {}).get("mode") in ("auto", "interactive")]
+    if not pending:
+        return
+    prepared = []
+    try:
+        for slot in pending:
+            key = slot["slot_id"]
+            graph, output = _prepare(slot, draft, choices[key], items)
+            prepared.append((key, graph, output))
+    except _MEDIA_ERRORS as exc:
+        message = slot["label"] + " · " + (str(exc) or "请检查生成工作流")
+        for part in pending:
+            choices[part["slot_id"]]["error"] = message
+        return
+    for key, graph, output in prepared:
+        choice = choices[key]
+        try:
+            prompt_id = comfy.submit(graph)["prompt_id"]
+            for field in ("ref","error","dependencies","word_dependencies","accepted"):
+                choice.pop(field, None)
+            for field in list(choice):
+                if field.startswith(("figure_", "appearance_")) or field in ("profile_media","_attach_description"):
+                    choice.pop(field)
+            choice["job"] = {"id":prompt_id, "output":output, "url":comfy.base_url()}
+        except _MEDIA_ERRORS as exc:
+            choice["error"] = str(exc) or "提交工作流失败"
+
+
+def advance(draft, action, target):
+    items = {item["slot_id"]:item for item in draft["bindings"]}
+    groups = {}
+    for slot in draft["slots"]:
+        key = slot["slot_id"]
+        group = "role:" + slot["role_id"] if slot.get("role_id") and not slot.get("shot_id") else key
+        if not target or target in (key, group):
+            groups.setdefault(group, []).append(slot)
+    if target and not groups:
+        raise ValueError("找不到指定插槽")
+    for slots in groups.values():
+        if action == "generate":
+            _generate(draft, slots, items, bool(target))
+            continue
+        selected = [(draft["choices"].get(s["slot_id"], {}), items[s["slot_id"]]) for s in slots]
+        if action == "approve":
+            if not target or not all(c.get("ref") and b["status"] in ("stale", "review", "ready")
+                                     for c, b in selected) or all(b["status"] == "ready" for _, b in selected):
+                raise ValueError("此项尚无可确认的素材")
+            for choice, _ in selected:
+                choice.pop("dependencies", None)
+                choice.pop("word_dependencies", None)
+                choice["accepted"] = True
+            continue
+        for choice, item in selected:
+            if item["status"] == "generating":
+                try:
+                    _collect(choice, item["kind"] == "voice")
+                except _MEDIA_ERRORS as exc:
+                    choice.pop("job", None)
+                    choice["error"] = str(exc) or "生成失败，请核对工作流"

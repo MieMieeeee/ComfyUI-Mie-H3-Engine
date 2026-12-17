@@ -165,6 +165,15 @@
                       <textarea class="input" rows="2"
                                 x-model="intake.assetForm.description"></textarea>
                     </label>
+                    <div x-show="intake.assetForm.kind === 'character'">
+                      <label class="field">
+                        <span>英文外貌短描述（可选）</span>
+                        <input class="input" maxlength="420" x-model="intake.assetForm.identity_en"
+                               placeholder="构图和视频共用，留空从英文描述提取">
+                      </label>
+                      <button class="btn" type="button" @click="intakeDraftIdentity()"
+                              :disabled="intake.assetForm.drafting || !intake.assetForm.description.trim()">从描述生成英文外貌</button>
+                    </div>
                     <p class="err small" x-show="intake.assetForm.error"
                        x-text="intake.assetForm.error"></p>
                     <!-- 同名资产（F06）：先看现有的是什么，改名或明确覆盖 -->

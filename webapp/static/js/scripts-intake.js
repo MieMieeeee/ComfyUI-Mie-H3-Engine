@@ -614,7 +614,8 @@ const scriptsIntakePart = {
     const s = this.intake;
     if (!s || !s.image) return;
     s.assetForm = {
-      kind: "character", name: "", target: "", description: "", voice: "",
+      kind: "character", name: "", target: "", description: "", identity_en:"", voice: "",
+      draftedFields:{},
       busy: false, error: "", saved: null, drafting: false,
       exists: null,           /* 同名的现有资产（F06），等作者决定 */
       croppedBlob: null,      /* 多人物图裁出来的区域（F07） */
@@ -718,6 +719,7 @@ const scriptsIntakePart = {
     if (!blob) return;
     if (form.croppedUrl) URL.revokeObjectURL(form.croppedUrl);
     form.croppedBlob = blob;
+    this.intakeResetPictureDraft(form);
     form.croppedUrl = URL.createObjectURL(blob);
     form.cropOpen = false;
     form.error = "";
@@ -729,7 +731,29 @@ const scriptsIntakePart = {
     if (!form) return;
     if (form.croppedUrl) URL.revokeObjectURL(form.croppedUrl);
     form.croppedBlob = null;
+    this.intakeResetPictureDraft(form);
     form.croppedUrl = "";
+  },
+
+  intakeResetPictureDraft(form) {
+    for(const [field,value] of Object.entries(form.draftedFields||{})){
+      if(form[field]===value)form[field]="";
+    }
+    form.draftedFields={};
+  },
+
+  async intakeDraftIdentity() {
+    const form=this.intake.assetForm;
+    if(!form || form.drafting)return;
+    form.drafting=true;
+    form.error="";
+    const image=form.croppedBlob;
+    try {
+      if(await draftIdentityFromText(form,()=>form===this.intake?.assetForm && image===form.croppedBlob))
+        form.draftedFields.identity_en=form.identity_en;
+    }
+    catch(e){form.error=e.message}
+    finally {form.drafting=false}
   },
 
   async intakeDraftAssetFields() {
@@ -742,15 +766,18 @@ const scriptsIntakePart = {
     }
     form.drafting = true;
     form.error = "";
+    const image=form.croppedBlob, kind=form.kind, initial=form.description;
     try {
       const result = await api.post("/api/assets/auto", {
-        kind: form.kind, name: form.name.trim(),
+        kind, name: form.name.trim(),
         hint: form.target.trim(),
-        current: { description: form.description, voice: form.voice },
-        image: s.imageDataUrl,
+        current: { description: form.description, identity_en:form.identity_en, voice: form.voice },
+        image: image ? await blobToDataUrl(image) : s.imageDataUrl,
       });
-      if (result.description) form.description = result.description;
-      if (result.voice) form.voice = result.voice;
+      if(form!==s.assetForm || image!==form.croppedBlob || kind!==form.kind || initial!==form.description)return;
+      for(const field of ["description","identity_en","voice"]){
+        if(!form[field] && result[field])form.draftedFields[field]=form[field]=result[field];
+      }
     } catch (error) {
       form.error = error.message;
     } finally {
@@ -761,7 +788,7 @@ const scriptsIntakePart = {
   async intakeSaveAsset(overwrite = false) {
     const s = this.intake;
     const form = s && s.assetForm;
-    if (!form || form.busy) return;      // 重复点击只有一次提交
+    if (!form || form.busy || form.drafting) return;
     if (!form.name.trim()) {
       form.error = "名字是空的：资产要有名字才能入库。";
       return;
@@ -785,6 +812,7 @@ const scriptsIntakePart = {
       body.append("name", form.name.trim());
       body.append("description", description);
       if (form.kind === "character") body.append("voice", form.voice);
+      if (form.kind === "character" && form.identity_en) body.append("identity_en",form.identity_en);
       // “另存”按创建走（F06）：同名是 409 决策，不是静默覆盖。
       if (!overwrite) body.append("on_exists", "create");
       if (image) body.append("image", image,

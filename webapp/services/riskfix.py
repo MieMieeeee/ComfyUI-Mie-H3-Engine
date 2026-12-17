@@ -34,6 +34,7 @@ import math
 import re
 
 from mie_craft.script import contract
+from webapp.services.production_review import estimate, review, storyboard_warnings
 
 #: The risks that time can settle: the shot is too short for its lines.
 _DURATION_TAGS = (
@@ -59,17 +60,13 @@ _FIXES = {
     "punctuation-only dialogue":
         "把这一句改写成有可发音内容的台词（至少留一个字），不能只留标点",
     "single-speaker continuation clip":
-        "把这一镜拆成两镜，或者让画面里可见的角色接上这句台词",
+        "在制作阶段核对剪点，保留台词归属和沉默角色",
     "long same-speaker burst":
-        "把同一角色连着说的几句拆散到不同片段（每段不超过 4 句），"
-        + "或者把收尾的反应拆成一个没有台词的第二镜；"
-        + "拆完之后，新的续接那一镜不能整镜只有一个人在说话，"
-        + "否则会冒出一条新的风险",
+        "保留完整问答及发言人，不按句数拆散对话。确实超长时优先在完整节拍间停顿处切分",
     "text-only crowds":
         "把没有台词的角色从这一镜里去掉，或者给他们各安排一个出场动作",
     "shouting delivery":
-        "把喊叫的那几句改短，或者拆到更小的片段里"
-        + "（实测喊叫语速只有约 2.5 字/秒，预算按 5.5 会截尾）",
+        "按已声明的表演核对实际语速，保留原话，感叹号本身不要求延时或拆镜",
 }
 
 #: What to do when a shot is too short but the contract will not let it
@@ -223,6 +220,7 @@ def repair_target(board: dict) -> dict:
     shots = board.get("shots") or []
     count = len(shots)
     overlap = int(board.get("continuation_overlap_frames") or 0)
+
     minimum = _minimum_clips(shots, overlap)
     caps = _caps(shots, minimum)
     total = min(max(_implied_total(board), sum(minimum)), sum(caps))
@@ -258,48 +256,58 @@ def duration_plan(board: dict, warnings) -> dict:
         return {"kind": "duration", "feasible": False, "target_duration_seconds": 0.0,
                 "shot_durations": [], "infeasible": [], "note": "这一版还没有分镜。"}
 
+    if board.get("timing_mode") == "net_v1":
+        from mie_craft.script.beats import grid, history
+        frames = contract.allocate_frames(board)
+        current = storyboard_warnings(board)
+        infeasible = []
+        for warning in warnings or []:
+            i = _index_of(_shot_of(warning), count)
+            if i < 0 or "speech and action budget too tight" not in _tag_of(warning) or not _matches(warning, current):
+                continue
+            proposed = frames.copy()
+            proposed[i] = max(frames[i], grid(estimate(shots[i], asset=board), history(shots[i], i)))
+            try:
+                candidate = apply_duration_plan(board, dict(shot_durations=[n/24 for n in proposed],
+                                                            target_duration_seconds=sum(proposed)/24))
+                if contract.allocate_frames(candidate) != proposed:
+                    raise ValueError("时长超过上限")
+                frames = proposed
+            except ValueError:
+                infeasible.append(warning)
+        changed = frames != contract.allocate_frames(board)
+        return dict(kind="duration", feasible=not infeasible, target_duration_seconds=sum(frames)/24,
+                    shot_durations=[n/24 for n in frames] if changed else [], infeasible=infeasible,
+                    note=f"预计成片 {sum(frames)/24:g} 秒" if changed else "没有需要自动延长的镜头。")
+
     minimum = _minimum_clips(shots, overlap)
     caps = _caps(shots, minimum)
     have = _current_clips(board)
 
     want = list(have)
     infeasible = []
-    pinned = False
+    current = storyboard_warnings(board)
 
     for warning in warnings or []:
         tag = _tag_of(warning)
         index = _index_of(_shot_of(warning), count)
-        if "duration pinned at the feasibility floor" in tag:
-            pinned = True
+        if index < 0 or not _matches(warning, current):
             continue
-        if index < 0:
-            continue
-        lead = overlap if index else 0
         if "speech and action budget too tight" in tag:
-            need = contract.estimate_shot_seconds(
-                shots[index], rate=5.5, beat_seconds=1.2, travel_seconds=2.0) + 0.5
-        elif "shot budget at the floor" in tag:
-            need = contract.estimate_shot_seconds(shots[index]) + 0.2
-        elif "shouting delivery" in tag:
-            # A shouted line is delivered at about 2.5 characters a
-            # second, not the 5.5 the budget assumes. Budget it slowly.
-            need = contract.estimate_shot_seconds(
-                shots[index], rate=5.5, beat_seconds=1.2, travel_seconds=2.0) + 0.5
+            need = estimate(shots[index], board.get("action_participants"))
         else:
             continue
-        clips = _clips_for(need, lead)
+        # The application supplies net durations. Only the V2 storage
+        # allocator below uses the legacy overlap to encode those lengths.
+        clips = _clips_for(need, 0)
         if clips > caps[index]:
             infeasible.append(warning)
             continue
         want[index] = max(want[index], clips)
 
-    if pinned and sum(want) <= sum(minimum):
-        # The film is pressed flat on the floor: give one shot one more
-        # clip so the buffer the contract asks for exists.
-        for index in sorted(range(count), key=lambda i: want[i] - have[i], reverse=True):
-            if want[index] < caps[index]:
-                want[index] += 1
-                break
+    if want == have:
+        return dict(kind="duration", feasible=not infeasible, target_duration_seconds=board["target_duration_seconds"],
+                    shot_durations=[], infeasible=infeasible, note="没有需要自动延长的镜头。")
 
     total = sum(want)
     if total > _MAX_CLIPS * count:
@@ -311,17 +319,18 @@ def duration_plan(board: dict, warnings) -> dict:
               - overlap * (count - 1)) / 24.0
     durations = [(_FRAMES_PER_CLIP * clips + _CLIP_OVERHEAD) / 24.0 for clips in want]
 
-    note = "目标时长从 %.1f 秒调到 %.1f 秒" % (
-        board.get("target_duration_seconds") or 0.0, target)
+    updated = apply_duration_plan(board,dict(shot_durations=durations,target_duration_seconds=round(target,2)))
+    frames = review(contract.validate_v2(updated))["delivered_frames"]
+    note = f"预计成片 {frames/24:g} 秒" if frames is not None else f"目标时长 {target:.2f} 秒"
     grown = [str(shot.get("id") or ("scene_%02d" % (i + 1)))
              for i, shot in enumerate(shots) if want[i] > have[i]]
     if grown:
-        note += "，%s 这几镜改长" % "、".join(grown)
+        note += "，已延长" + "、".join(f"第 {int(k.split('_')[1])} 镜" for k in grown)
     if infeasible:
         note += "。有的镜头按时长加不上去（契约只给一句台词那么多时间），"
         note += "那几条要改台词或拆镜。"
     else:
-        note += "，台词与动作就装得下了。"
+        note += "，已为台词和动作预留时间。"
 
     return {"kind": "duration", "feasible": not infeasible,
             "target_duration_seconds": round(target, 2),
@@ -350,7 +359,7 @@ def duration_fix(script: dict) -> dict:
     is the same one the batch path uses.
     """
     board = contract.validate_v2(script)
-    warnings = list(contract.storyboard_warnings(board))
+    warnings = storyboard_warnings(board)
     return duration_plan(board, warnings)
 
 
@@ -418,7 +427,7 @@ def _score(board: dict, before) -> tuple:
     Fixing what the author was shown comes first; a board that trades
     one old risk for two new ones is not a fix.
     """
-    warnings = list(contract.storyboard_warnings(board))
+    warnings = storyboard_warnings(board)
     still = len([w for w in before if _matches(w, warnings)])
     return (still, len(warnings) - still)
 
@@ -427,6 +436,16 @@ def _event_count(board: dict) -> int:
     """How many events the board carries."""
     return sum(len(shot.get("events") or [])
                for shot in board.get("shots") or [])
+
+
+def _speaker_turns(board):
+    """Allow splitting a line, but do not give a silent listener a reply."""
+    turns = []
+    for shot in board["shots"]:
+        for event in shot["events"]:
+            if event["type"] == "dialogue" and (not turns or turns[-1] != event["character"]):
+                turns.append(event["character"])
+    return turns
 
 
 def _spoken_chars(board: dict) -> int:
@@ -455,6 +474,8 @@ def plan(script: dict, warning: str) -> dict:
     text = str(warning or "")
     if not text.strip():
         raise ValueError("没有说清是哪一条风险。")
+    if "single-speaker continuation clip" in _tag_of(text):
+        return {"kind":"unchanged", "note":"当前制作计划没有该续接风险，无需修改。"}
     arithmetic = duration_plan(board, [text])
     if classify(text) == "duration" and arithmetic["feasible"]:
         return {"kind": "duration",
@@ -492,6 +513,7 @@ def plan_all(script: dict, warnings) -> dict:
     texts = [str(w) for w in (warnings or []) if str(w).strip()]
     if not texts:
         raise ValueError("没有要处理的风险。")
+    texts = [t for t in texts if "single-speaker continuation clip" not in _tag_of(t)]
     arithmetic = duration_plan(board, texts)
     needs_model = _needs_decision(texts, arithmetic)
     result = {"count": len(texts), "duration": arithmetic, "model": None,
@@ -530,7 +552,12 @@ def fix_all(script: dict, warnings, revise=None) -> dict:
         raise ValueError("没有要处理的风险。")
 
     notes = []
-    before = list(contract.storyboard_warnings(board))
+    before = storyboard_warnings(board)
+    # Never pass stale messages or arbitrary client text to the model.
+    texts = [w for w in before if _matches(w, texts)]
+    if not texts:
+        return dict(json=board, notes=["这些风险已不适用于当前制作计划，未改动剧本。"],
+                    remaining=before, fixed=[], fixed_count=0, unchanged=True)
 
     # 1. the arithmetic, on the shots that are named.
     arithmetic = duration_plan(board, texts)
@@ -567,6 +594,9 @@ def fix_all(script: dict, warnings, revise=None) -> dict:
                 break
             notes.append("模型改完的稿子时长对不上，"
                          "已经按分镜的实际需要把目标时长补上了。")
+        if _speaker_turns(candidate) != _speaker_turns(board):
+            notes.append("修改改变了对白归属或发言顺序，已保留原稿。")
+            break
         if _event_count(candidate) < _event_count(board):
             # 改风险不是改稿子：模型把作者的台词丢了，这一版不收。
             notes.append("模型改写的稿子少了内容（它把台词丢了），"
@@ -580,7 +610,7 @@ def fix_all(script: dict, warnings, revise=None) -> dict:
         board = candidate
 
         # the arithmetic again, on whatever the model wrote
-        after_model = list(contract.storyboard_warnings(board))
+        after_model = storyboard_warnings(board)
         second = duration_plan(board, after_model)
         if second["shot_durations"]:
             candidate = apply_duration_plan(board, second)
@@ -608,7 +638,7 @@ def fix_all(script: dict, warnings, revise=None) -> dict:
         asked.extend(pending)
 
     board = best_board
-    remaining = list(contract.storyboard_warnings(board))
+    remaining = storyboard_warnings(board)
     fixed = [w for w in before if not _matches(w, remaining)]
     return {"json": board, "notes": notes, "remaining": remaining,
             "fixed": fixed, "fixed_count": len(fixed)}

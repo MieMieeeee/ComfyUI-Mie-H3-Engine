@@ -19,7 +19,7 @@ function scriptsPage() {
     parseError: "",
     grouping: [],              /* 分镜 = 事件索引的分组 */
     shotDurations: [],         /* 与 grouping 平行；没动过分镜时沿用服务端值 */
-    errors: [], warnings: [], okMessage: "",
+    errors: [], warnings: [], reviewNotes: [], okMessage: "", deliveryReport: null,
     /* 风险的分类由服务端给（级别、叫什么、怎么改）：页面不自己认
      * 契约的标记，两边就不会各认一套。 */
     warningDetails: [],
@@ -37,6 +37,7 @@ function scriptsPage() {
     recoveredDraft: null,      /* 本地找到的草稿，等人决定恢复还是丢弃 */
     draftOpen: false,
     chatOpen: false,
+    chatSeed: null,
     drafting: false,
     fixing: false,              /* 正在按风险改：可能是模型在写，等一会儿 */
     versionInfo: { current: 0, items: [] },  /* 这一份剧本的版本历史 */
@@ -700,6 +701,12 @@ function scriptsPage() {
         look: String(model.look || ""),
         setting: String(model.setting || ""),
       };
+      if (model.thought_staging) payload.thought_staging = model.thought_staging;
+      if (model.event_locations) payload.event_locations = model.event_locations;
+      if (model.action_participants) payload.action_participants = model.action_participants;
+      for (const key of ["timing_mode", "event_beats", "beat_pauses", "sustained_actions"]) {
+        if (model[key] !== undefined) payload[key] = model[key];
+      }
       const scene = String(model.scene || "").trim();
       if (scene) payload.scene = scene;
       const light = model.light || "follow_image";
@@ -711,6 +718,17 @@ function scriptsPage() {
         Math.max(0, Math.round(Number(model.continuation_overlap_frames) || 0));
       payload.source_script = String(model.source_script || "");
       payload.shots = this.buildShots();
+      if (model.event_beats || model.shots?.some(s => s.events?.some(e=>e.during || e.delivery))) {
+        const old = model.shots.flatMap(s => s.events);
+        const now = payload.shots.flatMap(s => s.events);
+        if (old.length !== now.length || now.some((e,i) =>
+          e.id !== old[i].id || e.type !== old[i].type || e.character !== old[i].character)) {
+          throw new Error("人物或条目顺序已改变。请在剧情修订中调整，避免把已有节拍和站位绑定到其他条目。");
+        }
+        now.forEach((e,i)=>{
+          for (const key of ["delivery","during"]) if (old[i][key]) e[key]=old[i][key];
+        });
+      }
       const designs = {};
       for (const [key, value] of Object.entries(model.character_designs || {})) {
         if (String(value || "").trim()) designs[key] = String(value).trim();
@@ -736,21 +754,31 @@ function scriptsPage() {
     },
 
     buildShots() {
-      return this.grouping.map((idxs, index) => ({
-        id: "scene_" + String(index + 1).padStart(2, "0"),
-        // 单镜上限 30 秒；估算只为了让校验先过，服务端会重算成权威值。
-        duration_seconds:
-          Math.min(30, Math.max(0.1, Number(this.shotDurations[index]) || this.estimateGroupSeconds(idxs))),
-        events: idxs.map((k) => ({ ...this.parseEvents[k] })),
-      }));
+      const links = new Map((this.model?.shots || []).filter(s=>s.connection).map(s=>[s.events[0]?.id,s.connection]));
+      // Mirror cuts by event, not by shot index. A new shot boundary already cuts at its first event.
+      const byEvent = new Map((this.model?.shots || []).flatMap(s =>
+        (s.camera_cuts || []).map(c => [c.before_event, c])));
+      return this.grouping.map((idxs, index) => {
+        const events = idxs.map(k => ({ ...this.parseEvents[k] }));
+        const cuts = events.slice(1).map(e => byEvent.get(e.id)).filter(Boolean);
+        return {
+          id: "scene_" + String(index + 1).padStart(2, "0"),
+          duration_seconds:
+            Math.min(30, Math.max(0.1, Number(this.shotDurations[index]) || this.estimateGroupSeconds(idxs))),
+          events,
+          ...(index && links.has(events[0]?.id) ? {connection: links.get(events[0].id)} : {}),
+          ...(cuts.length ? {camera_cuts: cuts} : {}),
+        };
+      });
     },
 
     /* ---------------------------------------------------------------- */
     /* AI 起草（concept 新建 / revise 修订）                               */
     /* ---------------------------------------------------------------- */
 
-    showScriptChat() {
+    showScriptChat(reviseCurrent = false) {
       if (this.intake?.readBusy || this.intake?.genBusy || this.drafting) return;
+      this.chatSeed = reviseCurrent && this.model ? this.buildPayload() : null;
       this.draftOpen = false;
       this.intakeOpen = false;
       this.chatOpen = true;
@@ -900,6 +928,9 @@ function scriptsPage() {
     /* ---------------------------------------------------------------- */
 
     queueValidate() {
+      ++this.validateSeq;
+      this.deliveryReport = null;
+      this.reviewNotes = [];
       if (this.validateTimer) clearTimeout(this.validateTimer);
       this.validateTimer = setTimeout(() => {
         this.validateTimer = null;
@@ -917,6 +948,8 @@ function scriptsPage() {
         if (ticket !== this.validateSeq) return;
         this.errors = result.errors || [];
         this.warnings = result.warnings || [];
+        this.reviewNotes = result.review_notes || [];
+        this.deliveryReport = result.delivery || null;
         this.warningDetails = result.warning_details || [];
         if (Array.isArray(result.warning_levels) && result.warning_levels.length) {
           this.warningLevels = result.warning_levels;
@@ -997,7 +1030,7 @@ function scriptsPage() {
         this.okMessage = "保存没成功：先处理上面的错误，再去制作。";
         return;
       }
-      window.location.href = "/video?script="
+      window.location.href = (this.model.version === 2 ? "/apply?script=" : "/video?script=")
         + encodeURIComponent(this.selected || "");
     },
 
@@ -1096,6 +1129,11 @@ function scriptsPage() {
               + "再点一次就是按你现在的样子改。";
             return;
           }
+        }
+        if (result.unchanged) {
+          await this.validateNow();
+          this.okMessage = result.notes.join(" ");
+          return;
         }
         this.adoptFixedBoard(result.json);
         this.changeNote = "按风险改";

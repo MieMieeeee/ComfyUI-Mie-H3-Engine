@@ -10,6 +10,7 @@
 
 function videoPage() {
   return {
+    ...shotVisualControls(),
     scripts: [],
     characters: [],
     script: "",
@@ -33,6 +34,11 @@ function videoPage() {
     effectiveRunName: "",
     nextTitle: "",           /* 这一次生成的作品名（第几版） */
     submitting: false,
+    renderTask: null,
+    taskProgress: null,
+    taskTimer: null,
+    taskStatusNote: "",
+    taskFilmError: false,
     assetDetails: {},
     scriptJson: null,           /* 选中的剧本：摊开给作者核对 */
     executionState: "unknown",  /* 剧本的英文镜像跟不跟得上中文 */
@@ -67,7 +73,11 @@ function videoPage() {
       audioPreview.listen((state) => { this.audioPreviewState = state; });
       renderProgress.listen((state, one) => {
         this.progressLine = progressText(one);
+        const id = this.renderTask?.job_id;
+        const progress = id && state.prompts?.find((entry) => entry.prompt_id === id);
+        if (progress) this.updateTaskProgress(progress);
       });
+      this.restoreRenderTask();
       const settings = Promise.all([this.loadModels(), this.loadReviewSetting()]);
       await this.loadScripts();
       // 从剧本页「用此剧本制作」过来时，URL 里带着剧本名。
@@ -407,6 +417,7 @@ function videoPage() {
 
     async loadScript(session = null) {
       const request = ++this.scriptRequest;
+      this.restoreVisualSheet(null);
       this.roles = [];
       this.resetPlanPreview();
       this.message = "";
@@ -416,8 +427,18 @@ function videoPage() {
       this.scriptJson = null;
       if (!this.script) { this.effectiveRunName = ""; return; }
       try {
-        const data = await api.get(`/api/scripts/${encodeURIComponent(this.script)}`);
+        const data = await api.get(`/api/scripts/${encodeURIComponent(this.script)}?production=1`);
         if (request !== this.scriptRequest) return;
+        this.restoreVisualSheet(data.visual_sheet);
+        if (session?.script === this.script && session.remakeVisuals && this.visualSheet) {
+          if (session.remakeBoardHash && session.remakeBoardHash !== this.visualSheet.board_hash) {
+            this.visualMessage = "剧本已修订，请按当前分镜核对本次选图。";
+          } else if (JSON.stringify(session.remakeVisuals) !== JSON.stringify(this.visualDraft)) {
+            this.visualDraft = session.remakeVisuals;
+            this.visualDirty = true;
+            this.visualMessage = "已带入历史任务的分镜图，请核对后确认。";
+          }
+        }
         this.scriptJson = data.json;
         const roles = data.json.roles || [];
         const counts = {};
@@ -486,6 +507,7 @@ function videoPage() {
     get canSubmit() {
       // Generated voices can use script-only roles. Reference voices need samples.
       if (!this.script || !this.roles.length || this.submitting) return false;
+      if (this.visualBusy || this.visualDirty) return false;
       if (this.missingRoles.length) return false;
       if (this.blockingProblems.length) return false;
       if (this.staleBlocked) return false;
@@ -495,6 +517,8 @@ function videoPage() {
 
     get submitLabel() {
       if (this.submitting) return "提交中…";
+      if (this.visualBusy) return "分镜图处理中…";
+      if (this.visualDirty) return "请先确认分镜图或撤销选择";
       if (this.missingRoles.length)
         return "还差 " + this.missingRoles.length + " 个资产";
       if (this.blockingProblems.length)
@@ -542,7 +566,7 @@ function videoPage() {
       try {
         const data = await api.post(
           `/api/scripts/${encodeURIComponent(this.script)}/plan`,
-          { role_assets: this.roleAssets(), scene_asset: this.sceneAsset,
+          { role_assets: this.roleAssets(), scene_asset: this.sceneAsset, ...this.visualPayload(),
             settings: this.renderSettings(), preflight: true });
         if (request !== this.previewRequest) return;
         this.compiledPlan = data.compiled_plan || null;
@@ -568,6 +592,86 @@ function videoPage() {
       await this.preview();
     },
 
+    get renderTaskStatus() {
+      const status = this.renderTask?.status;
+      if (status === "running" || (status === "queued" && this.taskProgress?.status === "running")) {
+        return this.renderTask.review ? "review" : "running";
+      }
+      return status;
+    },
+
+    get renderTaskLabel() {
+      return {
+        submitting: "正在提交", queued: "排队中", running: "渲染中", review: "等待审片",
+        success: "渲染完成", partial: "已生成部分片段", interrupted: "渲染已中断",
+        error: "渲染失败", "submit-error": "提交失败", "submit-unknown": "提交结果待确认",
+        unknown: "等待任务状态",
+      }[this.renderTaskStatus] || "任务状态未知";
+    },
+
+    get renderTaskTone() {
+      const status = this.renderTaskStatus;
+      if (["error", "submit-error", "submit-unknown", "interrupted"].includes(status)) return "failed";
+      return status === "success" ? "done" : "active";
+    },
+
+    get taskProgressPercent() {
+      const progress = this.taskProgress;
+      if (this.renderTaskStatus !== "running" || !progress) return null;
+      const { step, step_total, percent } = progress;
+      const value = Number.isFinite(step) && step_total > 0 ? 100 * step / step_total : percent;
+      return Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value))) : null;
+    },
+
+    get taskFilmUrl() {
+      if (this.renderTaskStatus !== "success") return "";
+      const films = [this.renderTask.deliverable, ...(this.renderTask.artifacts || [])
+        .filter((item) => item.role === "deliverable" || item.role === "final")];
+      const path = films.find((item) => /\.(mp4|webm|mkv|mov)$/i.test(item?.relpath || ""))?.relpath;
+      return path ? "/media/" + path.split("/").map(encodeURIComponent).join("/") : "";
+    },
+
+    updateTaskProgress(progress) {
+      if (progress && (progress.updated_at || 0) >= (this.taskProgress?.updated_at || 0)) {
+        this.taskProgress = progress;
+      }
+    },
+
+    restoreRenderTask() {
+      try {
+        const job = JSON.parse(window.sessionStorage.getItem("mie-latest-render:v1") || "null");
+        if (!job?.job_id) return;
+        this.renderTask = { ...job, status: "unknown" };
+        this.pollRenderTask(job.job_id);
+      } catch { /* No restorable task. */ }
+    },
+
+    async pollRenderTask(id, filmChecks = 4) {
+      try {
+        const job = await api.get(`/api/render/${encodeURIComponent(id)}`);
+        if (this.renderTask?.job_id !== id) return;
+        const { script, number } = this.renderTask;
+        this.renderTask = { script, number, ...job };
+        this.updateTaskProgress(job.progress);
+      } catch {
+        if (this.renderTask?.job_id !== id) return;
+        this.taskStatusNote = "暂时读不到任务状态，工作台会继续查询。";
+        this.taskTimer = setTimeout(() => this.pollRenderTask(id, filmChecks), 3000);
+        return;
+      }
+      const status = this.renderTask.status;
+      const waitingForFilm = status === "success" && !this.taskFilmUrl;
+      this.taskStatusNote = "";
+      if (status === "unknown") this.taskStatusNote = "这条任务记录暂不可用，可到制作历史核对。";
+      if (waitingForFilm) {
+        // The output index may still reflect the scan made before assembly finished.
+        this.taskStatusNote = filmChecks ? "正在查找成片文件…" : "任务已完成，暂未找到成片文件。";
+      }
+      if (["queued", "running"].includes(status) || (waitingForFilm && filmChecks)) {
+        this.taskTimer = setTimeout(() => this.pollRenderTask(id, filmChecks - Number(waitingForFilm)), 3000);
+      }
+    },
+
     async submit() {
       if (this.submitting) return;
       if (!this.canSubmit) {
@@ -580,9 +684,16 @@ function videoPage() {
         return;
       }
       this.submitting = true;
-      this.message = "提交中…";
+      this.message = "";
+      clearTimeout(this.taskTimer);
+      this.taskProgress = null;
+      this.taskStatusNote = "";
+      this.taskFilmError = false;
+      this.renderTask = { script: this.script, status: "submitting" };
+      this.$nextTick(() => this.$refs.renderTaskPanel?.scrollIntoView({ block: "nearest" }));
       try {
         const record = await api.post("/api/render/submit", {
+          ...this.visualPayload(),
           script: this.script,
           role_assets: this.roleAssets(),
           scene_asset: this.sceneAsset,
@@ -597,19 +708,27 @@ function videoPage() {
             candidate_count: this.reviewCandidateCount,
           },
         });
-        this.message = `已排队（#${record.number}），渲染要几分钟`;
-        await this.refreshCount();
+        if (!record.job_id) throw new TypeError("提交响应没有任务编号");
+        this.renderTask = record;
+        const { job_id, script, number } = record;
+        try {
+          window.sessionStorage.setItem("mie-latest-render:v1", JSON.stringify({ job_id, script, number }));
+        } catch { /* Tracking continues while the page is open. */ }
+        this.pollRenderTask(job_id);
+        this.refreshCount();
       } catch (error) {
-        this.message = `提交失败：${error.message}`;
+        const uncertain = error instanceof TypeError;
+        this.renderTask = { ...this.renderTask, status: uncertain ? "submit-unknown" : "submit-error",
+                            error: uncertain ? "连接中断，请先在制作历史确认任务是否已创建。" : error.message };
       } finally {
         this.submitting = false;
       }
     },
 
-    /* 这一页只管提交。任务本身在制作历史页。 */
+    /* 刷新全局任务计数。当前任务的状态按自己的 ID 独立查询。 */
     async refreshCount() {
       try {
-        const data = await api.get("/api/render/jobs?per_page=1");
+        const data = await api.get("/api/render/jobs?per_page=1&source=tasks");
         const total = data.total || 0;
         this.statusText = total ? `历史里共 ${total} 条` : "";
         renderProgress.sync(data.active || 0);

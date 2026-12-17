@@ -3,7 +3,7 @@
 
 {% block content %}
 <section class="panel" x-data="scriptsPage()">
-  <div class="panel-head">
+  <div class="panel-head" x-show="!chatOpen">
     <h2>剧本工作台</h2>
     <div class="panel-head-actions">
       <button class="btn primary" type="button" @click="showScriptChat()">和 AI 起草</button>
@@ -17,7 +17,8 @@
     </div>
   </div>
 
-  <div class="split">
+  {% include "scripts/_chat.html" %}
+  <div class="split" x-show="!chatOpen">
     {% include "scripts/_list.html" %}
 
     <!-- 右：工作台 -->
@@ -81,7 +82,6 @@
       </template>
 
       {% include "scripts/_intake.html" %}
-      {% include "scripts/_chat.html" %}
 
       <template x-if="!draftOpen && !chatOpen && model">
         <div class="card">

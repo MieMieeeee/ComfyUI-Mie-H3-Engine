@@ -1,0 +1,573 @@
+/* Author-facing selections only. Production consumes the confirmed document. */
+function scriptApplication() {
+  return {
+    names: [], name: "", title: "方案 1", data: null, changes: {}, times: {}, samples: {},
+    busy: false, notice: "", error: "", timer: null, batch: false, audit: [], auditBindings: [],
+    identityPreview:null, identityTimer:null, identityError:"",
+    identitySources:{manual:"本方案填写",vision:"识图",translation:"翻译",library:"角色库 · 从原描述提取",identity:"角色库 · 英文短描述",
+      script:"剧本默认",figure:"构图定位",media:"仅用图片",image:"肖像未附文字",
+      unverified:"描述待核对",free:"H3 自由生成",pending:"素材待准备"},
+    mode:"quick", sceneOpen:false, timelineOpen:false, actIndex:0, sceneIndex:0,
+    presets:[], capabilities:null, picker:null, search:"", separate:{}, large:"",
+    playback:null, playing:false, job:null, jobTimer:null, checking:false,
+    cuts:{}, seeds:{}, quality:"preview",
+    transitions:{hard_cut:"硬切",video_only:"画面续接",audio_only:"声音续接",audio_video:"音画续接"},
+    labels: {skipped:"已交给 H3", pending:"待准备", generating:"生成中", review:"待确认",
+             ready:"已就绪", stale:"需重新确认", failed:"失败"},
+    get endpoint() {
+      return "/api/script-applications/" + encodeURIComponent(this.name) + "?title=" + encodeURIComponent(this.title);
+    },
+    get edited() {
+      return !!Object.keys(this.changes).length || ["times","cuts","seeds"].some(k =>
+        JSON.stringify(this[k]) !== JSON.stringify(this.data?.[k] || {}));
+    },
+    get cut() { return this.cuts[this.act?.id] || {transition:"hard_cut"}; },
+    get usesVideo() { return ["video_only","audio_video"].includes(this.cut.transition); },
+    get recommendation() { return this.data?.recommendations?.[this.act?.id]; },
+    setCut(mode) {
+      if(!this.actIndex)return;
+      if(mode==="hard_cut") delete this.cuts[this.act.id];
+      else this.cuts[this.act.id]={transition:mode,context_length:mode==="video_only"?22:39};
+      this.audit=[];
+    },
+    setDrift(mode) {
+      const cut=this.cuts[this.act.id];
+      cut.drift_control=mode;
+      if(mode.includes("anchor"))cut.anchor_strength=0.25;
+      else delete cut.anchor_strength;
+      this.audit=[];
+    },
+    get rerunRange(){
+      if(!this.act)return "";
+      let end=this.actIndex;
+      while(this.cuts[this.data.acts[end+1]?.id])end++;
+      return end===this.actIndex ? "仅第 "+(end+1)+" 幕" : "第 "+(this.actIndex+1)+" 至 "+(end+1)+" 幕";
+    },
+    reroll(){
+      const key=this.act.id;
+      if(this.seeds[key]!==this.data.seeds?.[key]){
+        if(this.data.seeds?.[key]===undefined)delete this.seeds[key];
+        else this.seeds[key]=this.data.seeds[key];
+      }else{
+        this.seeds[key]=crypto.getRandomValues(new Uint32Array(1))[0];
+      }
+      this.audit=[];
+    },
+    get rows() {
+      if (!this.data) return [];
+      const slots = this.data.slots.concat((this.data.overrides||[]).filter(o=>!this.data.slots.some(s=>s.slot_id===o.slot_id)));
+      return slots.map((s,i) => {
+        const key = s.slot_id;
+        const local = !!s.shot_id && ["voice","composition"].includes(s.kind);
+        const choice = this.changes[key] || this.data.choices[key] || {mode:local?"inherit":"h3"};
+        const binding = this.data.bindings.find(b=>b.slot_id===key);
+        const status = this.changes[key] ? (["inherit","h3"].includes(choice.mode) ? "skipped" : choice.mode==="text" ?
+          (choice.description_en?.trim() || /^[A-Za-z]/.test(choice.description||"") ? "ready":"pending") : choice.name||choice.ref?"ready":"pending") : binding?.status || "skipped";
+        return {...s, choice, status, local, unverified:!this.changes[key] && binding?.unverified,
+          detail:this.changes[key] ? "" : binding?.error||binding?.profile_note,
+          options:s.role_id ? this.data.characters : this.data.environments,
+          canGenerate:this.data.presets.includes(s.kind) || this.presets.includes(s.kind),
+          highlight:s.strong || !["skipped","ready"].includes(status) || !!this.changes[key]};
+      });
+    },
+    cardsFor(rows, combined=false) {
+      const groups = new Map();
+      for (const row of rows) {
+        const key = combined ? "role:" + row.role_id : row.slot_id;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      }
+      return [...groups].map(([slot_id, parts]) => {
+        const first = parts[0];
+        const role = combined && first.role_id;
+        const choice = first.choice;
+        const mixed = parts.some(p => p.choice.mode !== choice.mode ||
+          (choice.mode === "existing" && (p.choice.name || "") !== (choice.name || "")));
+        const attempts = parts.map(p => p.status);
+        const status = ["generating","failed","pending","stale","review","ready","skipped"]
+          .find(s => attempts.includes(s));
+        const needed = parts.map(p => this.partName(p)).join("和");
+        const missing = parts.filter(p => !p.canGenerate).map(p => this.partName(p));
+        return {
+          ...first, slot_id, parts, status,
+          label: role ? this.roleName(role) : first.label,
+          choice: mixed ? {mode:"legacy"} : choice, role,
+          strong: parts.some(p => p.strong),
+          highlight: !!role || parts.some(p => p.highlight || p.choice.mode !== "h3"),
+          acts: [...new Set(parts.flatMap(p => p.acts))].sort((a,b) => a-b),
+          reason: role ? (parts.length === 2 ? "形象与音色" :
+            first.kind === "voice" ? "仅画外发声" : "仅形象") : first.reason,
+          missing: missing.join("、"), needed,
+          canApprove: parts.some(p => ["review","stale"].includes(p.status)) &&
+            parts.every(p => p.choice.ref && ["review","stale","ready"].includes(p.status)),
+        };
+      });
+    },
+    get actors() {return this.cardsFor(this.rows.filter(s=>s.role_id && !s.shot_id),true)},
+    get scene() {return this.data?.scenes[this.sceneIndex]},
+    get act() {return this.data?.acts[this.actIndex]},
+    get sceneCards() {return this.cardsFor(this.rows.filter(s=>s.scene_id===this.scene?.id && !s.shot_id))},
+    get actCards() {
+      const shots=this.act.shot_ids;
+      return this.cardsFor(this.rows.filter(s=>s.shot_id && s.acts.includes(this.actIndex+1) &&
+        (s.local || (s.kind==="first_frame" ? s.shot_id===shots[0] : s.shot_id===shots.at(-1)))));
+    },
+    slotRow(id) {return this.rows.find(s=>s.slot_id===id)},
+    get events() {
+      const byId = new Map(this.data.script.shots.flatMap(s=>s.events).map(e=>[e.id,e]));
+      return this.act.event_ids.map(k=>byId.get(k));
+    },
+    beatLabel(ev) {
+      const {event_beats:map={}, sustained_actions:spans={}, beat_pauses:pauses={}, thought_staging:stages={}} = this.data.script;
+      const id=map[ev.id];
+      if (!id) return "";
+      const keys=this.events.map(e=>map[e.id]||e.id);
+      const numbers=[...new Set(keys)];
+      const end=map[spans[ev.id]];
+      let label="第 "+(numbers.indexOf(id)+1)+" 拍";
+      if (keys.indexOf(id)!==keys.lastIndexOf(id)||stages[ev.id]?.performance) label+=" · 同时";
+      if (end) label+=numbers.includes(end) ? " · 持续至第 "+(numbers.indexOf(end)+1)+" 拍结束" : " · 跨镜持续";
+      return label;
+    },
+    pauseAfter(ev,i) {
+      const {event_beats:map={}, beat_pauses:pauses={}}=this.data.script;
+      const key=map[ev.id];
+      return key && map[this.events[i+1]?.id]!==key && pauses[key] ? "拍后停顿 "+pauses[key]+" 秒" : "";
+    },
+    get recommendations() {
+      return [...this.actors,...this.cardsFor(this.rows.filter(s=>s.kind==="composition" && !s.shot_id))]
+        .filter(c=>c.strong && c.parts.some(p=>p.choice.mode==="h3"));
+    },
+    get duration() {return this.data.acts.reduce((sum,a)=>sum+this.netFrames(a)/24,0)},
+    netFrames(a) {
+      const context=Number(this.cuts[a.id]?.context_length || 0);
+      const net=Math.ceil(this.seconds(a)*24-1e-9);
+      return net ? 5+17*Math.ceil((net+context-5)/17)-context : 0;
+    },
+    seconds(a) {return Number(a.needs_duration ? this.times[a.id] : a.duration_seconds)||0},
+    actScene(a) {return this.data.scenes.find(s=>s.id===a.scene_id)},
+    art(a) {
+      const id=a.shot_ids[0], local=this.slotRow("layout:"+id);
+      const layout=local?.choice.mode==="inherit"?this.layoutFor(a):local;
+      for(const item of [this.slotRow("first_frame:"+id),layout,this.slotRow("scene:"+a.scene_id)]){
+        if(item && this.preview(item)) return this.preview(item);
+      }
+      return "";
+    },
+    layoutFor(act) {
+      const i=this.data.acts.findIndex(a=>a.id===act.id)+1;
+      return this.rows.find(s=>s.kind==="composition" && s.scene_id && s.acts.includes(i));
+    },
+    actorVoice(id) {
+      const local=this.slotRow("voice:"+id+":"+this.act.shot_ids[0]);
+      return local && local.choice.mode!=="inherit" ? local : this.slotRow("voice:"+id);
+    },
+    get profileGaps() {
+      return (this.data?.profile_gaps||[]).filter(g=>{
+        const r=this.slotRow(g.slot_id);
+        if(!r)return false;
+        if(g.figure)return r.choice["figure_"+g.role_id] && !r.choice["appearance_"+g.role_id] &&
+          this.slotRow("portrait:"+g.role_id)?.choice.mode==="h3";
+        return r.choice.mode==="h3";
+      });
+    },
+    fillProfile(gap) {
+      const row=this.slotRow(gap.slot_id);
+      if(!row)return;
+      const root=this.$root;
+      this.selectMode("fine");
+      if(row.local)this.actIndex=gap.acts[0]-1;
+      else if(gap.figure)this.sceneIndex=this.data.scenes.findIndex(s=>s.id===row.scene_id);
+      else this.separate[gap.role_id]=true;
+      if(!gap.figure)this.edit(row,{mode:"text"});
+      this.$nextTick(()=>{
+        const fields=[...root.querySelectorAll("[data-profile]")];
+        const target=fields.find(el=>el.dataset.profile===gap.slot_id+(gap.figure?":"+gap.role_id:""));
+        if(target){target.closest("details").open=true;target.scrollIntoView({block:"center"});target.focus()}
+      });
+    },
+    selectMode(mode) {
+      this.mode=mode; this.stopPlayback();
+      this.sceneOpen=mode==="fine"; this.timelineOpen=mode==="fine";
+      this.notice=""; this.error="";
+      this.updateUrl();
+    },
+    updateUrl() {
+      const query=new URLSearchParams({script:this.name,title:this.title});
+      if(this.mode!=="quick")query.set("mode",this.mode);
+      history.replaceState(null, "", "/apply?"+query);
+    },
+    recommend() {
+      let count=0;
+      for(const c of this.recommendations) for(const p of c.parts) {
+        if(p.canGenerate && p.choice.mode==="h3" && !this.changes[p.slot_id] && !this.data.choices[p.slot_id]) {
+          this.edit(p,{mode:"auto"}); count++;
+        }
+      }
+      this.sceneOpen=true;
+      this.notice=count ? "已选 "+count+" 项，点击「准备素材」后才会生成。" : "没有可自动准备的未选项，可从素材库挑选或上传。";
+    },
+    get unfinished() {
+      return this.rows.filter(r=>["pending","failed"].includes(r.status));
+    },
+    skipUnfinished() {
+      for(const row of this.unfinished) this.edit(row,{mode:row.local?"inherit":"h3"});
+      this.notice="已跳过未完成项，保留已准备的素材。";
+    },
+    chooseAct(i) {this.stopPlayback();this.actIndex=i;this.timelineOpen=true},
+    stopPlayback() {clearTimeout(this.playback);this.playing=false},
+    play() {
+      if(this.playing){this.stopPlayback();return}
+      this.playing=true;this.actIndex=0;
+      const next=()=>{this.playback=setTimeout(()=>{
+        if(this.actIndex+1===this.data.acts.length){this.stopPlayback();return}
+        this.actIndex++;next();
+      },1000*this.netFrames(this.act)/24)};
+      next();
+    },
+    openPicker(card) {
+      this.picker=card;this.search="";
+      for(const n of card.options) this.loadSample(card.parts[0],n);
+      this.$refs.gallery.showModal();
+    },
+    pick(name) {
+      this.editCard(this.picker,{mode:"existing",name});
+      if(this.picker.role) this.separate[this.picker.role]=false;
+      this.$refs.gallery.close();
+    },
+    partName(row) {
+      return row.kind === "voice" ? "音色" : row.kind === "portrait" ? "形象" : row.label;
+    },
+    editCard(card, patch) {
+      for (const part of card.parts) this.edit(part, patch);
+    },
+    profile(row,key) {
+      const entry=this.samples[(row.role_id?"character/":"scene/")+row.choice.name];
+      if(row.choice[key]!==undefined)return row.choice[key];
+      if(key==="description")return (row.kind==="voice"?entry?.voice:entry?.description)||"";
+      if(key==="ambience_en")return entry?.ambience||"";
+      const b=this.data.bindings.find(b=>b.slot_id===row.slot_id);
+      if(key==="description_en" && b?.source?.name && b.source.name===row.choice.name && row.choice.description===undefined)
+        return b.identity_en||b.timbre_en||b.environment_en||"";
+      return "";
+    },
+    describePart(row,patch) {
+      const c=this.slotRow(row.slot_id).choice, next={};
+      for(const k of Object.keys(c))if(typeof c[k]==="string" && !["error","profile_media","figure_media"].includes(k))next[k]=c[k];
+      this.edit(row,{...next,...patch});
+    },
+    async suggestProfile(row,vision) {
+      const id=row.slot_id, tag=JSON.stringify(this.slotRow(id).choice), base=this.endpoint;
+      this.busy=true;
+      try {
+        const payload={kind:row.kind,description:this.profile(row,"description")};
+        if(vision)payload.ref=(await api.post(base,this.body("reference",id))).ref;
+        const reply=await api.post("/api/application-description",payload);
+        if(this.endpoint!==base || JSON.stringify(this.slotRow(id)?.choice)!==tag)return;
+        this.describePart(row,{description_en:reply.description_en,desc_source:vision?"vision":"translation"});
+        this.notice="已填入英文草稿，请核对后再确认方案。";
+      } catch(e){this.error=e.message}
+      finally{this.busy=false}
+    },
+    figureHint(row,id) {
+      return (row.opening[id]||"").split(/\b(?:facing|looking|Character)\b/i)[0].replace(/[,.\s]+$/,"");
+    },
+    rowForPortrait(rid) {return this.slotRow("portrait:"+rid)},
+    layoutActors(row) {
+      return row.depends_on.filter(key=>key.startsWith("portrait:"))
+        .map(key=>this.slotRow(key)).filter(p=>p && this.preview(p));
+    },
+    layoutReview(row) {
+      const deps=row.choice.dependencies||{};
+      if(row.status==="stale"){
+        const changed=this.data.dependency_changes?.[row.slot_id]||[];
+        return (changed.length?changed.join("、"):"参考素材")+"已变更。核对后可确认沿用，或按当前选角重新生成。";
+      }
+      if(!this.changes[row.slot_id] && row.depends_on.some(k=>this.changes[k]))
+        return "参考选择有改动，保存后请核对构图。";
+      if(row.choice.mode==="existing" || !Object.keys(deps).length)
+        return "已有构图可能来自其他选角，请逐一核对人物、衣着与站位。";
+      return "请对照本次选角，核对衣着、相对大小与站位。";
+    },
+    get missingVisuals() {
+      if(!this.data)return [];
+      const media=r=>r && !["h3","text","inherit"].includes(r.choice.mode);
+      return this.data.acts.flatMap((a,i)=>{
+        const local=this.slotRow("layout:"+a.shot_ids[0]);
+        if(media(local?.choice.mode==="inherit"?this.layoutFor(a):local) || media(this.slotRow("scene:"+a.scene_id))
+           || a.present.some(id=>media(this.slotRow("portrait:"+id))))return [];
+        return [...a.present,...a.offscreen_speakers].some(id=>{
+          const v=this.slotRow("voice:"+id+":"+a.shot_ids[0]);
+          return !a.silent.includes(id) && media(v && v.choice.mode!=="inherit"?v:this.slotRow("voice:"+id));
+        })?[i+1]:[];
+      });
+    },
+    async init() {
+      this.$watch("error", value=>{if(value)this.$nextTick(()=>this.$refs.error?.scrollIntoView({block:"nearest"}))});
+      api.get("/api/application-presets").then(c=>{this.presets=c.presets;this.capabilities=c}).catch(()=>{});
+      const qs = new URLSearchParams(location.search);
+      if(qs.get("quality")==="standard")this.quality="standard";
+      this.name = qs.get("script") || "";
+      this.title = qs.get("title") || "方案 1";
+      try {
+        this.names = (await api.get("/api/scripts")).names;
+        if (this.name) {
+          await this.load(qs.get("job"));
+          if(this.data && ["suggest","fine"].includes(qs.get("mode"))) this.selectMode(qs.get("mode"));
+        }
+      } catch(e) { this.error = e.message; }
+    },
+    destroy() { clearTimeout(this.identityTimer);clearTimeout(this.timer); clearTimeout(this.jobTimer);this.stopPlayback(); },
+    async load(fromHistory=null) {
+      clearTimeout(this.timer);
+      clearTimeout(this.jobTimer);this.job=null;this.stopPlayback();this.actIndex=0;this.sceneIndex=0;
+      this.mode="quick";this.sceneOpen=this.timelineOpen=false;this.separate={};
+      this.batch = false;
+      this.data = null;
+      this.error = this.notice = "";
+      this.changes = {};
+      this.times = {};
+      if (!this.name) return;
+      this.busy = true;
+      try {
+        this.adopt(await api.get(this.endpoint));
+        if(this.data.acts.some(a=>a.needs_duration && !this.seconds(a))) this.timelineOpen=true;
+        const id=fromHistory||localStorage.getItem(this.endpoint)||sessionStorage.getItem(this.endpoint);
+        if(id) this.watch(id,this.endpoint);
+        this.updateUrl();
+      } catch(e) { this.error = e.message; }
+      finally { this.busy = false; }
+    },
+    adopt(data) {
+      clearTimeout(this.identityTimer);
+      this.identityPreview=null; this.identityError="";
+      if(this.data && this.data.input_hash!==data.input_hash)this.samples={};
+      this.audit = data.audit||[];
+      this.auditBindings = data.bindings;
+      this.data = data;
+      for (const s of data.slots) this.loadSample(s, data.choices[s.slot_id]?.name);
+      this.changes = {};
+      this.times = {...data.times};
+      this.cuts=JSON.parse(JSON.stringify(data.cuts||{}));
+      this.seeds={...data.seeds};
+      for (const act of data.acts) {
+        if (act.needs_duration && act.duration_seconds != null) this.times[act.id] = act.duration_seconds;
+      }
+      clearTimeout(this.timer);
+      if (data.bindings.some(b => b.status === "generating")) {
+        this.schedulePoll();
+      }
+    },
+    schedulePoll() {
+      this.timer=setTimeout(()=>{
+        if(this.busy){this.schedulePoll();return}
+        if(this.edited){
+          this.notice="正在准备素材，保存当前改动后将刷新生成结果。";
+          return;
+        }
+        this.send("poll");
+      },2500);
+    },
+    switchTo(name, title) {
+      if (this.edited && !confirm("还有未保存的更改，确定切换？")) return false;
+      this.name = name;
+      this.title = title;
+      this.load();
+      return true;
+    },
+    newPlan() {
+      const title = prompt("新方案名称")?.trim();
+      if (title && !this.data.titles.includes(title)) this.switchTo(this.name, title);
+      else if (title) this.error = "方案名已存在，请直接切换。";
+    },
+    edit(row, patch) {
+      this.audit = [];
+      if (patch.name) this.loadSample(row, patch.name);
+      const base = patch.mode ? {} : {mode:row.choice.mode};
+      if(!patch.mode && row.choice.base_ref)base.base_ref=row.choice.base_ref;
+      this.changes[row.slot_id] = {...base,...patch};
+      this.identityPreview=null; this.identityError="";
+      clearTimeout(this.identityTimer);
+      if(this.$refs.identities?.open)this.identityTimer=setTimeout(()=>this.reviewIdentities(),250);
+      this.error = this.notice = "";
+      this.batch = false;
+    },
+    hasImageEditor(row) {
+      return row.kind!=="voice" && !this.data.presets.includes(row.kind) && this.capabilities?.reference_limit>0;
+    },
+    pictureSources(row) {
+      let deps=row.depends_on.map(id=>this.slotRow(id));
+      if(["first_frame","last_frame"].includes(row.kind)){
+        const local=this.slotRow("layout:"+this.act.shot_ids[0]);
+        const layout=local && local.choice.mode!=="inherit" ? local : this.layoutFor(this.act);
+        const actors=(row.frame_cast||[]).filter(id=>layout.status==="skipped" || !(id in layout.opening));
+        deps=layout.status==="skipped" ? layout.depends_on.filter(id=>id.startsWith("scene:")).map(id=>this.slotRow(id)) : [layout];
+        deps.push(...actors.map(id=>this.slotRow("portrait:"+id)));
+      }
+      return deps.filter(r=>r?.status==="ready" && r.choice.mode!=="text").map(r=>r.label);
+    },
+    setReference(row,ref,prompt="") {
+      if(row.role_id)this.separate[row.role_id]=true;
+      this.edit(row,{mode:"interactive",prompt,base_ref:ref});
+    },
+    async usePicture(row) {
+      this.busy=true;
+      try {
+        const data=await api.post(this.endpoint,this.body("reference",row.slot_id));
+        this.setReference(row,data.ref);
+      } catch(e) {this.error=e.message}
+      finally {this.busy=false}
+    },
+    async upload(row, input, asReference=false) {
+      if (!input.files[0]) return;
+      const audio = row.kind === "voice";
+      const body = new FormData();
+      body.append(audio ? "audio" : "image", input.files[0]);
+      this.busy = true;
+      try {
+        const res = await fetch(audio ? "/api/application-audio" : "/api/shot-visuals/images", {method:"POST",body});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        if(asReference)this.setReference(row,data.ref,row.choice.prompt||"");
+        else this.edit(row, {mode:"existing",ref:data.ref});
+      } catch(e) { this.error = e.message; }
+      finally { this.busy = false; input.value = ""; }
+    },
+    async loadSample(row, name) {
+      if (!name) return;
+      const kind = row.role_id ? "character" : "scene";
+      const key = kind + "/" + name;
+      if (this.samples[key]) return;
+      this.samples[key] = {};
+      try {
+        const asset = await api.get("/api/assets/"+kind+"/"+encodeURIComponent(name));
+        this.samples[key] = {image:asset.image, audio:asset.audios?.[0]?.url, loaded:true,
+          description:asset.description,voice:asset.voice,ambience:asset.ambience};
+      } catch(e) { this.error = e.message; delete this.samples[key]; }
+    },
+    preview(row) {
+      if (row.choice.name) {
+        const sample = this.samples[(row.role_id?"character/":"scene/")+row.choice.name];
+        return (row.kind==="voice" ? sample?.audio : sample?.image) || "";
+      }
+      if (!row.choice.ref) return "";
+      return (row.kind === "voice" ? "/api/application-audio/" : "/api/shot-visuals/images/") +
+             encodeURIComponent(row.choice.ref.split("/").pop());
+    },
+    roleName(id) {
+      return this.data.script.roles.find(r => r.id === id)?.name || id;
+    },
+    mediaName(kind, id) {
+      const b = this.auditBindings.find(b => b.asset_id === id && (b.kind === "voice") === (kind === "voices"));
+      return b?.source?.name || this.slotRow(b?.slot_id)?.label || "本幕参考";
+    },
+    materialList(part,i,kind) {
+      const labels=part.references[kind].map(id=>this.mediaName(kind,id));
+      for (const item of this.auditBindings) {
+        if(item.mode!=="text")continue;
+        if(kind==="pictures" && item.kind==="scene" && item.scene_id===part.scene_id)
+          labels.push("文字布景");
+        if(kind==="pictures" && item.kind==="portrait" && this.data.acts[i].present.includes(item.role_id))
+          labels.push(this.roleName(item.role_id)+"（文字形象）");
+        if(kind==="voices" && item.kind==="voice" && part.lines.some(l=>l.role_id===item.role_id)){
+          const local=this.slotRow("voice:"+item.role_id+":"+part.id);
+          const target=local && local.choice.mode!=="inherit" ? local.slot_id : "voice:"+item.role_id;
+          if(target===item.slot_id)labels.push(this.roleName(item.role_id)+"（文字音色）");
+        }
+      }
+      return labels.join("、") || "自由生成";
+    },
+    get identityKey(){return JSON.stringify([this.endpoint,this.data?.revision,this.data?.input_hash,this.changes])},
+    get identityRows(){
+      if(this.identityPreview?.key===this.identityKey)return this.identityPreview.identities;
+      return Object.keys(this.changes).length ? [] : this.data?.identities||[];
+    },
+    async reviewIdentities(){
+      if(!this.data || !Object.keys(this.changes).length)return;
+      const key=this.identityKey;
+      try {
+        const result=await api.post(this.endpoint,this.body("identities"));
+        if(this.identityKey===key){this.identityPreview={...result,key};this.identityError=""}
+      } catch(e){if(this.identityKey===key)this.identityError=e.message}
+    },
+    async inspect() {
+      this.busy = true;
+      this.error = "";
+      this.audit = [];
+      try {
+        const key=this.identityKey;
+        const result = await api.post(this.endpoint,this.body("inspect"));
+        if(this.identityKey!==key)return;
+        this.identityPreview={identities:result.identities,input_hash:result.input_hash,key};
+        this.auditBindings = result.bindings;
+        this.audit = result.audit;
+        this.$nextTick(()=>this.$refs.audit?.scrollIntoView({block:"nearest"}));
+      } catch(e) { this.error = e.message; }
+      finally { this.busy = false; }
+    },
+    body(action,slot_id) {
+      return {board_hash:this.data.board_hash, revision:this.data.revision, changes:this.changes,
+        ...(action==="confirm"?{expected_input_hash:this.data.input_hash,expected_slot_hashes:this.data.slot_hashes,
+          reviewed_input_hash:this.identityPreview?.key===this.identityKey?this.identityPreview.input_hash:undefined}:{}),
+        times:this.times,cuts:this.cuts,seeds:this.seeds,action,slot_id};
+    },
+    async send(action, slot_id) {
+      this.error = this.notice = "";
+      this.busy = true;
+      if (action === "generate") this.batch = !slot_id;
+      try {
+        const data = await api.post(this.endpoint,this.body(action,slot_id));
+        this.adopt(data);
+        const active=data.bindings.filter(b=>b.status==="generating").length;
+        this.notice = active ? "正在准备 "+active+" 项素材…" : data.confirmed ? "方案已确认" : "方案已保存";
+        if (this.batch && !data.bindings.some(b => b.status === "generating")) {
+          const ready = new Set(data.bindings.filter(b => ["skipped","ready"].includes(b.status)).map(b => b.slot_id));
+          if (this.rows.some(s => s.status === "pending" && s.choice.mode === "auto" &&
+              s.depends_on.every(dep => ready.has(dep)))) return await this.send("generate");
+          this.batch = false;
+        }
+        return data;
+      } catch(e) { this.error = e.message; this.batch = false; }
+      finally { this.busy = false; }
+    },
+    get running() {return ["queued","running"].includes(this.job?.status)},
+    get canRefine(){
+      return !this.edited && this.job?.status==="success" && this.job.params?.quality==="preview" &&
+        this.job.params.application_revision===this.data?.revision && this.job.params.input_hash===this.data?.input_hash &&
+        !!(this.job.params.first_take || this.job.texts?.["53"]);
+    },
+    async start(reuse=false) {
+      if(this.busy||this.running)return;
+      if(reuse && !this.canRefine)return;
+      const quality=reuse?"standard":this.quality;
+      const preview_job=reuse?this.job.job_id:undefined;
+      const saved=await this.send("confirm");
+      if(!saved?.confirmed)return;
+      this.audit=[];
+      this.busy=true;this.notice="正在向 ComfyUI 提交制作任务…";
+      try {
+        const url=this.endpoint.replace("?","/render?");
+        this.job=await api.post(url,{board_hash:saved.board_hash,revision:saved.revision,input_hash:saved.input_hash,quality,preview_job});
+        try {localStorage.setItem(this.endpoint,this.job.job_id)} catch { /* Tracking still works in this tab. */ }
+        this.$nextTick(()=>this.$refs.result?.scrollIntoView({block:"nearest"}));
+        this.notice="";this.watch(this.job.job_id,this.endpoint);
+      } catch(e) {this.error=e.message;this.notice="方案已保留"}
+      finally {this.busy=false}
+    },
+    async watch(id,key) {
+      clearTimeout(this.jobTimer);
+      try {
+        const result=await api.get("/api/render/"+encodeURIComponent(id));
+        if(key!==this.endpoint)return;
+        if(result.status==="unknown"){sessionStorage.removeItem(key);localStorage.removeItem(key);this.job=null;return}
+        this.job=result;this.checking=false;
+        if(!this.running)return;
+      } catch(e) {if(key!==this.endpoint)return;this.checking=true}
+      this.jobTimer=setTimeout(()=>this.watch(id,key),3500);
+    },
+    get videoUrl(){
+      const path=this.job?.deliverable?.relpath;
+      return path ? "/media/"+path.split("/").map(encodeURIComponent).join("/") : "";
+    },
+  };
+}

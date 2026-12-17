@@ -1,0 +1,40 @@
+<details class="preview-block" x-show="visualSheet && scriptPreview?.shots?.length">
+  <summary>分镜图 · 构图参考、首帧与尾帧</summary>
+  <p class="muted small">按镜头选择图片用途。每种用途都可留空，也可以组合使用。</p>
+  <template x-for="(shot, index) in (scriptPreview?.shots || [])" :key="visualShotId(shot, index)">
+    <fieldset class="shot-visual-card" :disabled="visualBusy || submitting">
+      <legend x-text="'第 ' + (index + 1) + ' 镜 · ' + visualShotId(shot, index)"></legend>
+      <div class="shot-visual-choices">
+        <template x-for="type in visualTypes" :key="type.key">
+          <div class="field">
+            <strong x-text="type.label"></strong>
+            <small class="muted" x-text="type.help"></small>
+            <template x-if="visualDraft[visualShotId(shot, index)]?.[type.key]">
+              <a :href="imagePreviewUrl(visualDraft[visualShotId(shot, index)][type.key])" target="_blank" rel="noopener">
+                <img class="shot-visual-img" :src="imagePreviewUrl(visualDraft[visualShotId(shot, index)][type.key])" :alt="type.label">
+              </a>
+            </template>
+            <select class="input" :aria-label="'第 ' + (index + 1) + ' 镜 ' + type.label"
+                    @change="chooseVisual(visualShotId(shot, index), type.key, $event.target.value)">
+              <option value="" :selected="!visualDraft[visualShotId(shot, index)]?.[type.key]">留空</option>
+              <template x-for="item in reusableVisuals()" :key="item.ref">
+                <option :value="item.ref" :selected="item.ref === visualDraft[visualShotId(shot, index)]?.[type.key]" x-text="item.label"></option>
+              </template>
+            </select>
+            <label class="small">导入图片
+              <input class="input" type="file" accept="image/png,image/jpeg,image/webp"
+                     :aria-label="'导入第 ' + (index + 1) + ' 镜 ' + type.label"
+                     @change="importVisual($event, visualShotId(shot, index), type.key)">
+            </label>
+          </div>
+        </template>
+      </div>
+    </fieldset>
+  </template>
+  <div class="filter-bar">
+    <button class="btn primary" type="button" :disabled="!visualDirty || visualBusy || submitting"
+            @click="confirmVisuals()">确认并保存分镜图</button>
+    <button class="btn subtle" type="button" x-show="visualDirty" :disabled="visualBusy" @click="restoreVisualSheet(visualSheet)">撤销未保存的选择</button>
+    <span class="muted small" role="status" x-text="visualMessage || (visualDirty ? '有待确认的分镜图' : '')"></span>
+  </div>
+</details>

@@ -1,9 +1,56 @@
-{% macro storyboard_cards(shots, prefix, with_warnings=false) %}
+{% macro scene_heading() %}
+<h5 class="scene-title"><span :class="{'scene-transition':block.transition}" x-text="block.transition || ('场景 ' + block.number)"></span><span x-text="block.title"></span><small class="muted" x-text="block.kind"></small></h5>
+<p class="scene-act" x-text="'第 ' + block.act + ' 幕'"></p>
+<p class="scene-description" x-show="block.composition" x-text="block.composition"></p>
+<p class="scene-description" x-show="block.description" x-text="block.description"></p>
+<template x-if="block.positions !== null">
+  <div class="scene-blocking">
+    <strong>在场与站位</strong>
+    <span x-show="!Object.keys(block.positions).length">空场</span>
+    <ul><template x-for="[who, position] in Object.entries(block.positions)" :key="who">
+      <li><b x-text="who"></b><span x-text="position"></span></li>
+    </template></ul>
+  </div>
+</template>
+{% endmacro %}
+{% macro scene_events(saved=false) %}
+<table class="outline-reading{% if saved %} shot-events{% endif %}" x-show="block.events.length" :aria-label="'场景 ' + block.number + ' 的动作与对白'">
+  <colgroup><col class="reading-index"><col class="reading-actor"><col class="reading-type"><col></colgroup>
+  <thead><tr><th scope="col">条目</th><th scope="col">人物</th><th scope="col">类型</th><th scope="col">内容</th></tr></thead>
+  <template x-for="(group, gi) in outlineReadingGroups(block.events)" :key="gi">
+    <tbody><template x-for="(event, ei) in group.events" :key="ei">
+      <tr class="event-line" :data-kind="event.readKind" :data-performance="!!event.performance" :data-beat="event.beat">
+        <td class="reading-number" x-text="'第 ' + event.number + ' 条'"></td>
+        <template x-if="ei === 0"><th scope="rowgroup" :rowspan="group.events.length" x-text="group.actor"></th></template>
+        <td class="reading-kind" x-text="event.readKind === 'dialogue' ? '对白' : '动作'"></td>
+        <td class="reading-line">
+          <small class="thought-cue" x-show="event.beat" x-text="'第 ' + event.beat + ' 拍' + (event.simultaneous ? ' · 同时' : '') + (event.through ? ' · 持续至第 ' + event.through + ' 拍结束' : '')"></small>
+          <small class="thought-cue" x-show="event.cueBefore" x-text="event.cueBefore"></small>
+          <small class="thought-cue" x-show="event.delivery" x-text="event.delivery"></small>
+          <span x-show="event.acting" x-text="event.acting"></span>
+          <span class="reading-text" :class="{'quoted-line':event.readKind === 'dialogue'}" x-text="event.text"></span>
+          <small class="thought-cue" x-show="event.pause" x-text="'拍后停顿 ' + event.pause + ' 秒'"></small>
+          <small class="thought-cue" x-show="event.cueAfter" x-text="event.cueAfter"></small>
+          <small class="event-risk err" x-show="event.risky" title="对白没有可发音字符，可能生成提示音">⚠ 提示音</small>
+          <small class="muted" x-show="event.language" x-text="event.language"></small>
+        </td>
+      </tr>
+    </template></tbody>
+  </template>
+</table>
+{% endmacro %}
+{% macro storyboard_cards(shots, prefix, with_warnings=false, conversation=false) %}
 <template x-for="shot in {{ shots }}" :key="shot.id">
   <article class="shot-card storyboard-shot" :id="'{{ prefix }}' + shot.id">
     <div class="shot-head">
       <h4 x-text="'分镜 ' + shot.index"></h4>
       <span class="muted small" x-text="shot.seconds.toFixed(1) + ' 秒'"></span>
+      <span class="muted small" x-text="shot.cameraLabel"></span>
+      <span class="muted small" x-text="shot.transition"></span>
+      {% if conversation %}
+      <button class="btn subtle row-tools" type="button" :disabled="!!busy || !!proposal"
+              @click="focusShot(shot)">修改这一镜</button>
+      {% endif %}
       {% if with_warnings %}
       <template x-for="w in warningsForShot(shot.id)" :key="w.text">
         <span class="warn-chip" :class="w.level" :title="w.text" x-text="w.label"></span>
@@ -11,6 +58,7 @@
       <button class="btn subtle row-tools" type="button" @click="editShot(shot.index)">编辑本镜</button>
       {% endif %}
     </div>
+    <p class="muted small" x-show="shot.connectionReason" x-text="shot.connectionReason"></p>
     <div class="shot-cast">
       <h5>出场人物</h5>
       <p class="muted small" x-show="!shot.cast.length">本镜没有出场或发言的角色</p>
@@ -18,28 +66,25 @@
         <template x-for="role in shot.cast" :key="role.id">
           <li class="role-chip" :class="{ offscreen: role.offscreen }">
             <strong x-text="role.name"></strong>
+            <span class="muted small" x-show="castSlotLabel(role.id) !== role.name" x-text="castSlotLabel(role.id)"></span>
             <span class="muted small" x-text="role.status"></span>
           </li>
         </template>
       </ul>
+      {% if conversation %}
+      <p class="small muted" x-show="shot.silent.length" x-text="'本镜无台词 · ' + shot.silent.join('、')"></p>
+      {% endif %}
     </div>
-    <h5>情节与对白</h5>
-    <ol class="shot-events">
-      <template x-for="event in shot.events" :key="event.key">
-        <li class="event-line">
-          <span class="badge" :class="'type-' + event.type" x-text="event.label"></span>
-          <span class="cell-strong" x-text="event.actor"></span>
-          <span class="shot-event-text" x-text="event.text"></span>
-          <span class="muted small" x-show="event.language" x-text="event.language"></span>
-          <span class="event-risk err" x-show="event.risky"
-                title="对白没有可发音字符，可能生成提示音">⚠ 提示音</span>
-        </li>
-      </template>
-    </ol>
+    <template x-for="(block, bi) in shot.scenes" :key="bi">
+    <section class="scene-visit">
+      {{ scene_heading() }}
+      {{ scene_events(true) }}
+    </section>
+    </template>
     <details class="preview-block" x-show="shot.cameraCuts.length">
       <summary>镜头调度</summary>
       <template x-for="cut in shot.cameraCuts" :key="cut.before_event">
-        <div class="muted small" x-text="cut.before_event + ' 起切 ' + cut.framing"></div>
+        <div class="muted small" x-text="cut.label"></div>
       </template>
     </details>
   </article>

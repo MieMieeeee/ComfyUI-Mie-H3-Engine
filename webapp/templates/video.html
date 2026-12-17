@@ -5,7 +5,8 @@
 {% block content %}
 <section class="panel" x-data="videoPage()">
   <div class="panel-head">
-    <h2>🎞️ 视频制作</h2>
+    <h2>🎞️ 旧版视频制作</h2>
+    <a class="btn" :href="script?'/apply?script='+encodeURIComponent(script):'/apply'">应用剧本与制作</a>
     <div class="panel-head-actions">
       <span class="muted" x-text="statusText"></span>
       <!-- 实时进度：提交之后，这一页也看得见渲染走到哪一步 -->
@@ -25,6 +26,32 @@
       </label>
     <a class="btn subtle" href="/?chat=1">从素材起草</a>
   </div>
+  <section class="render-task-panel" x-ref="renderTaskPanel" x-show="renderTask" x-cloak
+           aria-label="渲染任务状态" :data-tone="renderTaskTone">
+    <div class="render-task-head">
+      <h3 aria-live="polite" x-text="renderTaskLabel"></h3>
+      <span class="render-task-ref" x-show="renderTask?.script || renderTask?.number != null"
+            x-text="[renderTask?.script, renderTask?.number != null ? '#' + renderTask.number : ''].filter(Boolean).join(' · ')"></span>
+    </div>
+    <p x-show="renderTaskStatus === 'submitting'">正在把任务提交到 ComfyUI。</p>
+    <p x-show="renderTaskStatus === 'queued'">任务已进入队列，正在等待生成。</p>
+    <p x-show="renderTaskStatus === 'running'" x-text="progressText(taskProgress) || 'ComfyUI 正在生成，等待进度更新。'"></p>
+    <template x-if="taskProgressPercent !== null">
+      <progress max="100" :value="taskProgressPercent" aria-label="当前生成步骤进度"></progress>
+    </template>
+    <p x-show="renderTaskStatus === 'review'">有分镜等待审核。到制作历史确认后，任务会继续。</p>
+    <p class="render-task-error" role="alert" x-show="renderTask?.error" x-text="renderTask?.error"></p>
+    <p class="muted small" role="status" x-show="taskStatusNote" x-text="taskStatusNote"></p>
+    <template x-if="taskFilmUrl">
+      <video class="render-task-film" :src="taskFilmUrl" controls playsinline preload="metadata"
+             aria-label="本次渲染成片" @error="taskFilmError = true" @loadedmetadata="taskFilmError = false"></video>
+    </template>
+    <p class="warn small" x-show="taskFilmError">播放器暂时无法打开成片，可以下载文件查看。</p>
+    <div class="render-task-actions" x-show="renderTask?.job_id || renderTaskStatus === 'submit-unknown'">
+      <a class="btn primary" x-show="taskFilmUrl" :href="taskFilmUrl" download>下载成片</a>
+      <a class="btn subtle" href="/history" x-text="renderTaskStatus === 'review' ? '去制作历史审片' : '打开制作历史'"></a>
+    </div>
+  </section>
   <p class="muted" x-show="!script">选择剧本后，可核对分镜、设置参考并检查本机生成条件。</p>
   <div class="split production-layout" x-show="script">
     <div class="split-detail">
@@ -50,6 +77,8 @@
         </details>
       </div>
       </template>
+
+      {% include "_shot_visuals.html" %}
 
       <details class="preview-block" x-show="planPreview || planError">
         <summary>计划的角色与要求</summary>
@@ -83,6 +112,7 @@
           <div class="field" :class="{ 'field-missing': requiresRoleAssets && !r.asset }">
             <span>
               <span x-text="r.name"></span>
+              <span class="muted small" x-show="castSlotLabel(r.id) !== r.name" x-text="castSlotLabel(r.id)"></span>
               <span class="muted small" x-text="r.presence === 'on_screen' ? '（出镜）' : '（画外音）'"></span>
               <span class="muted small" x-show="r.shots > 1" x-text="'跨 ' + r.shots + ' 镜'"></span>
               <span class="badge err" x-show="requiresRoleAssets && !r.asset">未接资产</span>
@@ -315,8 +345,9 @@
         </label>
       </div>
 
-      <section class="production-check" aria-label="制作检查" x-show="script" aria-live="polite">
-        <strong>制作检查</strong>
+      <section class="production-check" aria-label="制作检查" x-show="script" aria-live="polite"
+               :class="{ 'production-check-blocked': compileError || planError || readiness?.ok === false }">
+        <strong x-text="compileError || planError || readiness?.ok === false ? '制作检查未通过' : '制作检查'"></strong>
         <p class="muted small" x-show="checkingPlan">正在检查剧本、节点和模型…</p>
         <p class="small" x-show="readiness?.ok && !staleBlocked">剧本、节点和模型检查通过</p>
         <p class="err small" x-show="compileError || planError" x-text="compileError || planError"></p>
@@ -329,9 +360,6 @@
               :disabled="!canSubmit"
               x-text="submitLabel"></button>
       <div class="result-box" x-show="message" x-text="message"></div>
-      <p class="muted small" x-show="message && message.indexOf('已排队') === 0">
-        任务在制作历史页看进度和成片：<a href="/history">🗂️ 打开制作历史</a>
-      </p>
     </div>
   </div>
 </section>

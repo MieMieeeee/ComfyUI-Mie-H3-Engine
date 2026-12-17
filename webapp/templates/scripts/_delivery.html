@@ -1,0 +1,26 @@
+<template x-if="{{ report }}">
+  <section class="validation-box script-delivery" aria-label="导演核对">
+    <strong x-text="'导演核对 · ' + ({{ report }}.checks.length ? {{ report }}.checks.length + ' 项待核对' : '未发现规则内风险')"></strong>
+    {% if report == "chatDelivery" %}<span class="small" x-show="proposal"> · 修改建议稿</span>{% endif %}
+    <ul x-show="{{ report }}.checks.length">
+      <template x-for="(check, i) in {{ report }}.checks" :key="i">
+        <li><strong x-text="check.acts.length ? '第 ' + check.acts.join('、') + ' 幕　' : ''"></strong><span x-text="check.message"></span></li>
+      </template>
+    </ul>
+    <details>
+      <summary x-text="'制作要求 · ' + {{ report }}.acts.length + ' 幕 · ' + {{ report }}.references.length + ' 项参考建议'"></summary>
+      <template x-for="act in {{ report }}.acts" :key="act.number">
+        <p class="small">
+          <strong x-text="'第 ' + act.number + ' 幕　' + act.scene + (act.kind === 'fantasy' ? ' · 主观幻想' : '')"></strong><br>
+          <span x-text="'在场　' + (act.present.map(n => n + (act.blocking[n] ? '（' + act.blocking[n] + '）' : '')).join('、') || '空场')"></span>
+          <span x-show="act.silent.length" x-text="'　全幕无台词　' + act.silent.join('、')"></span>
+          <span x-show="act.offscreen.length" x-text="'　画外发声　' + act.offscreen.join('、')"></span>
+        </p>
+      </template>
+      <p class="small muted">参考素材可在应用剧本时选择或跳过。此处按默认方案检查，具体选角后仍需核对。</p>
+      <ul><template x-for="ref in {{ report }}.references" :key="ref.slot_id">
+        <li class="small" x-text="ref.label + '（第 ' + ref.acts.join('、') + ' 幕）　' + ref.reason"></li>
+      </template></ul>
+    </details>
+  </section>
+</template>

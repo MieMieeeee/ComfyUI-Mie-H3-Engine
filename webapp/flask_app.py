@@ -57,10 +57,40 @@ def _app_version() -> str:
 APP_VERSION = _app_version()
 
 
+def script_dependency_error():
+    try:
+        from mie_craft.script import contract, beats
+        required = {"character_refs_v1", "scene_shift_v1", "net_v1"}
+        missing = required.difference(getattr(contract, "SCRIPT_CAPABILITIES", ()))
+        for module, names in ((contract, ("speech_cues", "visual_cue", "tag_cast", "character_refs")),
+                              (beats, ("groups", "validate"))):
+            missing.update(n for n in names if not callable(getattr(module, n, None)))
+        if not missing:
+            return ""
+        detail = ", ".join(sorted(missing))
+    except ImportError as exc:
+        detail = str(exc)
+    return f"当前 Python 环境的 Mie-Craft 与 H3 Engine 不兼容，缺少 {detail}。请同步更新两个组件，并重启 ComfyUI 和工作台。"
+
+
 def create_app() -> Flask:
+    from webapp.shot_visual_routes import blueprint as shot_visual_routes
+    from webapp.application_routes import blueprint as application_routes
+
     app = Flask(__name__, template_folder="templates", static_folder="static")
+    app.register_blueprint(shot_visual_routes)
+    app.register_blueprint(application_routes)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024  # 64 MB uploads
     app.jinja_env.globals["app_version"] = APP_VERSION
+    dependency_error = script_dependency_error()
+    app.jinja_env.globals["script_dependency_error"] = dependency_error
+
+    @app.before_request
+    def check_script_contract():
+        if dependency_error and request.method == "POST" and (
+                request.path in {"/api/scripts/auto", "/api/scripts/chat", "/api/scripts/review"}
+                or request.path.startswith("/api/script-applications/")):
+            return jsonify(error=dependency_error), 503
     config.ensure_dirs()
 
     # The library resolves its root from this variable. It is read at call
@@ -99,6 +129,10 @@ def create_app() -> Flask:
     def scripts_page():
         return render_template("scripts.html", **page_context(active="scripts"))
 
+    @app.route("/apply")
+    def application_page():
+        return render_template("apply.html", **page_context(active="apply"))
+
     @app.route("/video")
     def video_page():
         return render_template("video.html", **page_context(active="video"))
@@ -135,6 +169,7 @@ def create_app() -> Flask:
         return jsonify({
             "status": "ok",
             "app": "comfyui-mie-web",
+            "script_dependency_error": dependency_error,
             "version": APP_VERSION,
             "plugin_root": str(config.PLUGIN_ROOT),
             "settings_file": str(config.SETTINGS_FILE),
@@ -234,7 +269,9 @@ def create_app() -> Flask:
             if kind == "character":
                 result = library.save_character(
                     name, description, voice,
+                    identity_en=_field(data, form, "identity_en"),
                     image_raw=image_raw, audio_raw=audio_raw,
+                    confirm_description=form.get("confirm_description")=="yes" or data.get("confirm_description") is True,
                     on_exists=on_exists, expected_hash=expected_hash)
             elif kind == "scene":
                 ambience = _field(data, form, "ambience")
@@ -316,7 +353,11 @@ def create_app() -> Flask:
     @app.route("/api/scripts/<name>")
     def api_script(name):
         try:
-            return jsonify(library.get_storyboard(name))
+            board = library.get_storyboard(name)
+            if request.args.get("production") == "1":
+                from webapp.services import shot_visuals
+                board["visual_sheet"] = shot_visuals.sheet(board["json"], script_name=name)
+            return jsonify(board)
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 404
 
@@ -545,6 +586,7 @@ def create_app() -> Flask:
                 name, role_assets,
                 scene_asset=str(data.get("scene_asset") or ""),
                 render_settings=settings,
+                **{k: data[k] for k in ("shot_visuals", "shot_visuals_board_hash") if k in data},
                 **({"preflight": True} if data.get("preflight") is True else {})))
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400
@@ -656,11 +698,48 @@ def create_app() -> Flask:
         if not isinstance(data, dict):
             return jsonify({"error": "请求必须是 JSON 对象。"}), 400
         try:
-            return jsonify({"reply": intake.storyboard_chat(data.get("messages"), data.get("image"))})
+            if data.get("mode") == "read_material":
+                from webapp.services.story_outline import read_material
+                return jsonify(image_text=read_material(intake._connector(), data.get("image")))
+            if data.get("mode") == "role_names":
+                return jsonify({"reply": intake.named_synopsis(data.get("synopsis"))})
+            result = intake.storyboard_chat(data.get("messages"), data.get("image"), data.get("board_context"),
+                                            synopsis=data.get("mode") == "synopsis")
+            if data.get("arrange_beats") is True and result.get("outline"):
+                from webapp.services import beat_edit
+                try:
+                    result["outline"] = beat_edit.arrange(result["outline"], data["messages"])
+                except Exception:
+                    if any(t.get("outline", {}).get("event_beats") for t in data["messages"] if t.get("outline")):
+                        return jsonify(error="无法核对改稿后的节拍，已保留上一稿。请明确需要同时或先后发生的条目。"), 400
+                    result["beat_warning"] = "节拍未能自动编排，原剧情已保留，可手动并拍。"
+            return jsonify(result)
         except intake.IntakeError as exc:
             return jsonify({"error": str(exc)}), exc.status
         except Exception as exc:  # connector failure is shown next to the composer
             return jsonify({"error": str(exc)}), 400
+
+    @app.route("/api/scripts/review", methods=["POST"])
+    def api_author_review():
+        from webapp.services import author_review
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="请提供当前剧情或分镜。"), 400
+        try:
+            if data.get("stage") == "beat_edit":
+                from webapp.services import beat_edit
+                return jsonify(beat_edit.edit(data.get("outline"), data.get("change")))
+            if data.get("stage") == "story":
+                return jsonify(author_review.story(data.get("outline"), data.get("messages")))
+            if data.get("stage") == "repair_actions":
+                return jsonify(author_review.repair_actions(data.get("outline"), data.get("instruction"), data.get("messages")))
+            if data.get("stage") == "camera":
+                return jsonify(author_review.camera(data.get("json"), data.get("target", "")))
+            return jsonify(error="请选择剧情或分镜审核。"), 400
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        except Exception:  # Keep provider errors and credentials out of the browser.
+            return jsonify(error="审核模型未完成请求，请检查模型连接并重试。"), 502
 
     @app.route("/api/scripts/auto", methods=["POST"])
     def api_autodraft_script():
@@ -674,10 +753,31 @@ def create_app() -> Flask:
         """
         data = request.get_json(silent=True) or {}
         mode = str(data.get("mode") or "concept")
-        if mode not in ("concept", "revise", "script"):
-            return jsonify({"error": "mode 只能是 concept、revise 或 script，"
+        if mode not in ("concept", "revise", "script", "outline"):
+            return jsonify({"error": "mode 只能是 concept、revise、script 或 outline，"
                                      "收到的是 %r" % mode}), 400
         try:
+            if mode == "revise" and data.get("discussion") is not None:
+                from webapp.services.story_revision import revise
+                return jsonify(revise(data.get("base_asset"),data["discussion"]))
+            if mode == "outline":
+                from webapp.services.story_outline import board_inputs
+                from mie_craft.script.contract import estimate_shot_seconds
+                confirmed = board_inputs(data.get("outline"))
+                notes = data.get("connection_notes")
+                if isinstance(notes, str) and notes.strip():
+                    confirmed["material_context"] = (
+                        "只提取作者对镜头连接的要求。沿用已确认剧情，以最后的连接要求为准。\n" + notes[-1200:])
+                duration = data.get("target_duration_seconds")
+                if not duration:
+                    duration = min(600, round(sum(max(1.75, estimate_shot_seconds(
+                        {"events": [event]}, rate=5.5, beat_seconds=1.2, travel_seconds=2))
+                        for event in confirmed["events"]), 1))
+                return jsonify(autodraft.storyboard_script(
+                    **confirmed, name=data.get("name") or "新剧本",
+                    shot_count=int(data.get("shot_count") or 0),
+                    target_duration_seconds=float(duration),
+                    audio_mode=data.get("audio_mode") or "generated"))
             if mode == "script":
                 return jsonify(autodraft.storyboard_script(
                     data.get("roles") or [],
@@ -750,6 +850,7 @@ def create_app() -> Flask:
                 continue_from=str(data.get("continue_from") or ""),
                 scene_asset=str(data.get("scene_asset") or ""),
                 render_settings=settings,
+                **{k: data[k] for k in ("shot_visuals", "shot_visuals_board_hash") if k in data},
                 review=review_opt_in)
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400
@@ -956,7 +1057,8 @@ def create_app() -> Flask:
         query = str(request.args.get("q") or "")
         answer = runner.jobs(page=page, per_page=per_page,
                              favorites_only=favorites, status=status,
-                             query=query, grouped=grouped)
+                             query=query, grouped=grouped,
+                             source=request.args.get("source", "all"))
         # The last finished run comes along: the page shows it in the
         # progress badge, and a page that opens after the end has
         # nothing else to go on.

@@ -117,6 +117,54 @@ def _post_script(client, monkeypatch, stub, **overrides):
 # the source text reaches the generator's first positional argument
 # --------------------------------------------------------------------------- #
 
+def test_planner_adds_optional_bilingual_cast_only_after_header_validation(client, monkeypatch):
+    from webapp.services import autodraft
+    class WithCast(EchoScriptConnector):
+        def invoke(self, messages, **kwargs):
+            assert "casting_defaults" in messages[0]["content"]
+            assert "independent of casting" in messages[0]["content"]
+            raw = json.loads(super().invoke(messages, **kwargs))
+            raw["casting_defaults"] = dict(
+                character_1=dict(appearance="穿蓝衣的少年", appearance_en="a boy in blue",
+                                 voice="清亮少年音", voice_en="a bright youthful voice"),
+                character_2=dict(appearance="穿绿衣的少女", appearance_en="a girl in green",
+                                 voice="低音", voice_en="deep voice"))
+            return json.dumps(raw)
+    stub = WithCast()
+    result = _post_script(client, monkeypatch, stub, setting="")
+    assert result.status_code == 200, result.get_json()
+    board = result.get_json()["json"]
+    assert "casting_defaults" not in board
+    from webapp.services import script_application
+    assert script_application.describe(board)["scenes"][0]["description"] == "a cozy living room at dusk"
+    assert set(board["character_designs"]) == set(board["execution"]["character_designs"]) == {"character_1","character_2"}
+    assert board["roles"][0]["voice"] == "清亮少年音"
+    assert not board["roles"][1]["voice"]
+    assert board["execution"]["voices"] == {"character_1":"a bright youthful voice","character_2":""}
+    assert not stub.payloads[0]["asset_header"]["roles"][0]["voice"]
+    assert "a boy in blue" not in board["execution"]["directions"]["event_002"]
+    assert "穿蓝衣的少年" in autodraft._mirror_prompt(board)
+    assert autodraft._apply_cast_defaults(board, {"character_1":{"voice":"低音","voice_en":"deep"}})[0] == board
+
+
+def test_partial_defaults_request_only_missing_timbre_and_ignore_extra_edits(client, monkeypatch):
+    class Partial(EchoScriptConnector):
+        def invoke(self, messages, **kwargs):
+            request = json.loads(messages[1]["content"])
+            if request["mode"] == "casting_defaults":
+                assert request["required"] == {"character_1":{"voice":"中文声线","voice_en":"English timbre"}}
+                return json.dumps(dict(character_1=dict(voice="清亮",voice_en="clear and light",
+                    appearance="改动",appearance_en="changed"),source_script="被改写"))
+            draft = json.loads(super().invoke(messages, **kwargs))
+            draft["casting_defaults"] = dict(character_1=dict(appearance="蓝衣",appearance_en="a boy in blue"),
+                                            character_2=dict(appearance="绿衣",appearance_en="a girl in green"))
+            return json.dumps(draft)
+    board = _post_script(client, monkeypatch, Partial()).get_json()["json"]
+    assert board["character_designs"]["character_1"]=="蓝衣"
+    assert board["execution"]["voices"]["character_1"]=="clear and light"
+    assert board["source_script"]==SERIALIZED
+
+
 def test_the_source_text_reaches_the_first_argument_and_the_header_is_full(
         client, monkeypatch):
     stub = EchoScriptConnector()
@@ -124,8 +172,10 @@ def test_the_source_text_reaches_the_first_argument_and_the_header_is_full(
     assert response.status_code == 200, response.get_json()
     data = response.get_json()
 
-    # One generation call, and it was a script call.
-    assert len(stub.payloads) == 1
+    # One script call. A missing profile can only request the missing fields.
+    assert [p["mode"] for p in stub.payloads] == ["script", "casting_defaults"]
+    assert set(stub.payloads[1]["required"]["character_2"]) == {"appearance","appearance_en"}
+    assert "shots" not in stub.payloads[1]
     payload = stub.payloads[0]
     assert payload["mode"] == "script"
     # THE regression this file exists for: the confirmed events travel as

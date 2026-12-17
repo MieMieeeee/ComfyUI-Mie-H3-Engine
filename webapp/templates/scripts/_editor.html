@@ -18,14 +18,16 @@
                     x-text="'版本 ' + versionInfo.current"></span>
               <button class="btn" type="button" @click="versionOpen = !versionOpen"
                       x-show="selected" title="这一份剧本的版本历史">🕘 版本</button>
-              <a class="btn" x-show="selected && !isDirty" :href="'/video?script=' + encodeURIComponent(selected)"
+              <a class="btn" x-show="selected && !isDirty && model?.version === 2"
+                 :href="'/apply?script=' + encodeURIComponent(selected)">应用剧本</a>
+              <a class="btn" x-show="selected && !isDirty && model?.version !== 2" :href="'/video?script=' + encodeURIComponent(selected)"
                  title="带着这份剧本去制作页">🎬 用此剧本制作</a>
               <!-- U04：有未保存修改时，主动作变成“保存并制作”——
                    保存的明确版本才是制作输入，失败留在当前稿。 -->
               <button class="btn" type="button" x-show="selected && isDirty"
                       @click="saveAndMake()"
                       title="先保存这份修改（产生新版本），再带着它去制作页">💾 保存并制作</button>
-              <button class="btn" type="button" @click="startDraft('revise')"
+              <button class="btn" type="button" @click="showScriptChat(true)"
                       x-show="selected" title="以当前剧本为底稿，按修改意见生成下一版">✨ 修订</button>
               <button class="btn" type="button" @click="validateNow(true)">✔️ 校验</button>
               <button class="btn primary" type="button" @click="save()">💾 保存</button>
@@ -83,6 +85,11 @@
             <strong class="err">契约不通过</strong>
             <ul><template x-for="e in errors" :key="e"><li x-text="e"></li></template></ul>
           </div>
+          {% with report="deliveryReport" %}{% include "scripts/_delivery.html" %}{% endwith %}
+          <div class="validation-box production-review" x-show="reviewNotes.length">
+            <strong>节奏与时长参考</strong>
+            <ul><template x-for="note in reviewNotes" :key="note"><li x-text="note"></li></template></ul>
+          </div>
           <div class="validation-box risk" x-show="warnings.length">
             <div class="risk-summary">
               <strong class="warn">渲染风险</strong>
@@ -109,7 +116,7 @@
                           :disabled="fixing || drafting"
                           :title="(w.kind === 'duration'
                             ? '按这条建议改：时长算得出来，直接改好，不用模型'
-                            : '按这条建议改：交给模型重写一版草稿') + '&#10;' + w.fix">✨ 按这条改</button>
+                            : '按这条建议改：交给模型重写一版草稿') + '\n' + w.fix">✨ 按这条改</button>
                 </li>
               </template>
             </ul>

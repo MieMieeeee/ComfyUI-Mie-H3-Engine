@@ -126,6 +126,374 @@ def test_script_chat_uses_current_connector_and_preserves_turn_order(client, mon
     assert len(calls) == 1
 
 
+def test_recommended_solo_retries_invisible_cast_and_grouped_questions(client, monkeypatch):
+    from webapp.services import intake
+    cast = {"roles": [{"name":"演员"}],
+            "scenes":[{"name":"舞台", "en":"stage", "blocking":{"演员":"台中"}}]}
+    rows = [{"actor":"演员", "type":kind, "text":text} for kind, text in [
+        ("action", "托腮"), ("dialogue", "夜店？酒店？"), ("action", "眯眼"), ("dialogue", "晒太阳？")]]
+    results = iter([{"roles":[{"name":"旁白", "presence":"off_screen"}]}, cast,
+                    {"events": [rows[0], dict(rows[1], text="夜店？酒店？晒太阳？")]}, {"events":rows}, {"issue":""}])
+    calls = []
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            calls.append(messages)
+            return json.dumps(next(results))
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    request = {"mode":"synopsis","messages":[{"role":"user", "content":"夜店？酒店？\n晒太阳？\u200b",
+               "performance":{"mode":"solo","note":"站在舞台中央"}}]}
+    result = client.post("/api/scripts/chat",json=request).get_json()
+    assert result["outline"]["events"] == rows
+    assert "出镜" in calls[1][-1]["content"] and "逐条提问" in calls[3][-1]["content"]
+    assert json.loads(calls[2][1]["content"])["补充演法"] == "站在舞台中央"
+    assert "performance" not in result["outline"]
+
+
+def test_direction_guards_keep_author_choices_and_silent_reactions():
+    from webapp.services import performance as p
+    cast = [{"name":"甲","presence":"on_screen"},{"name":"乙","presence":"on_screen"}]
+    line = {"type":"dialogue","actor":"甲","text":"为什么？"}
+    beat = {"type":"action","actor":"乙","text":"沉默对视一秒"}
+    p.check_events([line,beat],cast,"duo",["为什么？"],0)
+    with pytest.raises(ValueError,match="无声回应"):
+        p.check_events([line],cast,"duo",["为什么？"],0)
+    _, _, pause = p.prepare({"content":"“为什么？”........“不是…充1W…”","performance":{"mode":"dialogue"}}, {}, "")
+    assert pause == 2
+    end = dict(line,text="充1W")
+    with pytest.raises(ValueError,match="口语汉字"):
+        p.check_events([line,beat,line,beat,end],cast,"dialogue",[],pause)
+    p.check_events([line,beat,line,beat,end],cast,"dialogue",[],pause,preserve=True)
+    with pytest.raises(ValueError,match="长串句点"):
+        p.check_events([line,line,beat,end],cast,"dialogue",[],pause,preserve=True)
+    with pytest.raises(ValueError,match="出镜"):
+        p.check_cast([{"name":"旁白","presence":"off_screen"}])
+    with pytest.raises(ValueError,match="演法"):
+        p.direction({"performance":{"mode":"custom"}})
+
+
+def test_first_synopsis_requires_cast_before_writing_events(client, monkeypatch):
+    from webapp.services import intake
+
+    roles = {"roles": [{"name": "顾客"}, {"name": "大姐"}],
+             "scenes": [{"name": "柜台", "en": "counter", "blocking": {"顾客":"柜台前","大姐":"顾客身后"}}]}
+    event = {"actor": "顾客", "type": "action", "text": "转头回敬插队的大姐。"}
+    responses = iter([roles, {"events": [{**event, "actor":"我"}]}, {"events": [event]},
+                      {"issue":""}, roles, {}, {}, {}])
+    calls = []
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            calls.append(messages)
+            return json.dumps(next(responses))
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    request = {"mode": "synopsis", "messages": [{"role": "user", "content": "红豆派的故事"}]}
+    response = client.post("/api/scripts/chat", json=request)
+    result = response.get_json()
+    assert result["reply"] == "顾客转头回敬插队的大姐。"
+    assert result["outline"]["events"] == [event] and len(result["outline"]["roles"]) == 2
+    assert [r["name"] for r in json.loads(calls[1][1]["content"])["人物表"]] == ["顾客", "大姐"]
+    invalid = client.post("/api/scripts/chat", json=request)
+    assert invalid.status_code == 400
+    assert "##" not in invalid.get_json()["error"]
+
+
+def test_cast_first_rename_and_late_entry_remain_bound_from_first_material(client, monkeypatch):
+    from webapp.services import intake, story_outline
+
+    scene = {"name":"车站", "en":"station", "blocking":{"售票员":"售票窗口内"}}
+    queue = iter([
+        {"roles": [{"name": "售票员"}, {"name": "小林（我）", "presence": "off_screen"}], "scenes":[scene]},
+        {"events": [{"actor": "小林", "type": "enter", "text": "推门进站"},
+                    {"actor": "售票员", "type": "dialogue", "text": "我在。"}]},
+        {"issue":""},
+        {"roles": [{"name": "阿林", "was": "小林"}, {"name": "售票员"}], "scenes":[scene]},
+        {"changes": []},
+    ])
+    class Connector:
+        def invoke(self, messages, **options):
+            return json.dumps(next(queue))
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    turns = [{"role": "user", "content": "我是小林，刚推门进站，售票员说：“我在。”"}]
+    def ask():
+        result = client.post("/api/scripts/chat", json={"mode":"synopsis", "messages":turns})
+        assert result.status_code == 200, result.get_json()
+        return result.get_json()
+    first = ask()
+    turns.extend([{"role":"assistant", "content":first["reply"], "outline":first["outline"]},
+                  {"role":"user", "content":"把小林改名为阿林。"}])
+    plan = story_outline.board_inputs(ask()["outline"])
+    assert plan["event_locations"]["event_001"] == scene
+    assert [r["name"] for r in plan["roles"]] == ["售票员", "阿林"]
+    assert plan["roles"][1] == {"name":"阿林", "presence":"on_screen", "initially_visible":False}
+    assert [(e["role"], e["text"]) for e in plan["events"]] == [(1, "推门进站"), (0, "我在。")]
+
+
+def test_synopsis_revision_preserves_unedited_dialogue_and_recovers_from_invalid_edits(client, monkeypatch):
+    from webapp.services import intake
+
+    opening = "女顾客正在面包店点餐，"
+    dialogue = "催服务员拿两个红豆派。服务员提醒大姐先来后到。"
+    ending = "女顾客本想全买走，一听还有九十五个，转头问大姐急什么。"
+    base = opening + "大姐插队，" + dialogue + "大姐排在她后面。" + ending
+    turns = [{"role": "user", "content": "请根据图写作。", "image_text": "两个红豆派，快点我赶时间。"},
+             {"role": "assistant", "content": base},
+             {"role": "user", "content": "不需要描述大姐插队和排在我后面的部分"}]
+    calls = []
+    patch = json.dumps({"edits": [{"part": 2, "text": "大姐催服务员拿两个红豆派。"}, {"part": 4, "text": ""}]})
+    replies = iter([patch, '{"edits":[{"part":99,"text":""}]}', patch,
+                    '{"edits":[{"part":2,"text":""}]}', patch,
+                    '{"edits":[{"part":2,"text":"催服务员拿两个红豆派。"}]}', patch])
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            assert turns[-1]["content"] in messages[3]["content"]
+            assert turns[0]["image_text"] in messages[1]["content"]
+            assert messages[2] == turns[-2]
+            calls.append(messages[-1]["content"])
+            if len(messages) > 4:
+                assert messages[-2]["role"] == "assistant"
+                assert "请修正" in messages[-1]["content"]
+            return next(replies)
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    for expected_count in (1, 3, 5, 7):
+        result = client.post("/api/scripts/chat", json={"mode": "synopsis", "messages": turns})
+        assert result.get_json() == {"reply": opening + "大姐" + dialogue + ending, "image_text": ""}
+        assert len(calls) == expected_count
+
+
+def test_compound_synopsis_edit_keeps_speaker_and_conveys_intent(client, monkeypatch):
+    from webapp.services import intake
+
+    base = "点餐者正在柜台点餐时，一大姐突然插到前面，催服务员拿两个红豆派，她才不情愿地排到点餐者后面。点餐者本想直接把红豆派全买走，便大声问还有几个，服务员回答有九十五个。"
+    instruction = "1 不需要大姐插队和排到后面的部分\n2 点餐者本想直接把红豆派全买走，需要具体的动作来展示"
+    action = "点餐者拿出钱包，手指从第一盘红豆派一直划到最后一盘，"
+    edits = [{"part": 2, "text": "大姐"}, {"part": 3, "text": ""}, {"part": 4, "text": action},
+             {"part": 6, "text": ""}]
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            assert instruction in messages[-1]["content"]
+            assert "2. 一大姐突然插到前面，【固定续文：催服务员拿两个红豆派，】" in messages[-1]["content"]
+            return json.dumps({"edits": edits})
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    turns = [{"role": "user", "content": "红豆派"}, {"role": "assistant", "content": base},
+             {"role": "user", "content": instruction}]
+    response = client.post("/api/scripts/chat", json={"mode": "synopsis", "messages": turns})
+    assert response.get_json()["reply"] == "点餐者正在柜台点餐时，大姐催服务员拿两个红豆派，" + action + "便大声问还有几个，服务员回答有九十五个。"
+
+
+def test_synopsis_edit_keeps_complete_quotation_when_changing_its_lead():
+    from webapp.services import intake
+
+    quote = "说：“听见没有，还有这么多，急什么？”"
+    parts = intake._synopsis_parts("点餐者转向身后的大姐" + quote)
+    anchors = intake._dialogue_to_keep(parts, "不需要排到后面的部分")
+    reply = json.dumps({"edits": [{"part": 1, "text": "点餐者转向大姐"}]})
+    assert intake._apply_synopsis_edits(reply, parts, anchors, False)["reply"] == "点餐者转向大姐" + quote
+
+
+def test_two_quoted_inner_monologues_preserve_previous_turn_and_viewpoint(client, monkeypatch):
+    from webapp.services import intake
+
+    opening = "点餐者在柜台点单，大姐催要两个红豆派，服务员提醒她排队。"
+    gesture = "把装豆派的盘子往自己这边拖了拖"
+    stock = "服务员回答有九十五个"
+    middle = "便大声问还有几个，" + stock + "，"
+    ending = "点餐者对大姐说：“听见没有，急什么？”"
+    base = opening + gesture + "，作出要把它们全买走的样子，" + middle + ending
+    request = f"1 “{gesture}”，我希望是用点餐者的内心戏来表达\n2 “{stock}”之后，需要先焦急再窃喜"
+    intro = "点餐者暗想：“我全买走，看她买什么！”"
+    reaction = "点餐者心头一紧，转念有了主意，偷偷一笑。"
+    replies = iter([["我盯着红豆派。", reaction], [intro, "她十分焦虑。"], [intro, reaction]])
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            return json.dumps({"changes": next(replies)})
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    turns = [{"role": "user", "content": "红豆派"}, {"role": "assistant", "content": base},
+             {"role": "user", "content": request}]
+    result = client.post("/api/scripts/chat", json={"mode": "synopsis", "messages": turns})
+    assert result.get_json()["reply"] == opening + intro + middle + reaction + ending
+
+
+def test_insert_before_and_after_dialogue_keeps_actions_outside_the_spoken_line():
+    from webapp.services import intake
+
+    base = "小谷坐下。小夏说：“我到了。”小谷点头。"
+    for direction, expected in (("前", "小谷坐下。小夏挥手。小夏说：“我到了。”小谷点头。"),
+                                ("后", "小谷坐下。小夏说：“我到了。”小夏挥手。小谷点头。")):
+        spans = intake._quoted_edit_spans(base, f"“我到了”之{direction}，加一个挥手动作。")
+        result = intake._apply_quoted_changes(json.dumps({"changes": ["小夏挥手。"]}), base, spans)
+        assert result["reply"] == expected
+
+
+def test_unquoted_reaction_is_inserted_after_the_count_and_before_the_response():
+    from webapp.services import intake
+
+    base = "她原想全部买下。听服务员说还有九十五个后，她转身回敬大姐。"
+    spans = intake._quoted_edit_spans(base, "听见九十五个后，再加一句点餐者的内心独白。")
+    assert len(spans) == 1
+    start, end, _ = spans[0]
+    assert start == end and base[start:] == "她转身回敬大姐。"
+
+
+def test_joining_edits_does_not_duplicate_an_untouched_beat():
+    from webapp.services import intake
+
+    parts = ["她问库存。", "得知有九十五个后，", "她转过头。"]
+    patch = json.dumps({"edits": [{"part": 3, "text": "得知有九十五个后，她笑了。"}]})
+    assert intake._apply_synopsis_edits(patch, parts, {}, False)["reply"] == "她问库存。得知有九十五个后，她笑了。"
+
+
+def test_transition_note_follows_the_unique_event_and_keeps_unrelated_constraints():
+    from webapp.services.autodraft import _align_transition_notes
+
+    asset = {"roles": [{"id": "a", "name": "外婆"}, {"id": "b", "name": "小宁"}],
+             "shots": [{"events": []}, {"events": [{"type": "exit", "character": "b"}]}],
+             "constraints": "围巾仍由小宁持有。外婆在第二镜末尾离场，第三镜仅外婆在场。"}
+    _align_transition_notes(asset)
+    assert asset["constraints"] == "围巾仍由小宁持有。小宁在第二镜离场，第三镜仅外婆在场。"
+
+
+def test_failed_contract_replans_from_author_brief_without_bypassing_validation(monkeypatch):
+    from mie_craft.script import generator
+    from webapp.services import autodraft
+
+    calls = []
+    class Planner:
+        warnings = []
+
+        def __init__(self, connector, timeout):
+            pass
+
+        def __call__(self, brief, count, **options):
+            calls.append((brief, count, options))
+            if len(calls) == 1:
+                raise RuntimeError("storyboard asset validation failed after 3 attempts: wrong source actor")
+            return {**SCRIPT, "name": "草稿"}
+
+    monkeypatch.setattr(generator, "AssetStoryboardEnhancer", Planner)
+    monkeypatch.setattr(autodraft, "_connector", lambda: object())
+    assert autodraft.storyboard("concept", "父女一起撑伞。")["json"]["name"] == "草稿"
+    assert calls[1][0].startswith(calls[0][0]) and "wrong source actor" in calls[1][0]
+    assert calls[0][1:] == calls[1][1:]
+
+
+def test_planner_repairs_punctuation_and_execution_without_reauthoring_events(monkeypatch):
+    from webapp.services import autodraft
+    from mie_craft.script.contract import validate_v2
+
+    draft = json.loads(json.dumps(SCRIPT))
+    draft["source_script"] = "甲：你好！"
+    draft["execution"]["visible_state"] = "Character 1 does not move."
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            return json.dumps(draft)
+
+    monkeypatch.setattr(autodraft, "execution_mirror", lambda *a, **kw: {"execution": SCRIPT["execution"]})
+    connector = autodraft._StoryboardConnector(Connector())
+    repaired = json.loads(connector.invoke([], max_tokens=8192))
+    assert validate_v2(repaired)["shots"][0]["events"][0]["text"] == "你好！"
+    draft["shots"][0]["events"][0]["text"] = "再见"
+    assert json.loads(connector.invoke([], max_tokens=8192)) == draft
+
+
+def test_dialogue_is_not_repeated_in_execution_directions(monkeypatch):
+    from webapp.services import autodraft
+    draft = json.loads(json.dumps(SCRIPT))
+    draft["execution"]["directions"] = {"event_001":"Character 1 greets the viewer."}
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            return json.dumps(draft)
+
+    monkeypatch.setattr(autodraft,"execution_mirror",lambda *a,**kw: pytest.fail("unexpected rewrite"))
+    actual = json.loads(autodraft._StoryboardConnector(Connector()).invoke([]))
+    assert not actual["execution"]["directions"]
+    assert actual["shots"] == draft["shots"]
+
+
+def test_review_of_inner_thought_cannot_replay_an_old_deleted_action():
+    from webapp.services import intake
+
+    turns = [{"role": "user", "content": "女孩在柜台点餐。"}, {"role": "assistant", "content": "她把盘子拉过来。她问价。"},
+             {"role": "user", "content": "删掉拉盘子，换成内心独白。"}]
+    draft = {"reply": "她心想：“我都要。”她问价。", "image_text": ""}
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            assert json.loads(messages[1]["content"])["待校梗概"] == draft["reply"]
+            return json.dumps({"edits": [{"part": 1, "text": "她心想：“我全买走！”"}]})
+
+    result = intake._review_story_beats(Connector(), turns, draft, {})
+    assert result["reply"] == "她心想：“我全买走！”她问价。"
+    with pytest.raises(ValueError, match="第三人称"):
+        intake._check_narrator(turns[1]["content"], "我看向柜台。", turns[2]["content"])
+
+
+def test_normalizing_old_synopsis_removes_duplicate_narrator_and_keeps_speech(client, monkeypatch):
+    from webapp.services import intake
+
+    text = "点餐者盯着红豆派，我盯着红豆派，服务员说：“我数过了。”我转过头。"
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            assert json.loads(messages[1]["content"])["可改"] == [2, 4]
+            return json.dumps({"edits": [{"part": 2, "text": ""}, {"part": 4, "text": "点餐者转过头。"}]})
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    result = client.post("/api/scripts/chat", json={"mode": "role_names", "synopsis": text})
+    assert result.get_json()["reply"] == "点餐者盯着红豆派，服务员说：“我数过了。”点餐者转过头。"
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("“我”走进店，小雨看向我。", True), ("小雨说：“我”。", False),
+    ("Ben freezes. I cover the lamp.", True), ('Ada says, "I can see my reflection."', False),
+    ("小雨自我介绍，指着《我和你》说：『我读过。』", False),
+])
+def test_first_person_only_in_stage_directions(text, expected):
+    from webapp.services.intake import _first_person
+    assert bool(_first_person(text)) is expected
+
+
+def test_typed_inner_beats_keep_the_actual_question_outside_the_monologue():
+    from webapp.services import intake
+
+    base = "小唐盯着票箱，伸手摸了摸钱包，问还剩几张。老板回答九十九张。小唐转身对小林说话。"
+    request = "1 “伸手摸了摸钱包”改成内心戏。\n2 “老板回答九十九张”之后补内心戏，从发愁到得意。"
+    spans = intake._quoted_edit_spans(base, request)
+    passages = [{"actor": "小唐", "beats": [{"expression": "眼睛一亮", "thought": "我全要了。"}]},
+                {"actor": "小唐", "beats": [{"expression": "皱眉", "thought": "这么多！"},
+                                         {"expression": "偷笑", "thought": "有主意了。"}]}]
+    actual = intake._inner_beat_changes(json.dumps({"passages": passages}), base, spans)["reply"]
+    assert actual.count("问还剩几张") == 1
+    assert "心想：“我全要了。”问还剩几张。老板回答九十九张。" in actual
+    assert actual.endswith("偷笑，心想：“有主意了。”小唐转身对小林说话。")
+
+
+def test_merged_inner_passages_recover_each_requested_location(client, monkeypatch):
+    from webapp.services import intake
+
+    base = "小唐盯着票箱，伸手摸钱包，抬头问价。售票员报出价格。小唐转身一笑。"
+    turns = [{"role": "user", "content": base}, {"role": "assistant", "content": base},
+             {"role": "user", "content": "1 “伸手摸钱包”换成小唐的内心戏。\n2 “售票员报出价格”之后加小唐的内心戏，先发愁再释然。"}]
+    responses = iter(['{"passages":[]}', '{"passages":[]}', "小唐｜挑眉｜我全要！",
+                      "小唐｜皱眉｜好贵。", "小唐｜舒眉｜那就再等等。"])
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            return next(responses)
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    result = client.post("/api/scripts/chat", json={"mode": "synopsis", "messages": turns}).get_json()
+    assert result["reply"] == "小唐盯着票箱，小唐挑眉，心想：“我全要！”抬头问价。售票员报出价格。小唐皱眉，心想：“好贵。”舒眉，心想：“那就再等等。”小唐转身一笑。"
+
+
 def test_a_script_can_be_saved_and_validated(client):
     response = client.post("/api/scripts", json={"json": json.dumps(SCRIPT)})
     assert response.status_code == 200, response.get_json()
@@ -141,6 +509,338 @@ def test_a_script_can_be_saved_and_validated(client):
     check = client.post("/api/scripts/validate", json={"json": json.dumps(SCRIPT)})
     assert check.get_json()["ok"] is True
     assert check.get_json()["json"]["shots"][0]["duration_seconds"] > 0
+
+
+@pytest.mark.parametrize("mode", ["fantasy", "voiceover"])
+def test_private_speech_survives_save_and_compiles_with_its_scene(client, mode):
+    from mie_craft.script.contract import to_runtime
+    from mie_craft.script.critic_llm import _asset_view
+    stage = dict(character="character_1", mode=mode, scene="柜台特写", resume="原站位",
+                 scene_en="A close shot at the counter.", resume_en="The original counter framing resumes.")
+    asset = {**SCRIPT, "thought_staging": {"event_001": stage}}
+    assert client.post("/api/scripts", json={"json":asset}).status_code == 200
+    saved = client.get("/api/scripts/" + asset["name"]).get_json()["json"]
+    assert saved["thought_staging"] == asset["thought_staging"]
+    assert _asset_view(saved)["confirmed_private_scenes_by_event"] == asset["thought_staging"]
+    prompt = to_runtime(saved, wired_character_slots=[1], wired_scene=True)["shots"][0]["prompt"]
+    assert stage["scene_en"] in prompt and stage["resume_en"] in prompt
+    assert "(S1)" in prompt and "<d>[Chinese] 你好</d>" in prompt
+    assert ("subjective fantasy insert" if mode == "fantasy" else "keeps their lips closed") in prompt
+    assert "lips move naturally with this line" not in prompt
+
+
+def test_private_line_is_authored_once_and_legacy_cues_stay_playable():
+    from mie_craft.script.contract import to_runtime, validate_v2
+    from webapp.services.story_outline import _events
+    line = "我要直接全买走"
+    stage = dict(character="character_1", mode="fantasy", scene="双手把点心揽入袋里，豪迈地说道：“我要直接全买走”。",
+                 resume="柜台边，两手仍然空着。", scene_en='Character 1 raises a bag and says, "I will buy them all!"',
+                 resume_en="Character 1 stands empty-handed.")
+    event = dict(actor="甲", type="thought", text=line, staging=stage)
+    with pytest.raises(ValueError, match="台词"):
+        _events([event], [{"name": "甲"}], require_staging=True)
+    legacy = _events([event], [{"name": "甲"}])[0]
+    assert legacy["text"] == line and legacy["staging"]["scene"] == "双手把点心揽入袋里，豪迈地开口。"
+    asset = json.loads(json.dumps(SCRIPT, ensure_ascii=False).replace("你好", line))
+    asset["thought_staging"] = {"event_001": stage}
+    stored = validate_v2(asset)
+    assert line not in stored["thought_staging"]["event_001"]["scene"]
+    prompt = to_runtime(stored)["shots"][0]["prompt"]
+    assert "raises a bag" in prompt and "I will buy them all" not in prompt
+    assert prompt.count(line) == 1 and f"<d>[Chinese] {line}</d>" in prompt
+
+
+def test_chinese_scene_directions_display_cast_names_next_to_chinese_characters():
+    from webapp.services.story_outline import _events
+    roles = [{"name": "点餐者"}, {"name": "服务员"}]
+    stage = dict(mode="fantasy", blocking={"点餐者":"柜台前"}, scene="柜台边Character 1突然抬头", resume="转回Character 2身旁",
+                 scene_en="Character 1 looks up.", resume_en="Return to Character 2.")
+    event = {"type": "thought", "actor": "点餐者", "text": "有了！", "staging": stage}
+    cue = _events([event], roles, require_staging=True)[0]["staging"]
+    assert cue["scene"] == "柜台边点餐者突然抬头" and cue["resume"] == "转回服务员身旁"
+    assert cue["scene_en"] == "<Character 1> looks up."
+
+
+def test_outline_revision_retains_events_outside_the_requested_changes():
+    from webapp.services.story_outline import _apply_event_changes, _events
+    roles = [{"name": "甲"}]
+    previous = [dict(actor="甲", type="action", text=s) for s in ("点餐", "排队", "抬头")]
+    thought = dict(actor="甲", type="thought", text="有了！")
+    edits = [{"event": 2, "replace": [], "after": [thought]}]
+    assert _events(_apply_event_changes(edits, previous), roles, previous) == [previous[0], thought, previous[2]]
+
+
+def test_outline_uses_per_line_dialogue_language_with_script_fallback():
+    from webapp.services.story_outline import board_inputs
+    lines = ["Can you help?", "可以。", "But I'm not Chinese.", "真的吗？", "AI", "123", "说 OK"]
+    beats = [dict(actor="甲", type="dialogue", text=line) for line in lines]
+    beats.append(dict(actor="甲", type="action", text="Smiles"))
+    data = dict(roles=[{"name":"甲"}], events=beats, language="zh")
+    result = board_inputs(data)["events"]
+    assert [e["language"] for e in result] == ["en","zh","en","zh","zh","zh","zh","zh"]
+    assert [e["text"] for e in result] == [e["text"] for e in beats]
+    assert board_inputs(dict(data, language="en"))["events"][3]["language"] == "zh"
+
+
+def test_declared_scene_changes_control_visible_speakers_and_opening_positions():
+    from mie_craft.script.contract import to_runtime
+    from webapp.services.story_outline import board_inputs
+    places = [{"name":"柜台", "en":"the counter", "blocking":{"甲":"柜台前"}},
+              {"name":"站台", "en":"the platform", "blocking":{"乙":"站牌边"}}]
+    roles = [{"name":"甲"}, {"name":"乙"}]
+    beats = [{"actor":who, "type":"dialogue", "text":line, "location":place}
+             for who, line, place in zip(["甲","乙","甲"], ["你好","再见","晚安"], [*places, places[0]])]
+    inputs = board_inputs({"roles":roles, "scenes":places, "events":beats})
+    assert [r["initially_visible"] for r in inputs["roles"]] == [True, False]
+    asset = json.loads(json.dumps(SCRIPT))
+    asset["roles"].append(dict(asset["roles"][0], name="乙", id="character_2", initially_visible=False))
+    asset["roles"][0]["name"] = "甲"
+    asset["execution"]["voices"]["character_2"] = asset["execution"]["voices"]["character_1"]
+    asset["source_script"] = "\n".join(e["actor"] + "：" + e["text"] for e in beats)
+    asset["shots"][0]["events"] = [dict(asset["shots"][0]["events"][0], id=f"event_{i:03d}",
+        text=e["text"], character="character_1" if e["actor"] == "甲" else "character_2") for i,e in enumerate(beats, 1)]
+    asset["shots"][0]["duration_seconds"] = asset["target_duration_seconds"] = 5
+    asset["event_locations"] = inputs["event_locations"]
+    prompt = to_runtime(asset)["shots"][0]["prompt"]
+    assert "甲 · 柜台前" in inputs["setting"]
+    assert "Visible at the cut: Character 2." in prompt and "Visible at the cut: Character 1." in prompt
+    assert "Character 2 speaks as (S2)" in prompt
+
+
+@pytest.mark.parametrize("position", ["尚未入场。", "开场不在柜台现场；从场外进入后走到柜台前。"])
+def test_scene_declaration_excludes_people_waiting_off_screen(position):
+    from webapp.services.story_outline import _blocking
+    with pytest.raises(ValueError, match="移除"):
+        _blocking({"乙": position}, [{"name":"乙"}])
+
+
+def test_first_arrival_is_performed_once_and_the_opening_stays_empty():
+    from webapp.services.story_outline import _stage
+    events = [{"actor":"乙", "type":"action", "text":"走进车站"}]
+    roles = _stage([{"name":"乙", "presence":"on_screen"}], events,
+                   [{"name":"车站", "blocking":{}}], encode_arrivals=True)
+    assert not roles[0]["initially_visible"]
+    assert events == [{"actor":"乙", "type":"enter", "text":"走进车站"}]
+
+
+def test_cast_declaration_keeps_first_real_location_when_the_story_cuts_back():
+    from webapp.services.story_outline import _declarations
+    first = {"name":"柜台", "en":"the counter", "blocking":{"甲":"柜台前"}}
+    fantasy = {"name":"主观幻想", "en":"Fantasy", "blocking":{"甲":"正面居中"}}
+    returned = {**first, "blocking":{"甲":"柜台侧面"}}
+    assert _declarations([first, fantasy, returned], [{"name":"甲"}], cast_response=True) == [first]
+
+
+def test_picture_intake_repairs_only_invalid_scene_fields_before_writing_events():
+    import base64
+    from webapp.services.story_outline import write
+
+    scene = {"name":"柜台", "en":"柜台", "blocking":{"甲":"面朝柜台"}}
+    responses = iter([{"image_text":"甲端起点心。"},
+        {"roles":[{"name":"甲"}], "image_text":"故意不同的文字", "scenes":[scene, dict(scene, blocking={})]},
+        {"fields":{"柜台":{"en":"the counter","blocking":{}}}},
+        {"fields":{"柜台":{"en":"the counter"}}},
+        {"events":[{"actor":"甲","type":"action","text":"端起点心","location":{"name":"柜台"}}]},
+        {"issue":""}])
+    calls = []
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            calls.append(messages.copy())
+            return json.dumps(next(responses))
+
+    response = write(Connector(), [{"role":"user","content":"根据图片写剧本。"}],
+                     "data:image/png;base64," + base64.b64encode(PNG_1x1).decode())
+    assert isinstance(calls[0][1]["content"], list)
+    assert all(isinstance(c[1]["content"], str) for c in calls[1:])
+    assert response["image_text"] == "甲端起点心。"
+    assert response["outline"]["scenes"] == [dict(scene, en="the counter")]
+    assert response["outline"]["events"][0]["location"]["en"] == "the counter"
+
+
+def test_narration_does_not_close_the_lips_of_a_silent_mime():
+    from mie_craft.script.contract import to_runtime
+    asset = json.loads(json.dumps(SCRIPT))
+    actor = asset["roles"][0]
+    narrator = dict(actor, name="旁白", id="character_2", presence="off_screen",
+                    initially_visible=False, position="none")
+    asset["roles"].append(narrator)
+    asset["source_script"] = "甲动作：无声地做口型\n旁白：昨晚他们碰了面。"
+    shot = asset["shots"][0]
+    dialogue = dict(shot["events"][0], id="event_002", character="character_2", text="昨晚他们碰了面。")
+    shot["events"] = [dict(shot["events"][0], type="action", text="无声地做口型"), dialogue]
+    asset["execution"]["directions"] = {"event_001":"Character 1 silently mouths a few words."}
+    asset["execution"]["voices"]["character_2"] = "Dry narrator voice."
+    runtime = to_runtime(asset)["shots"][0]
+    assert runtime["lines"] == [{"speaker":"Character 2", "lang":"zh", "text":"昨晚他们碰了面。"}]
+    assert "specified silent lip movement for Character 1" in runtime["prompt"]
+    assert "Character 1's lips remain completely closed" not in runtime["prompt"]
+
+
+def test_shared_action_has_one_number_and_keeps_both_roles_on_revision():
+    from webapp.services.story_outline import _events, _reading_refs, board_inputs, checked
+    outline = checked(dict(roles=[dict(name="甲"), dict(name="乙")],
+                           events=[dict(actors=["甲", "乙"], type="action", text="一起喝酒"),
+                                   dict(actors=["甲", "乙"], type="action", text="甲摆手，乙点头")]))
+    assert [r["人物"] for r in _reading_refs(outline)] == ["甲、乙", "甲、乙"]
+    confirmed = board_inputs(outline)
+    assert confirmed["action_participants"] == {
+        "event_001": ["character_1", "character_2"], "event_002": ["character_1", "character_2"]}
+    revised, = _events([dict(keep=2)], [dict(name="甲"), dict(name="丙")], outline["events"], {"乙":"丙"})
+    assert revised["actors"] == ["甲", "丙"] and revised["text"] == "甲摆手，丙点头"
+    for actors in (["甲", "甲"], ["甲", "丙"], ["甲"]):
+        with pytest.raises(ValueError, match="多人动作"):
+            _events([dict(actors=actors, type="action", text="喝酒")], outline["roles"])
+    with pytest.raises(ValueError, match="多人动作"):
+        _events([dict(actors=["甲", "乙"], type="dialogue", text="你好")], outline["roles"])
+    with pytest.raises(ValueError, match="乙尚未进入"):
+        checked({**outline, "scenes":[dict(name="客厅", en="living room", blocking={"甲":"左侧"})]})
+
+
+def test_shared_actions_retry_missing_beats_and_leave_sequential_actions_alone():
+    from webapp.services.story_outline import _locked_performance, _shared_cues
+    scenes = [dict(name="餐厅", blocking={"甲":"左侧", "乙":"右侧"})]
+    assert not list(_shared_cues("场景1：甲和乙轮流喝水。甲先举杯，乙再举杯。", scenes))
+    responses = iter([[dict(actor="甲", text="喝水"), dict(actor="乙", text="喝水")],
+                      [dict(actors=["甲", "乙"], text="一起喝水")]])
+    class Connector:
+        def invoke(self, *args, **kwargs):
+            return json.dumps({"actions":[dict(a, scene="餐厅") for a in next(responses)]})
+    action, = _locked_performance(Connector(), "场景1：两个人在喝水。", scenes)
+    assert action["actors"] == ["甲", "乙"]
+
+
+def test_shared_action_secondary_actor_can_mime_under_narration():
+    from mie_craft.script.contract import to_runtime
+    asset = json.loads(json.dumps(SCRIPT))
+    actor = asset["roles"][0]
+    asset["roles"].extend([dict(actor, name="乙", id="character_2", position="right"),
+                           dict(actor, name="旁白", id="character_3", position="none",
+                                presence="off_screen", initially_visible=False)])
+    asset["source_script"] = "甲动作：甲点头，乙无声地做口型\n旁白：昨晚他们碰了面。"
+    shot = asset["shots"][0]
+    base = shot["events"][0]
+    shot["events"] = [dict(base, type="action", text="甲点头，乙无声地做口型"),
+                      dict(base, id="event_002", character="character_3", text="昨晚他们碰了面。")]
+    asset["execution"]["directions"] = {"event_001":"Character 1 nods as Character 2 silently mouths a few words."}
+    asset["execution"]["voices"].update(character_2="Soft voice.", character_3="Dry narrator voice.")
+    asset["action_participants"] = {"event_001":["character_1", "character_2"]}
+    prompt = to_runtime(asset)["shots"][0]["prompt"]
+    assert prompt.count("perform one shared action simultaneously") == 1
+    assert "specified silent lip movement for Character 2" in prompt
+    assert "Character 2's lips remain completely closed" not in prompt
+    assert "Character 1's lips remain completely closed" in prompt
+    asset["roles"][1]["initially_visible"] = False
+    with pytest.raises(ValueError, match="every participant"):
+        to_runtime(asset)
+    asset["roles"][1]["initially_visible"] = True
+    asset["execution"]["directions"]["event_001"] = "Character 1 nods."
+    with pytest.raises(ValueError, match="simultaneous actor Character 2"):
+        to_runtime(asset)
+    asset["source_script"] = "甲动作：喝酒\n旁白：昨晚他们碰了面。"
+    shot["events"][0]["text"] = "喝酒"
+    asset["execution"]["directions"]["event_001"] = "Character 1 drinks as Character 2 watches."
+    with pytest.raises(ValueError, match="BOTH perform"):
+        to_runtime(asset)
+    asset["execution"]["directions"]["event_001"] = "Character 1 and Character 2 drink together."
+    assert "Character 1 and Character 2 drink together." in to_runtime(asset)["shots"][0]["prompt"]
+
+
+def test_required_screen_actions_cannot_be_satisfied_by_narration_or_another_role():
+    from webapp.services.story_outline import _check_required_performance
+    scenes = [{"name":"客厅"}]
+    expected = [dict(scene="客厅", actor="乙", text="端杯喝水")]
+    dialogue = dict(actor="旁白", type="dialogue", text="乙端杯喝水。")
+    other_actor = dict(actor="甲", type="action", text="端杯喝水。")
+    with pytest.raises(ValueError, match="乙缺少锁定的 action"):
+        _check_required_performance([dialogue, other_actor], scenes, expected)
+    _check_required_performance([dialogue, other_actor, dict(other_actor, actor="乙")], scenes, expected)
+
+
+@pytest.mark.parametrize("request_text",["去掉柜台和红豆派，只留顾客正面居中","不要空白背景","Only the customer is visible"])
+def test_solo_fantasy_requires_a_set_unless_author_requests_blank(request_text):
+    from webapp.services.story_outline import _check_fantasy_set
+    stage = dict(mode="fantasy",scene="顾客独自正面居中。",scene_en="Against a blank background, Character 1 stands alone.")
+    with pytest.raises(ValueError,match="缺少幻想布景"):
+        _check_fantasy_set(stage,request_text,"2","顾客")
+    with pytest.raises(ValueError,match="scene_en"):
+        _check_fantasy_set(dict(stage,scene="蓝雾笼罩剧场。"),request_text,"2","顾客")
+    _check_fantasy_set(stage,"背景保持纯白","2","顾客")
+    _check_fantasy_set(dict(stage,mode="voiceover"),request_text,"2","顾客")
+
+
+def test_redesign_retries_only_staging_for_blank_or_colliding_sets():
+    from webapp.services.story_outline import write
+    old = dict(mode="fantasy", place="星幕", blocking={"甲":"正面居中"}, scene="紫色星幕。",
+               scene_en="Purple stars overhead.", performance="抬头。", performance_en="Character 1 looks up.",
+               resume="回到门口。", resume_en="Back at the door.")
+    outline = dict(setting="门口", roles=[{"name":"甲"}],
+        scenes=[{"name":"门口","en":"Doorway","blocking":{"甲":"门前"}}],
+        events=[dict(actor="甲", type="action", text="停下脚步"),
+                dict(actor="甲", type="thought", text="怎么办？", staging=old),
+                dict(actor="甲", type="dialogue", text="现在几点了？"),
+                dict(actor="甲", type="thought", text="有了！", staging=old)])
+    new = dict(old,scene="金色光束穿过云层。",scene_en="Golden rays pierce the clouds.")
+    replies = iter([outline, {"changes":[],"restage":[4]},
+                    {"stages":{"4":dict(new,scene_en="Against a blank background, Character 1 stands alone.")}},
+                    {"stages":{"4":new}}, {"stages":{"4":dict(new,place="金色云层")}}])
+    calls=[]
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            calls.append(messages[-1]["content"])
+            return json.dumps(next(replies))
+    result = write(Connector(), [dict(role="user",content="门口的故事"),
+        dict(role="assistant",content="旧稿",outline=outline),
+        dict(role="user",content="第4幕只留甲正面居中，重做布景。")])["outline"]
+    assert "缺少幻想布景" in calls[-2] and "同名却有不同布景" in calls[-1]
+    assert result["events"][1]["staging"] == dict(old, performance_en="<Character 1> looks up.")
+    assert result["events"][3]["staging"]["place"]=="金色云层"
+
+
+def test_numbered_fantasy_replacement_does_not_move_after_the_stock_reply():
+    from webapp.services.story_outline import write
+
+    def beat(actor, kind, text):
+        return dict(actor=actor, type=kind, text=text)
+
+    def stage(place, view, performance):
+        return dict(mode="fantasy", place=place, blocking={"顾客":"正面居中"}, scene=view,
+                    performance=performance, resume="回到原位。", scene_en="Red light radiates across a curved wall.",
+                    performance_en="Character 1 looks up and speaks.", resume_en="Back at the counter.")
+
+    old_line = beat("顾客", "thought", "直接全买走")
+    old_stage = stage("堆满红豆派的柜台", "柜台堆满红豆派。", "伸手去拿红豆派。")
+    replacement = beat("顾客", "thought", "我要把剩下的全买完！")
+    addition = beat("顾客", "thought", "我可买不起，怎么办啊？有了！")
+    outline = dict(setting="点心店", roles=[{"name":"顾客"}, {"name":"店员"}],
+        scenes=[{"name":"柜台", "en":"Counter", "blocking":{"顾客":"柜台前", "店员":"柜台内"}}],
+        events=[beat("顾客","action","看向店员"), dict(old_line, staging=old_stage),
+                beat("顾客","dialogue","还有几个？"), beat("店员","dialogue","九十五个"),
+                beat("顾客","dialogue","急什么？")])
+    fixed = {"changes":[{"event":2, "replace":[replacement]}, {"event":4, "after":[addition]}]}
+    first_stage = stage("独白空间","弧形墙面辐射出红光。","抬起下巴开口。")
+    second_stage = dict(stage("冷色空间","蓝雾笼罩弧形墙面。","垂肩皱眉，随后抬头。"),
+                        scene_en="Blue mist surrounds the curved wall.")
+    answers = iter([outline, {"changes":[{"event":4,"after":[replacement, addition]}]}, fixed,
+                    {"stages":{"2":old_stage, "5":old_stage}},
+                    {"stages":{"2":first_stage, "5":dict(second_stage, mode="voiceover")}},
+                    {"stages":{"2":first_stage, "5":second_stage}}])
+    calls = []
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            calls.append(messages[-1]["content"])
+            return json.dumps(next(answers))
+
+    user = '第2幕第2条，不需要柜台、红豆派，只有顾客正面居中，对白换成「我要把剩下的全买完！」。\n听说还有九十五个之后再次进入内心戏，说「我可买不起，怎么办啊？」然后说「有了！」'
+    result = write(Connector(), [{"role":"user","content":"点心店的故事"},
+        {"role":"assistant","content":"上一稿","outline":outline}, {"role":"user","content":user}])["outline"]
+    assert [e["text"] for e in result["events"]] == [
+        "看向店员", replacement["text"], "还有几个？", "九十五个", addition["text"], "急什么？"]
+    assert "替换须留在原处" in calls[2]
+    assert "移除的" in calls[4]
+    assert "请使用 fantasy" in calls[5]
+    assert result["events"][1]["staging"]["place"] == "独白空间"
 
 
 def test_a_broken_script_reports_the_contract_error(client):
@@ -187,6 +887,7 @@ def test_a_concept_draft_lands_in_the_editor_not_the_library(client, monkeypatch
     from webapp.services import autodraft
     draft = json.loads(json.dumps(SCRIPT))
     draft["continuation_overlap_frames"] = 22  # concept 模式的 caller-owned 默认值
+    draft["casting_defaults"] = {"character_1":{"appearance":"橘猫","appearance_en":"an orange cat"}}
     stub = _StubConnector([json.dumps(draft)])
     monkeypatch.setattr(autodraft, "_connector", lambda: stub)
 
@@ -198,6 +899,9 @@ def test_a_concept_draft_lands_in_the_editor_not_the_library(client, monkeypatch
     assert data["json"]["name"] == "测试剧本"
     assert data["notes"] == []
     assert len(stub.calls) == 1  # critic 关掉后只有一次生成调用
+    request_brief = json.loads(stub.calls[0][1]["content"])["concept"]
+    assert "一只猫打车" in request_brief and "保留沉默在场者" in request_brief
+    assert "编剧审阅要求" not in json.dumps(data["json"], ensure_ascii=False)
     # 草稿不落库：库里还是空的，保存要用户确认后走正常保存。
     assert client.get("/api/scripts").get_json()["names"] == []
 
@@ -216,6 +920,8 @@ def test_a_revision_draft_keeps_the_base_wiring(client, monkeypatch):
     assert data["json"]["audio_mode"] == SCRIPT["audio_mode"]
     assert data["json"]["continuation_overlap_frames"] == \
         SCRIPT["continuation_overlap_frames"]
+    revision = json.loads(stub.calls[0][1]["content"])["revision"]
+    assert "结尾改成她笑而不语" in revision and "修订只改用户指定之处" in revision
 
 
 def test_an_empty_concept_is_a_friendly_error(client):
@@ -652,6 +1358,26 @@ def test_the_history_is_paged(client, monkeypatch):
     runner._jobs.clear()
 
 
+def test_history_can_separate_recorded_tasks_from_preexisting_output(client, monkeypatch):
+    from webapp.services import runner
+
+    monkeypatch.setattr(runner.comfy, "recent_runs", lambda: [{
+        "run_name": "old-disk-film", "status": "success",
+        "video": "h3_chains/old-disk-film/final/old.mp4", "clips": 1,
+    }])
+    recorded = client.get("/api/render/jobs?source=tasks").get_json()
+    assert recorded["total"] == 0
+    disk = client.get("/api/render/jobs?source=disk").get_json()
+    assert [item["run_name"] for item in disk["items"]] == ["old-disk-film"]
+    assert disk["items"][0]["from_disk"] is True
+
+    _make_jobs(client, monkeypatch, 1)
+    recorded = client.get("/api/render/jobs?source=tasks").get_json()
+    assert [item["run_name"] for item in recorded["items"]] == ["sb_run_0"]
+    assert client.get("/api/render/jobs?source=disk").get_json()["total"] == 1
+    assert client.get("/api/render/jobs").get_json()["total"] == 2
+
+
 def test_a_run_can_be_favourited_and_unfavourited(client, monkeypatch):
     from webapp.services import history, runner
     monkeypatch.setattr(runner.comfy, "recent_runs", lambda limit=20: [])
@@ -900,10 +1626,9 @@ def test_the_arithmetic_runs_before_the_model_and_again_after_it(client):
     assert len(fixed["json"]["shots"]) == 3, "the model's split was thrown away"
     # 改完再算一次时长：每一镜都装得下那句话了。
     assert not [w for w in after["warnings"] if "budget" in w], after["warnings"]
-    # 模型拆镜带出了新的风险（续接那一镜只有一个人说话），它被问了一遍。
-    assert len(seen["requests"]) == 2, seen["requests"]
-    # 这一版只有一个角色：续接的那一镜必然整镜都是他说话，改法要说清楚。
-    assert "画面里没有人可以接这句" in seen["requests"][1], seen["requests"][1]
+    # Three source shots in the same act do not introduce two history continuations.
+    assert len(seen["requests"]) == 1, seen["requests"]
+    assert not any("single-speaker continuation" in w for w in fixed["remaining"])
 
 
 def test_a_rewrite_that_drops_the_lines_is_not_taken(client):

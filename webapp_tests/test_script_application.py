@@ -1,0 +1,898 @@
+"""Authoring boundary only. The production compiler owns media ordering and timing."""
+import json
+from pathlib import Path
+
+import pytest
+
+from mie_craft.script.contract import validate_v2
+from webapp import config
+from webapp.services import script_application as app, library, comfy
+from test_shot_visuals import upload
+
+
+@pytest.fixture
+def pie():
+    path = Path(__file__).resolve().parents[1] / "webapp/examples/red_bean.application.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_shared_light_review_on_reality_and_fantasy(pie):
+    from webapp.services.script_delivery import delivery
+    draft = app.describe(pie["script"])
+    draft["script"].update(light="custom", light_text="店内暖光，幻想冷光")
+    draft["script"]["execution"]["light"] = "Warm shop, cool fantasy."
+    finding, = [c for c in delivery(draft)["checks"] if c["code"] == "shared_light"]
+    assert finding["acts"] == list(range(1, len(draft["acts"]) + 1))
+    draft["script"]["light"] = "follow_image"
+    assert not any(c["code"] == "shared_light" for c in delivery(draft)["checks"])
+
+
+def test_accepted_pie(pie):
+    board = validate_v2(pie["script"])
+    acts = pie["acts"]
+    assert [a["scene_id"] for a in acts] == ["bakery", "fantasy", "bakery", "fantasy", "bakery"]
+    assert [a["transition"] for a in acts] == ["start"] + ["hard_cut"] * 4
+    assert sum(a["duration_seconds"] for a in acts) == pytest.approx(25.125)
+    assert len(pie["bindings"]) == 7
+    dialogue = []
+    for act, shot in zip(acts, board["shots"], strict=True):
+        assert act["shot_ids"] == [shot["id"]]
+        assert act["event_ids"] == [e["id"] for e in shot["events"]]
+        assert act["duration_seconds"] == pytest.approx(shot["duration_seconds"])
+        spoken = [e for e in shot["events"] if e["type"] == "dialogue"]
+        assert set(act["silent"]) == set(act["present"]) - {e["character"] for e in spoken}
+        dialogue.extend((e["character"], e["text"]) for e in spoken)
+    assert [int(who[-1]) for who, _ in dialogue] == [2, 3, 1, 1, 3, 1, 1, 1]
+    assert [text for _, text in dialogue] == [
+        "两个红豆派，快点我赶时间。", "不好意思，是这位女士先来的，请您排队。", "直接全买走",
+        "红豆派还有几个？", "九十五个。", "这么多……怎么办？", "有了！", "听见没有还有这么多，急什么。",
+    ]
+
+
+def test_pie_acts_rebuild_from_native_v2(pie):
+    draft = app.describe(pie["script"])
+    assert draft["acts"] == pie["acts"]
+    assert draft["scenes"] == pie["scenes"]
+    slots = {s["slot_id"]:s for s in draft["slots"]}
+    layout = slots["composition:bakery"]
+    assert layout["strong"] and layout["acts"] == [1, 3, 5]
+    assert slots["voice:character_1"]["acts"] == [2, 3, 4, 5]
+    assert len(layout["depends_on"]) == 4
+
+
+def test_compiler_preview_uses_only_confirmed_choices(application, client):
+    url = application
+    draft = client.get(url).get_json()
+    assert save(client, url, draft, action="confirm").get_json()["confirmed"]
+    result = client.get(url+"?confirmed=1&preview=1")
+    assert result.status_code == 200, result.get_json()
+    audit = result.get_json()["audit"]
+    assert len(audit) == 5 and sum(len(a["lines"]) for a in audit) == 8
+    assert all(not a["references"]["voices"] for a in audit)
+
+
+def test_delivery_tracks_returns_before_casting_without_changing_the_asset(client, pie):
+    board = pie["script"]
+    stored = json.dumps(board, ensure_ascii=False)
+    response = client.post("/api/scripts/validate", json={"json": board}).get_json()
+    assert response["ok"], response["errors"]
+    report = response["delivery"]
+    assert report["compiled"]
+    assert [a["scene_id"] for a in report["acts"]] == ["bakery", "fantasy", "bakery", "fantasy", "bakery"]
+    slots = {s["slot_id"]: s["acts"] for s in report["references"]}
+    assert slots["composition:fantasy"] == [2, 4]
+    assert slots["composition:bakery"] == [1, 3, 5]
+    assert report["board_hash"] == app.describe(board)["board_hash"]
+    assert "delivery" not in response["json"]
+    assert json.dumps(board, ensure_ascii=False) == stored
+    assert not any(c["code"] == "blocking" for c in report["checks"])
+    from webapp.services.script_delivery import _default_plan
+    assert "at the ordering counter" in " ".join(_default_plan(app.describe(board))[0]["prompt"])
+
+
+def test_emotion_return_names_both_events_without_rewriting(pie):
+    from webapp.services.script_delivery import delivery
+    draft = app.describe(pie["script"])
+    prev = draft["script"]["shots"][3]["events"][-1]
+    after = draft["script"]["shots"][4]["events"][0]
+    prev["text"] = "有了！"
+    after.update(type="action",character=prev["character"],text="面露难色")
+    before = json.dumps(draft)
+    issue, = [c for c in delivery(draft)["checks"] if c["code"]=="emotion_return"]
+    assert issue["acts"] == [4,5] and issue["event_ids"] == [prev["id"],after["id"]]
+    assert before == json.dumps(draft)
+    after["text"] = "笑着回头"
+    assert not any(c["code"]=="emotion_return" for c in delivery(draft)["checks"])
+
+
+def test_silent_counts_are_not_confused_with_dialogue_or_shared_action(pie):
+    from webapp.services.script_delivery import delivery
+    draft = app.describe(pie["script"])
+    shot = draft["script"]["shots"][0]
+    actions = [e for e in shot["events"] if e["type"] == "action"][:3]
+    assert len(actions) == 3
+    actions[0]["text"] = "连续敲门三次"
+    shot["events"] = actions
+    act = draft["acts"][0]
+    act.update(event_ids=[e["id"] for e in actions], silent=act["present"])
+    checks = delivery(draft)["checks"]
+    assert any(c["code"] == "count" and c["event_ids"] == [actions[0]["id"]] for c in checks)
+    assert any(c["code"] == "silent_beats" and c["acts"] == [1] for c in checks)
+    shot["camera_cuts"] = [{"before_event": actions[1]["id"], "framing": "close_up"}]
+    assert not any(c["code"] == "silent_beats" for c in delivery(draft)["checks"])
+
+
+def test_alternation_is_per_shot_and_requires_both_sides(pie):
+    from webapp.services.script_delivery import delivery
+    draft = app.describe(pie["script"])
+    shot = draft["script"]["shots"][0]
+    for n, row in enumerate(shot["events"]):
+        row.update(type="dialogue", character="character_1" if n % 2 else "character_2")
+    assert "alternation" not in {c["code"] for c in delivery(draft)["checks"]}
+    draft["acts"][0].update(present=["character_1"], blocking={"character_1":"左"},
+                            silent=[], offscreen_speakers=["character_2"])
+    assert any(c["code"] == "alternation" and c["acts"] == [1] for c in delivery(draft)["checks"])
+
+
+def test_shared_source_shot_needs_confirmed_durations_before_compilation(client, application, pie):
+    board = pie["script"]
+    original = board["shots"]
+    board["shots"] = [dict(id="scene_01", duration_seconds=25.125,
+                           events=[e for shot in original for e in shot["events"]])]
+    start = client.get(application).get_json()
+    report = library.validate_storyboard(board)["delivery"]
+    assert not report["compiled"]
+    assert report["checks"][0]["code"] == "timing"
+    assert len(report["acts"]) == 5
+    assert len(start["errors"]) == 5
+    assert save(client, application, start, action="confirm").status_code == 400
+    times = {act["id"]: act["duration_seconds"] for act in pie["acts"]}
+    confirmed = save(client, application, start, times=times, action="confirm")
+    assert confirmed.get_json()["confirmed"]
+    assert len(board["shots"]) == 1
+    preview = client.get(application+"?confirmed=1&preview=1")
+    assert preview.status_code == 200, preview.get_json()
+    assert len(preview.get_json()["audit"]) == 5
+
+
+def test_narrator_same_beat_visual_precedes_first_line_and_pause(pie):
+    from tela_production import compile_application
+    board=pie["script"]
+    board["roles"][2].update(presence="off_screen",initially_visible=False,position="none",name="旁白")
+    board.update(audio_mode="generated",target_duration_seconds=6,event_locations={},timing_mode="net_v1",
+                 source_script="旁白：两个人在喝酒。\n点餐顾客动作：一起喝酒\n旁白：两个人在聊天。",
+                 event_beats={"event_001":"b1","event_002":"b1","event_003":"b2"},
+                 sustained_actions={"event_002":"event_003"},beat_pauses={"b1":0.3},
+                 action_participants={"event_002":["character_1","character_2"]})
+    events=[dict(id="event_001",character="character_3",type="dialogue",language="zh",text="两个人在喝酒。"),
+            dict(id="event_002",character="character_1",type="action",language="zh",text="一起喝酒"),
+            dict(id="event_003",character="character_3",type="dialogue",language="zh",text="两个人在聊天。")]
+    board["shots"]=[dict(id="scene_01",duration_seconds=6,events=events)]
+    board["execution"]["directions"]={"event_002":"Character 1 and Character 2 drink together."}
+    d=app.describe(board)
+    app._fill(d,{},{})
+    result=compile_application(app.handoff(d))
+    p="\n".join(result.plan["shots"][0]["prompt"])
+    assert p.index("drink together")<p.index("throughout all 2")<p.index("At the same time, the off-screen narrator")<p.index("两个人在喝酒。")<p.index("Hold for 0.3")<p.index("两个人在聊天。")
+    assert "\n\noverall_soundscape:" in p and "\n\nnon_diegetic_music:" in p
+    assert [e["id"] for e in events]==d["acts"][0]["event_ids"]
+    assert [e["event_id"] for e in result.audit[0]["lines"]]==["event_001","event_003"]
+
+
+def test_narrator_only_and_silent_cast(pie):
+    board = pie["script"]
+    board["audio_mode"] = "generated"
+    board["roles"][2].update(presence="off_screen", initially_visible=False, position="none", name="旁白")
+    board["target_duration_seconds"] = 5
+    board["source_script"] = "点餐顾客动作：一起喝酒\n旁白：两人在喝酒。"
+    board["event_locations"] = {}
+    board["shots"] = [dict(id="scene_01", duration_seconds=5, events=[
+        dict(id="event_001", character="character_1", language="zh", type="action", text="一起喝酒"),
+        dict(id="event_002", character="character_3", language="zh", type="dialogue", text="两人在喝酒。")])]
+    board["execution"]["directions"] = {"event_001":"Character 1 and Character 2 drink together."}
+    board["action_participants"] = {"event_001":["character_1","character_2"]}
+    draft = app.describe(board)
+    slots = [s["slot_id"] for s in draft["slots"]]
+    assert [k for k in slots if k.startswith("voice:")] == ["voice:character_3"]
+    assert "portrait:character_3" not in slots
+    act, = draft["acts"]
+    assert act["offscreen_speakers"] == ["character_3"]
+    assert act["silent"] == ["character_1","character_2"]
+    from webapp.services.script_delivery import delivery
+    draft["script"]["execution"]["visible_state"] = "An overhead surveillance view."
+    report = delivery(draft)
+    assert report["acts"][0]["offscreen"] == ["旁白"]
+    assert "camera" in {c["code"] for c in report["checks"]}
+    assert "mouth" not in {c["code"] for c in report["checks"]}
+    from webapp.services.script_delivery import _default_plan
+    prompt = " ".join(_default_plan(draft)[0]["prompt"])
+    assert "without speaking or lip-syncing" in prompt and "completely closed" not in prompt
+    assert "lips together between bites or sips" in prompt and "maintain natural mouth movement" not in prompt
+    draft["scenes"][0]["description"] = "An overhead surveillance view."
+    assert "camera" not in {c["code"] for c in delivery(draft)["checks"]}
+    board["source_script"] = "点餐顾客动作：一起喝酒"
+    board["shots"][0]["events"].pop()
+    assert not any(s["kind"] == "voice" for s in app.describe(board)["slots"])
+
+
+@pytest.fixture
+def application(client, pie, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "COMFYUI_ROOT", tmp_path / "comfy")
+    monkeypatch.setattr(library, "get_storyboard", lambda name: {"json":pie["script"]})
+    return "/api/script-applications/pie"
+
+
+def save(client, url, draft, **kw):
+    if kw.get("action")=="confirm":
+        kw.setdefault("expected_input_hash",draft["input_hash"])
+        kw.setdefault("expected_slot_hashes",draft["slot_hashes"])
+    return client.post(url, json=dict(revision=draft["revision"], board_hash=draft["board_hash"], **kw))
+
+
+def _actor(client, name, color, description):
+    from webapp.services import shot_visuals
+    raw = shot_visuals.image_path(upload(client, color)).read_bytes()
+    library.save_character(name,description,"warm voice",image_raw=raw)
+
+
+def test_replace_actor_uses_its_own_identity_and_tracks_changed_library_image(client,application):
+    _actor(client,"cat","red","A kitten. She wears a pearl bracelet.")
+    _actor(client,"lamb","blue","A lamb wearing a red scarf.")
+    key="portrait:character_1"
+    def portrait(data):
+        return next(b for b in data["bindings"] if b["slot_id"]==key)
+    d=client.get(application).get_json()
+    d=save(client,application,d,changes={key:dict(mode="existing",name="cat",description_en="a tiny kitten")}).get_json()
+    d=save(client,application,d,changes={key:dict(mode="existing",name="lamb")}).get_json()
+    assert portrait(d)["identity_en"]=="a lamb wearing a red scarf"
+    assert "description_en" not in d["choices"][key]
+    _actor(client,"lamb","green","A lamb wearing a red scarf.")
+    library.save_character("lamb",voice="soft voice")
+    d=client.get(application).get_json()
+    assert library.get_character("lamb")["description_pending"]
+    assert portrait(d)["unverified"] and "identity_en" not in portrait(d)
+    assert d["identities"][0]["source"]=="unverified"
+    response=client.post("/api/assets/character",data=dict(name="lamb",confirm_description="yes"))
+    assert response.status_code==200, response.get_json()
+    d=client.get(application).get_json()
+    assert portrait(d)["identity_en"]=="a lamb wearing a red scarf"
+    _actor(client,"lamb","pink","A lamb wearing a blue scarf.")
+    assert not library.get_character("lamb")["description_pending"]
+
+
+@pytest.mark.parametrize("edit",[False,True])
+def test_confirm_guards_disk_input_before_unsaved_edits(client,application,edit):
+    _actor(client,"lamb","blue","A lamb wearing a red scarf.")
+    d=client.get(application).get_json()
+    d=save(client,application,d,changes={"portrait:character_2":dict(mode="existing",name="lamb")}).get_json()
+    library.save_character("lamb",description="A lamb wearing a green scarf.")
+    delta={"portrait:character_1":dict(mode="text",description_en="a white kitten")} if edit else {}
+    result=save(client,application,d,action="confirm",changes=delta)
+    assert result.status_code==409 and "形象" in result.get_json()["error"]
+    assert "首帧" not in result.get_json()["error"] and "构图" not in result.get_json()["error"]
+    assert client.get(application+"?confirmed=1").status_code==409
+    fresh=client.get(application).get_json()
+    assert d["revision"]==fresh["revision"] and d["input_hash"]!=fresh["input_hash"]
+    ok=save(client,application,fresh,action="confirm",changes=delta)
+    assert ok.get_json()["confirmed"]
+
+
+def test_preview_guards_newly_selected_library_asset(client,application):
+    _actor(client,"lamb","blue","A small lamb.")
+    d=client.get(application).get_json()
+    delta={"portrait:character_1":dict(mode="existing",name="lamb")}
+    review=save(client,application,d,action="identities",changes=delta).get_json()
+    assert review["identities"][0]["identity_en"]=="a small lamb"
+    library.save_character("lamb",description="An adult sheep.")
+    result=save(client,application,d,action="confirm",changes=delta,reviewed_input_hash=review["input_hash"])
+    assert result.status_code==409
+    assert save(client,application,d,action="save",changes=delta).status_code==200
+
+
+def test_mixed_profiles_and_confirmed_figure(client, application):
+    from tela_production import compile_application
+    d = client.get(application).get_json()
+    choices = {
+        "portrait:character_1": dict(mode="existing", ref=upload(client), description="戴着红领结的小猫",
+                                     description_en="a kitten wearing a red bow"),
+        "portrait:character_2": dict(mode="text", description_en="a small lamb"),
+        "voice:character_2": dict(mode="text", description_en="a bright and airy voice"),
+        "scene:bakery": dict(mode="text", description_en="a narrow oak bakery", ambience_en="A distant oven hum"),
+        "composition:bakery": dict(mode="existing", ref=upload(client,"orange"), figure_character_3="behind the counter"),
+    }
+    result = save(client, application, d, action="confirm", changes=choices)
+    assert result.status_code==200, result.get_json().get("error")
+    snapshot = client.get(application+"?confirmed=1").get_json()
+    shots = compile_application(snapshot).plan["shots"]
+    p = "\n".join(shots[0]["prompt"])
+    assert len(shots[0]["references"]["pictures"])==2 and not shots[0]["references"]["voices"]
+    assert "a kitten wearing a red bow" in p and "the small lamb (S1)" in p
+    assert "a bright and airy voice" in p and "<Subject 3>" not in p
+    assert "<Subject 2> is the figure behind the counter in <Picture 2>" in p
+    assert "partially_preserved" in p and "spatial layout only" not in p
+    assert "narrow oak bakery" in p and "distant oven hum" in p
+    assert all("narrow oak bakery" not in "\n".join(shots[i]["prompt"]) for i in [1,3])
+    assert next(b for b in snapshot["bindings"] if b["kind"]=="portrait")["description"]=="戴着红领结的小猫"
+
+
+@pytest.mark.parametrize("appearance,animals",[("",False),("an orange cat with spectacles",True),("an elderly human man",False)])
+def test_confirmed_group_identity_never_assumes_species(client,application,appearance,animals):
+    from tela_production import compile_application
+    d=client.get(application).get_json()
+    choices={"portrait:character_1":dict(mode="text",description_en="a small calico kitten"),
+             "portrait:character_2":dict(mode="text",description_en="a young lamb"),
+             "composition:bakery":dict(mode="existing",ref=upload(client),figure_character_3="behind the counter",
+                                        appearance_character_3=appearance)}
+    data=save(client,application,d,changes=choices,action="confirm").get_json()
+    assert data["confirmed"]
+    gaps=data["profile_gaps"]
+    assert any(g["figure"] and g["role_id"]=="character_3" for g in gaps)==(not appearance)
+    assert any(g["kind"]=="voice" and g["role_id"]=="character_2" for g in gaps)
+    plan=compile_application(client.get(application+"?confirmed=1").get_json()).plan
+    for i in (0,2,4):
+        p="\n".join(plan["shots"][i]["prompt"])
+        assert ("no human actors" in p)==animals
+        assert appearance in p
+
+
+def test_description_edit_reuses_layout_but_changes_confirmation(client, application):
+    original = client.get(application).get_json()
+    portrait = dict(mode="existing", ref=upload(client), description_en="a blond kitten")
+    choices = {"portrait:character_1":portrait, "composition:bakery":dict(mode="existing",ref=upload(client,"red"))}
+    d = save(client, application, original, action="confirm", changes=choices).get_json()
+    updated = save(client, application, d, action="confirm", changes={
+        "portrait:character_1":dict(portrait, description_en="a golden kitten")}).get_json()
+    assert updated["confirmed"] and d["input_hash"]!=updated["input_hash"]
+    layout = next(b for b in updated["bindings"] if b["slot_id"]=="composition:bakery")
+    assert layout["status"]=="ready" and "保留当前图" in layout["profile_note"]
+    assert client.get(application).get_json()["confirmed"]
+
+
+def test_layout_opening_roster_and_expansion(pie):
+    d = app.describe(pie["script"])
+    acts = d["acts"]
+    first, middle, last = acts[0],acts[2],acts[4]
+    # C arrives during the first visit. A leaves and returns in the last visit.
+    a,c = "character_1","character_3"
+    d["script"]["shots"][0]["events"][0].update(type="enter",character=c)
+    for e,t in zip(d["script"]["shots"][4]["events"], ["exit","enter"]):
+        e.update(type=t,character=a)
+    d["slots"]=app.requirements(d["script"],d["scenes"],acts)
+    groups = [s for s in d["slots"] if s["kind"]=="composition" and s.get("scene_id")=="bakery"]
+    assert [s["acts"] for s in groups]==[[1],[3,5]]
+    assert c not in groups[0]["opening"] and a in groups[1]["opening"]
+    assert "portrait:"+c not in groups[0]["depends_on"]
+    app._fill(d,{}, {})
+    rows=[s for s in app.handoff(d)["bindings"] if s["kind"]=="composition" and s.get("shot_id")]
+    assert [s["shot_id"] for s in rows]==["scene_01","scene_03","scene_05"]
+    assert all("scene_id" not in s for s in rows)
+    last["blocking"][a]="转到右边"
+    assert len([s for s in app.requirements(d["script"],d["scenes"],acts)
+                if s["kind"]=="composition" and s.get("scene_id")=="bakery"])==3
+
+
+def test_media_only_never_inherits_old_defaults(pie):
+    from tela_production import compile_application
+    pie["script"]["execution"]["voices"]["character_2"]="old voice must not leak"
+    pie["script"]["execution"]["character_designs"]={"character_2":"old outfit must not leak"}
+    for b in pie["bindings"]:
+        if b.get("role_id")=="character_2":
+            b.pop("timbre_en",None)
+            b.pop("identity_en",None)
+    assert "must not leak" not in "\n".join(compile_application(pie).plan["shots"][0]["prompt"])
+
+
+def test_optional_translation_never_applies_model_tags(client, monkeypatch):
+    from webapp.services import autodraft
+    class Model:
+        def invoke(self, messages, max_tokens):
+            assert (autodraft.PORTRAIT_DETAILS in messages[0]["content"]) == ("小羊" in messages[-1]["content"])
+            return "a lamb with a pink hat" if "小羊" in messages[-1]["content"] else "<Subject 3> extra"
+    monkeypatch.setattr(autodraft, "_connector", Model)
+    response = client.post("/api/application-description",json=dict(kind="portrait",description="戴粉帽子的小羊"))
+    assert response.get_json()["description_en"]=="a lamb with a pink hat"
+    assert client.post("/api/application-description",json=dict(kind="scene",description="柜台")).status_code==400
+
+
+def test_replacement_disables_prior_identity_and_media_only_suppresses_library(client, application, monkeypatch):
+    draft=client.get(application).get_json()
+    key="portrait:character_1"
+    choice=dict(mode="existing",ref=upload(client,"orange"),description_en="an orange cat")
+    draft=save(client,application,draft,changes={key:choice}).get_json()
+    draft=save(client,application,draft,changes={key:dict(mode="existing",ref=upload(client,"blue"))}).get_json()
+    current=next(b for b in draft["bindings"] if b["slot_id"]==key)
+    assert current["unverified"] and "identity_en" not in current
+    assert draft["choices"][key]["description_en"]=="an orange cat"
+    monkeypatch.setattr(library,"get_asset_meta",lambda *args:dict(description="A red fox",voice="deep",image_count=1,audio_count=1))
+    item=app._binding(dict(kind="portrait",role_id="a",slot_id="a"),dict(mode="existing",name="fox",media_only="yes"))
+    assert not {"identity_en","timbre_en","description"}.intersection(item)
+
+
+def test_grouped_layout_yields_distinct_refs_and_local_override_wins(client,application,pie):
+    from tela_production import compile_application
+    draft=app.describe(pie["script"])
+    draft["acts"][2]["blocking"]["character_1"]="柜台前"
+    draft["slots"]=app.requirements(draft["script"],draft["scenes"],draft["acts"])
+    groups=[s for s in draft["slots"] if s.get("scene_id")=="bakery" and s["kind"]=="composition"]
+    assert [s["acts"] for s in groups]==[[1,5],[3]]
+    choices={s["slot_id"]:dict(mode="existing",ref=upload(client,color)) for s,color in zip(groups,["red","blue"])}
+    app._fill(draft,choices,{})
+    def pictures():
+        p=compile_application(app.handoff(draft))
+        return [s["references"]["pictures"] for s in p.plan["shots"]]
+    one,two,three,four,five=pictures()
+    assert one and three and one==five and one!=three and not two and not four
+    local=next(s for s in app._overrides(draft) if s["slot_id"]=="layout:scene_05")
+    draft["slots"].append(local)
+    choices[local["slot_id"]]={"mode":"h3"}
+    app._fill(draft,choices,{})
+    assert pictures()==[one,two,three,four,[]]
+
+
+def test_text_only_description_reaches_composition_without_a_picture(client,application,tela_images):
+    from webapp.services import application_media
+    d=client.get(application).get_json()
+    d=save(client,application,d,changes={"portrait:character_1":dict(mode="text",description_en="a blue fox")}).get_json()
+    slot=next(s for s in d["slots"] if s["slot_id"]=="composition:bakery")
+    graph,_=application_media._prepare(slot,d,{}, {b["slot_id"]:b for b in d["bindings"]})
+    assert "a blue fox" in graph["1"]["inputs"]["prompt"] and len(graph)==2
+    assert slot["opening"]["character_3"]=="behind the counter on the right"
+
+
+@pytest.mark.parametrize("image", [None, "data:image/png;base64,AA=="])
+def test_portrait_draft_uses_positive_wearer_relative_details(monkeypatch, image):
+    from webapp.services import autodraft
+    monkeypatch.setattr(autodraft, "_connector", object)
+    def invoke(connector, system, user, data, max_tokens):
+        assert data == image
+        assert "in positive terms" in system and "character's own left or right" in system
+        assert "leave it unspecified" in system and "bare cat fur only" not in system
+        return "A kitten with a pearl bracelet on her own left forepaw."
+    monkeypatch.setattr(autodraft, "_invoke", invoke)
+    result = autodraft.asset_fields("character", "Kitten", current={"voice":"high"}, image_data_url=image)
+    assert result["drafted"] == ["description"] and "left forepaw" in result["description"]
+    assert result["identity_en"] == "a kitten with a pearl bracelet on her own left forepaw"
+
+
+def test_new_asset_card_reused_for_images_and_every_shot(client, application, tela_images):
+    from webapp.services import application_media, shot_visuals
+    from tela_production import compile_application
+    card="a calico kitten wearing white pearls on her own left forepaw"
+    photo=shot_visuals.image_path(upload(client,"red")).read_bytes()
+    library.save_character("kitten","小猫戴珍珠。","soft",image_raw=photo,identity_en=card)
+    library.save_character("kitten",voice="bright")
+    assert library.get_character("kitten")["identity_en"]==card
+    url="/api/assets/character"
+    for invalid in ("<Subject 2> wears a hat","a"*421,"A kitten. Camera zooms in."):
+        assert client.post(url,data=dict(name="kitten",identity_en=invalid)).status_code==400
+    d=client.get(application).get_json()
+    key="portrait:character_1"
+    d=save(client,application,d,changes={key:dict(mode="existing",name="kitten")},action="confirm").get_json()
+    layout=next(s for s in d["slots"] if s["slot_id"]=="composition:bakery")
+    graph,_=application_media._prepare(layout,d,{}, {b["slot_id"]:b for b in d["bindings"]})
+    assert card in graph["1"]["inputs"]["prompt"]
+    shots=compile_application(client.get(application+"?confirmed=1").get_json()).plan["shots"]
+    assert len(shots)==5 and all(card in "\n".join(s["prompt"]) for s in shots)
+    library.save_character("kitten",image_raw=shot_visuals.image_path(upload(client,"blue")).read_bytes())
+    def current():
+        return next(b for b in client.get(application).get_json()["bindings"] if b["slot_id"]==key)
+    assert current()["unverified"] and "identity_en" not in current()
+    library.save_character("kitten",description="改过的长描述",identity_en=card)
+    assert current()["unverified"] and "identity_en" not in current()
+    library.save_character("kitten",confirm_description=True)
+    assert current()["identity_en"]==card
+
+
+def test_portrait_side_advice_and_layout_prompt(client, application, tela_images):
+    from webapp.services import application_media, production_review
+    draft = client.get(application).get_json()
+    for side in ("one", "her own left", "her own right"):
+        description = f"a calico kitten with a white pearl bracelet on {side} forepaw"
+        choice = dict(mode="text", description_en=description)
+        draft = save(client, application, draft, changes={"portrait:character_1":choice}).get_json()
+        notes = production_review.application_notes(draft)
+        assert any("单侧配饰" in note for note in notes) == (side == "one")
+        slot = next(s for s in draft["slots"] if s["slot_id"]=="composition:bakery")
+        graph, _ = application_media._prepare(slot, draft, {}, {b["slot_id"]:b for b in draft["bindings"]})
+        assert description in graph["1"]["inputs"]["prompt"]
+
+
+def test_scheme_conflicts_stale_and_explicit_skip(client, application):
+    url = application
+    first = client.get(url).get_json()
+    assert client.get(url+"?confirmed=1").status_code == 409
+    ref = upload(client)
+    second = save(client, url, first, changes={"composition:bakery":dict(mode="existing", ref=ref)},
+                  action="confirm").get_json()
+    assert second["confirmed"]
+    assert save(client, url, first).status_code == 409
+    assert client.get(url+"?confirmed=1").get_json()["bindings"] == second["bindings"]
+    assert client.get(url+"?title=other").get_json()["choices"] == {}
+    third = save(client, url, second, changes={"portrait:character_1":dict(mode="existing", ref=upload(client,"red"))}).get_json()
+    assert any(i["status"] == "stale" for i in third["bindings"])
+    assert third["dependency_changes"]["composition:bakery"] == [
+        next(s["label"] for s in third["slots"] if s["slot_id"]=="portrait:character_1")]
+    assert save(client, url, third, action="confirm").status_code == 400
+    fourth = save(client, url, third, changes={"composition:bakery":dict(mode="h3", ref=ref)},
+                  action="confirm").get_json()
+    assert fourth["choices"]["composition:bakery"] == {"mode":"h3"}
+    assert all("source" not in b for b in fourth["bindings"] if b["status"] == "skipped")
+
+
+def test_inspect_before_confirm_and_fifth_act_only(client, application):
+    from webapp.services import application_media
+    import io
+    import wave
+    def voice(value):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as stream:
+            stream.setparams((1,2,16000,0,"NONE",""))
+            stream.writeframes(bytes([value,0])*1600)
+        return dict(mode="existing", ref=application_media.import_audio(buf.getvalue()))
+    original = client.get(application).get_json()
+    global_choices = {"portrait:character_1":dict(mode="existing",ref=upload(client,"orange")),
+                      "composition:bakery":dict(mode="existing",ref=upload(client)),
+                      "voice:character_1":voice(1)}
+    voice_only = save(client, application, original, action="inspect",
+                      changes={"voice:character_1":global_choices["voice:character_1"]})
+    assert "第 2 幕" in voice_only.get_json()["error"]
+    for action, drift in [("inspect","dynamic"),("confirm","dynamic_anchor")]:
+        conflict = save(client, application, original, action=action, changes=global_choices,
+                        cuts={"act_02":{"transition":"audio_video","drift_control":drift}})
+        assert conflict.status_code == 400
+        assert "第 2 幕" in conflict.get_json()["error"] and "色调与纹理校正" in conflict.get_json()["error"]
+    local_skip = global_choices | {"voice:character_1:scene_02":{"mode":"h3"}}
+    allowed = save(client, application, original, action="inspect", changes=local_skip,
+                   cuts={"act_02":{"transition":"audio_video","drift_control":"dynamic"}})
+    assert not allowed.get_json()["audit"][1]["references"]["voices"]
+    baseline = save(client, application, original, action="inspect", changes=global_choices).get_json()
+    assert client.get(application).get_json()["choices"] == {}
+    assert client.get(application+"?confirmed=1").status_code == 409
+    target = {"layout:scene_05":dict(mode="existing",ref=upload(client,"red")),
+              "voice:character_1:scene_05":voice(2)}
+    changes = global_choices | target
+    amended = save(client, application, original, action="inspect", changes=changes).get_json()
+    assert amended["audit"][:4] == baseline["audit"][:4]
+    for kind in ("pictures","voices"):
+        before, after = (v["audit"][4]["references"][kind] for v in (baseline,amended))
+        assert before and after and before != after
+    changes.update({k+":scene_05":dict(mode="existing",ref=upload(client,color))
+                    for k,color in (("first_frame","green"),("last_frame","blue"))})
+    final = save(client, application, original, action="confirm", changes=changes).get_json()
+    locks = final["audit"][4].pop("frame_locks")
+    assert set(locks) == {"first_frame","last_frame"}
+    assert final["audit"] == amended["audit"]
+    assert final["confirmed"]
+    revert = {k:dict(mode="inherit") for k in target}
+    stale = save(client, application, final, action="inspect",changes=revert).get_json()
+    assert "依赖已变化" in stale["error"]
+    revert.update({k+":scene_05":dict(mode="h3") for k in locks})
+    reset = save(client, application, final, action="inspect",changes=revert).get_json()
+    assert reset["audit"] == baseline["audit"]
+
+
+def test_render_requires_confirmed_revision_and_matching_inputs(client, application, monkeypatch):
+    submitted = []
+    monkeypatch.setattr(comfy, "submit", lambda *args, **kwargs: submitted.append(args))
+    first = client.get(application).get_json()
+    def render(draft):
+        return client.post(application+"/render",
+                           json={k:draft[k] for k in ("revision","board_hash","input_hash")})
+    assert render(first).status_code == 409
+    confirmed = save(client,application,first,action="confirm").get_json()
+    assert render(dict(confirmed,input_hash="outdated")).status_code == 409
+    assert render(first).status_code == 409
+    monkeypatch.setattr(comfy, "object_info", lambda: {})
+    assert "未连接" in render(confirmed).get_json()["error"]
+    assert not submitted
+
+
+def test_single_submit_graph_preserves_plan_and_checks_runtime(client, application, monkeypatch):
+    from webapp.services import application_render
+    first = client.get(application).get_json()
+    final = save(client, application, first, action="confirm",
+                 changes={"first_frame:scene_01":dict(mode="existing",ref=upload(client))}).get_json()
+    document = app.handoff(final)
+    monkeypatch.setattr(application_render, "validate_for_segments", lambda plan, info: None)
+    info = {"EmptyMiniMaxH3LatentAV":{}}
+    for stage in ("first","second"):
+        graph = json.loads((config.REPO_ROOT/"examples"/f"tela_segment_{stage}.api.json").read_text("utf8"))
+        info.update({node["class_type"]:{"input":{"optional":{}}} for node in graph.values()})
+    with pytest.raises(ValueError, match="重启 ComfyUI"):
+        application_render.graph_for(document,"demo",info)
+    info["MieH3SegmentFirstPass"]["input"]["optional"]["use_frame_locks"] = ["BOOLEAN"]
+    graph = application_render.graph_for(document,"demo",info)
+    assert graph["50"]["inputs"]["use_frame_locks"] is True
+    assert json.loads(graph["42"]["inputs"]["application_json"]) == document
+    assert graph["91"]["inputs"]["filename_prefix"] == "h3_chains/demo/final/preview"
+    assert sum(n["class_type"]=="MieH3SegmentFirstPass" for n in graph.values()) == 1
+    assert all(v[0] in graph for n in graph.values() for v in n["inputs"].values() if isinstance(v,list))
+    assert "continuation_model" not in graph["50"]["inputs"] and "7" not in graph
+    info["MiniMaxH3LatentUpscaleWithModel"] = {}
+    full = application_render.graph_for(document,"demo",info,quality="standard")
+    assert full["60"]["inputs"]["take_id"] == ["53",0]
+    assert full["52"]["inputs"]["take_id"] == ["63",0]
+    assert full["63"]["inputs"]["batch"] == ["60",0]
+    assert all(v[0] in full for n in full.values() for v in n["inputs"].values() if isinstance(v,list))
+
+
+def test_confirm_cuts_and_retake_persist_and_reject_invalid_history(client,application):
+    before=client.get(application).get_json()
+    for bad in ({"act_01":{"transition":"audio_only"}},{"act_02":{"transition":"audio_video","context_length":33}},
+                {"act_02":{"transition":"audio_only","drift_control":"anchor"}},
+                {"act_02":{"transition":"audio_video","context_length":192}}):
+        assert save(client,application,before,cuts=bad,action="confirm").status_code==400
+    seeds={"act_02":761}
+    cuts={"act_02":{"transition":"audio_only"},"act_03":{"transition":"audio_video","drift_control":"anchor"},
+          "act_04":{"transition":"video_only","context_length":39}}
+    after=save(client,application,before,cuts=cuts,seeds=seeds,action="confirm").get_json()
+    assert [a.get("overlap") for a in after["audit"]]==[None,39,39,39,None]
+    current=client.get(application).get_json()
+    assert current["confirmed"] and current["cuts"]==cuts and current["seeds"]==seeds
+    assert current["acts"][1]["seed"]==761
+    assert current["script"]==before["script"]
+
+
+@pytest.mark.parametrize("visual", [False, True])
+def test_refine_only_after_job_reload_and_reject_changed_plan(client, application, monkeypatch, visual):
+    from webapp.services import application_render as ar, runner
+    base=client.get(application).get_json()
+    cuts = {"act_02":{"transition":"video_only"}} if visual else {}
+    state=save(client,application,base,action="confirm",cuts=cuts).get_json()
+    body={k:state[k] for k in ("revision","board_hash","input_hash")}
+    preview=dict(job_id="preview",script="pie",status="running",params=dict(backend="segment-v1",quality="preview",
+                 application_title="方案 1", application_revision=state["revision"],input_hash=state["input_hash"]))
+    monkeypatch.setattr(comfy,"history",lambda _:{"outputs":{"53":{"text":["a"*64]}}})
+    runner._apply_status(preview)
+    slim=runner._slim(preview)
+    assert slim["params"]["first_take"]=="a"*64 and "texts" not in slim
+    monkeypatch.setattr(runner,"find_record",lambda _:slim)
+    monkeypatch.setattr(ar,"validate_for_segments",lambda *_:None)
+    second=json.loads((config.REPO_ROOT/"examples/tela_segment_second.api.json").read_text("utf8"))
+    info={node["class_type"]:{} for node in second.values()}
+    info["MiniMaxH3LatentUpscaleWithModel"]={}
+    monkeypatch.setattr(comfy,"object_info",lambda:info)
+    submitted=[]
+    def submit(g,**kwargs):
+        submitted.append(g)
+        return dict(prompt_id="refine")
+    monkeypatch.setattr(comfy,"submit",submit)
+    monkeypatch.setattr(ar.progress,"register",lambda *args,**kwargs:None)
+    monkeypatch.setattr(runner,"_remember",lambda *_:None)
+    request=dict(body,quality="standard",preview_job="preview")
+    response=client.post(application+"/render",json=request)
+    assert response.status_code==200, response.get_json()
+    assert submitted[0]["50"]["inputs"]["take_id"]=="a"*64
+    assert not any(n["class_type"]=="MieH3SegmentFirstPass" for n in submitted[0].values())
+    slim["params"]["input_hash"]="stale"
+    assert client.post(application+"/render",json=request).status_code==409
+    assert len(submitted)==1
+
+
+@pytest.fixture
+def tela_images(monkeypatch):
+    from webapp.services import application_presets
+    inputs = json.loads(application_presets._IMAGE_GRAPH.read_text("utf8"))["1"]["inputs"]
+    required = {k:["COMBO", {"options":[inputs[k]]}] for k in ("checkpoint","text_encoder","image_vae")}
+    refs = ["COMFY_AUTOGROW_V3", {"template":{"prefix":"ref_image_","max":9}}]
+    info = {"MieTelaImage":{"input":{"required":required,"optional":{"reference_images":refs}}},
+            "LoadImage":{}, "SaveImage":{}}
+    monkeypatch.setattr(comfy,"object_info",lambda:info)
+    return info
+
+
+@pytest.mark.parametrize("layout_selected",[True,False])
+def test_endpoint_cast_uses_only_needed_references(client,application,tela_images,pie,layout_selected):
+    from webapp.services import application_media
+    d=app.describe(pie["script"])
+    events=d["script"]["shots"][0]["events"]
+    events[0].update(type="enter",character="character_3")
+    events[-1].update(type="exit",character="character_2")
+    d["slots"]=app.requirements(d["script"],d["scenes"],d["acts"])
+    layout=next(s for s in d["slots"] if s["kind"]=="composition" and 1 in s["acts"])
+    refs=[upload(client,c) for c in ("orange","red","blue","white")]
+    names=["a kitten with a pearl bracelet","a small lamb","an elderly cat with spectacles"]
+    choices={"portrait:character_"+str(i+1):app._change({},dict(mode="existing",ref=refs[i],description_en=name))
+             for i,name in enumerate(names)}
+    if layout_selected:
+        choices[layout["slot_id"]]=dict(mode="existing",ref=refs[3])
+    app._fill(d,choices,{})
+    items={b["slot_id"]:b for b in d["bindings"]}
+    for kind in ("first_frame","last_frame"):
+        slot=next(s for s in d["slots"] if s["kind"]==kind)
+        graph,_=application_media._prepare(slot,d,{},items)
+        prompt=graph["1"]["inputs"]["prompt"]
+        assert names[0] in prompt
+        assert (names[1] in prompt)==(kind=="first_frame")
+        assert (names[2] in prompt)==(kind=="last_frame")
+        assert ("portrait:character_3" in slot["depends_on"])==(kind=="last_frame")
+        expected=([refs[3]]+([refs[2]] if kind=="last_frame" else []) if layout_selected
+                  else [refs[0],refs[1 if kind=="first_frame" else 2]])
+        assert [n["inputs"]["image"] for n in graph.values() if n["class_type"]=="LoadImage"]==expected
+
+
+def test_default_identity_text_figure_and_media_suppression(client,application,tela_images,pie):
+    from webapp.services import application_media
+    from tela_production import compile_application
+    role="character_1"
+    d=app.describe(pie["script"])
+    default="a young woman in a green coat"
+    d["script"]["execution"].setdefault("character_designs",{})[role]=default
+    d["script"].setdefault("character_designs",{})[role]="穿绿色外套的年轻女子"
+    ref=upload(client,"green")
+    layout=next(s for s in d["slots"] if s["kind"]=="composition" and 1 in s["acts"])
+    first=next(s for s in d["slots"] if s["kind"]=="first_frame")
+    for actor,fig,expected,source in [
+            (dict(mode="h3"),{},default,"script"),
+            (dict(mode="existing",ref=ref),{},"","image"),
+            (dict(mode="existing",ref=ref,media_only="yes",description_en="a kitten"),{},"","media"),
+            (dict(mode="h3"),dict(figure_character_1="in the middle",appearance_character_1="an old cat"),"an old cat","figure"),
+            (dict(mode="h3"),dict(figure_character_1="in the middle"),"","figure"),
+            (dict(mode="text",description_en="a kitten"),{},"a kitten","manual")]:
+        changes={"portrait:"+role:app._change({},actor)}
+        if fig:
+            changes[layout["slot_id"]]=app._change({},dict(mode="existing",ref=upload(client,"white"),**fig))
+        app._fill(d,changes,{})
+        identity=app._identities(d)[0]
+        assert (identity["identity_en"],identity["source"])==(expected,source)
+        items={b["slot_id"]:b for b in d["bindings"]}
+        graph,_=application_media._prepare(first if fig else layout,d,{},items)
+        assert expected in graph["1"]["inputs"]["prompt"]
+        plan=compile_application(app.handoff(d)).plan
+        for prompt in (graph["1"]["inputs"]["prompt"]," ".join(plan["shots"][0]["prompt"])):
+            assert (default in prompt)==(source=="script")
+            assert expected in prompt
+            if source=="media":
+                assert "a kitten" not in prompt
+
+
+def test_tela_image_graph_isolation_and_reference_order(client, tela_images):
+    from webapp.services.application_presets import image
+    assert client.get("/api/application-presets").get_json()["reference_limit"] == 9
+    refs = image(tela_images,"composition",["店面","顾客","店员"])
+    assert refs["prefix"] == "<Picture 1> 是店面。<Picture 2> 是顾客。<Picture 3> 是店员"
+    graph = refs["graph"]
+    assert graph["1"]["class_type"] == "MieTelaImage"
+    for i,(node,field) in enumerate(refs["images"]):
+        assert graph["1"]["inputs"][f"reference_images.ref_image_{i}"] == [node,0]
+        assert graph[node]["class_type"]=="LoadImage" and field=="image"
+    plain = image(tela_images,"portrait",[])["graph"]
+    assert list(plain) == ["1","2"]
+    values = plain["1"]["inputs"]
+    assert (values["steps"],values["sampler"],values["vram_budget"]) == (0,"euler","8gb")
+    assert not any(k.startswith("reference_images") for k in values)
+    assert "control_after_generate" not in values
+    with pytest.raises(ValueError, match="最多支持 9"):
+        image(tela_images,"scene",["角色"]*10)
+    del tela_images["LoadImage"]
+    assert image(tela_images,"scene",[])
+    with pytest.raises(ValueError, match="LoadImage"):
+        image(tela_images,"scene",["场景"])
+    del tela_images["MieTelaImage"]
+    assert image(tela_images,"scene",[]) is None
+
+
+def test_tela_edit_uses_selected_image_and_keeps_reference_on_retry(client, application, tela_images, monkeypatch):
+    from PIL import Image
+    calls = []
+    def submit(graph):
+        calls.append(graph)
+        return {"prompt_id":str(len(calls))}
+    monkeypatch.setattr(comfy,"submit",submit)
+    first = client.get(application).get_json()
+    key = "portrait:character_1"
+    source = upload(client,"green")
+    preview = save(client,application,first,action="reference",slot_id=key,
+                   changes={key:dict(mode="existing",ref=source,region="left")}).get_json()
+    assert client.get(application).get_json()["choices"] == {}
+    with Image.open(config.COMFYUI_ROOT/"input"/preview["ref"]) as crop:
+        assert crop.size == (8,32)
+    request = dict(mode="interactive",prompt="换为蓝色围裙",base_ref=preview["ref"])
+    current = save(client,application,first,action="generate",slot_id=key,changes={key:request}).get_json()
+    assert calls[0]["3"]["inputs"]["image"] == preview["ref"]
+    assert "<Picture 1>" in calls[0]["1"]["inputs"]["prompt"]
+    err = {"node_type":"MieTelaImage","exception_message":"video VAE encoder not found: model"}
+    monkeypatch.setattr(comfy,"history",lambda _:{"status":{"messages":[["execution_error",err]]}})
+    failed = save(client,application,current,action="poll").get_json()
+    assert "视频 VAE" in str(failed["errors"])
+    save(client,application,failed,action="generate",slot_id=key)
+    assert calls[1]["3"]["inputs"]["image"] == preview["ref"]
+    assert len(calls) == 2
+
+
+def test_pending_and_missing_preset_never_become_skipped(client, application):
+    url = application
+    current = client.get(url).get_json()
+    pending = save(client, url, current, changes={"voice:character_1":{"mode":"auto"}}).get_json()
+    assert "待准备" in str(pending["errors"])
+    failed = save(client, url, pending, action="generate").get_json()
+    assert "尚未配置" in str(failed["errors"])
+    assert save(client, url, failed, action="confirm").status_code == 400
+
+
+@pytest.mark.parametrize("mode", ["interactive", "auto"])
+def test_paired_workflows_check_both_then_retry_only_failed_voice(client, application, monkeypatch, mode):
+    from PIL import Image
+    import wave
+    folder = config.SETTINGS_FILE.parent/"asset_presets"
+    folder.mkdir()
+    spec = {"graph":{"1":{"inputs":{"text":""}}},"prompt":["1","text"],"output":"1"}
+    (folder/"portrait.json").write_text(json.dumps(spec))
+    output = config.COMFYUI_ROOT/"output"
+    output.mkdir(parents=True)
+    Image.new("RGB",(30,24),"blue").save(output/"result.png")
+    with wave.open(str(output/"sample.wav"),"wb") as audio:
+        audio.setparams((1,2,16000,0,"NONE",""))
+        audio.writeframes(bytes(3200))
+    calls = []
+    def submit(graph):
+        calls.append(graph["1"]["inputs"]["text"])
+        return {"prompt_id":str(len(calls))}
+    def history(job):
+        if job == "2":
+            return {"outputs":{}}
+        artifact = {"images":[{"filename":"result.png","type":"output"}]} if job == "1" else {
+            "audio":[{"filename":"sample.wav","type":"output"}]}
+        return {"outputs":{"1":artifact}}
+    monkeypatch.setattr(comfy,"submit",submit)
+    monkeypatch.setattr(comfy,"history",history)
+    target = "role:character_1"
+    orig = client.get(application).get_json()
+    changes = {"portrait:character_1":dict(mode=mode,prompt="蓝色围裙"),
+               "voice:character_1":dict(mode=mode,prompt="轻柔慢速")}
+    def step(draft,action,**kwargs):
+        result = save(client,application,draft,action=action,**kwargs)
+        assert result.status_code == 200, result.get_data(as_text=True)[:200]
+        return result.get_json()
+    failed = step(orig,"generate",changes=changes,slot_id=target if mode=="interactive" else None)
+    assert not calls and "尚未配置" in str(failed["errors"])
+    (folder/"voice.json").write_text(json.dumps(spec))
+    running = step(failed,"generate",slot_id=target)
+    assert len(calls)==2 and "蓝色围裙" in calls[0] and "轻柔慢速" in calls[1]
+    partial = step(running,"poll")
+    assert partial["choices"]["portrait:character_1"]["ref"]
+    assert partial["choices"]["voice:character_1"]["error"]
+    assert save(client,application,partial,action="approve",slot_id=target).status_code == 400
+    retried = step(partial,"generate",slot_id=target)
+    assert len(calls)==3 and calls[2]==calls[1]
+    ready = step(retried,"poll")
+    if mode == "interactive":
+        assert save(client,application,ready,action="confirm").status_code==400
+        ready = step(ready,"approve",slot_id=target)
+    assert step(ready,"confirm")["confirmed"]
+
+
+@pytest.mark.parametrize("mode", ["interactive", "auto"])
+def test_generation_lifecycle(client, application, monkeypatch, mode):
+    from PIL import Image
+    url = application
+    folder = config.SETTINGS_FILE.parent/"asset_presets"
+    folder.mkdir()
+    preset = {"graph":{"1":{"inputs":{"text":""}}}, "prompt":["1","text"], "output":"1"}
+    (folder/"portrait.json").write_text(json.dumps(preset))
+    output = config.COMFYUI_ROOT/"output"
+    output.mkdir(parents=True)
+    Image.new("RGB",(30,24),"blue").save(output/"result.png")
+    calls = []
+    def submit(graph):
+        calls.append(graph)
+        return {"prompt_id":"local-test"}
+    monkeypatch.setattr(comfy, "submit", submit)
+    monkeypatch.setattr(comfy, "history", lambda key:{"outputs":{"1":{"images":[{"filename":"result.png","type":"output"}]}}})
+    key = "portrait:character_1"
+    orig = client.get(url).get_json()
+    running = save(client, url, orig, changes={key:dict(mode=mode, prompt="小猫",description_en="a purple cat")}, action="generate", slot_id=key).get_json()
+    assert "生成中" in str(running["errors"])
+    assert "小猫" in calls[0]["1"]["inputs"]["text"]
+    done = save(client, url, running, action="poll").get_json()
+    if mode == "interactive":
+        assert "待确认" in str(done["errors"])
+        done = save(client, url, done, action="approve", slot_id=key).get_json()
+    assert not done["errors"]
+    selected=next(b for b in done["bindings"] if b["slot_id"]==key)
+    assert selected["unverified"] and "identity_en" not in selected
+    updated=save(client,url,done,action="confirm",changes={key:dict(mode=mode,prompt="小猫",description_en="a blue cat")}).get_json()
+    assert updated["confirmed"]
+    assert next(b for b in updated["bindings"] if b["slot_id"]==key)["identity_en"]=="a blue cat"
+    assert len(calls) == 1
+    assert library.list_characters() == []

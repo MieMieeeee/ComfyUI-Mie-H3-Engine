@@ -131,6 +131,22 @@ def _natural_key(name: str):
             for part in re.split(r"(\d+)", name)]
 
 
+def _audio_files(name: str, kind: str) -> list:
+    root = pathlib.Path(library_dir()) / (kind + "s") / name
+    folder = root / "audio"
+    if not folder.is_dir():
+        folder = root
+    return [p for p in sorted(folder.glob("*"), key=lambda p: _natural_key(p.name))
+            if p.suffix.lower() in (".wav", ".mp3") and p.is_file()]
+
+
+def character_audio_file(name: str, index: int) -> pathlib.Path:
+    """Resolve the selected clip in the same order as the asset preview."""
+    if not name or pathlib.Path(name).name != name or name in (".", "..") or type(index) is not int or index < 0:
+        raise ValueError("无效的声样引用")
+    return _audio_files(name, "character")[index]
+
+
 def _audio_entries(name: str, kind: str) -> list:
     """The character's audio files as playable entries.
 
@@ -142,13 +158,7 @@ def _audio_entries(name: str, kind: str) -> list:
     """
     import urllib.parse
 
-    root = pathlib.Path(str(library_dir())) / (kind + "s") / name
-    folder = root / "audio"
-    if not folder.is_dir():
-        folder = root
-    files = [p for p in sorted(folder.glob("*"),
-                               key=lambda p: _natural_key(p.name))
-             if p.suffix.lower() in (".wav", ".mp3") and p.is_file()]
+    files = _audio_files(name, kind)
     base = "/library/%s/%s/audio/" % (kind + "s", urllib.parse.quote(name))
     return [{"index": number, "ext": p.suffix.lstrip("."),
              "url": base + urllib.parse.quote(p.name), "file": p.name}
@@ -162,6 +172,8 @@ def get_character(name: str) -> dict:
     audios = _audio_entries(name, "character")
     return {
         "kind": "character",
+        "description_pending": bool(data.get("description_pending")),
+        "identity_en": data.get("identity_en", ""),
         "name": data.get("name", name),
         "description": data.get("description", ""),
         "voice": data.get("voice", ""),
@@ -243,7 +255,8 @@ def to_wav_bytes(raw: bytes) -> bytes:
 
 def save_character(name: str, description: str = None, voice: str = None,
                    image_raw: bytes = None, audio_raw: bytes = None,
-                   on_exists: str = "upsert", expected_hash: str = None) -> dict:
+                   on_exists: str = "upsert", expected_hash: str = None,
+                   confirm_description: bool = False, identity_en: str = None) -> dict:
     """Create or update a character.
 
     ``image_raw`` / ``audio_raw`` of None mean "keep what is on disk", so
@@ -271,10 +284,15 @@ def save_character(name: str, description: str = None, voice: str = None,
     wav_bytes = None
     if audio_raw is not None:
         wav_bytes = [to_wav_bytes(audio_raw)]
+    kwargs = _library_kwargs()
+    if confirm_description:
+        kwargs["confirm_description"] = True
+    if identity_en is not None:
+        kwargs["identity_en"] = identity_en
     return _library.save_character(
         library_dir(), name, description, voice,
         png_bytes_list=png_bytes, wav_bytes_list=wav_bytes,
-        expected_hash=expected_hash, **_library_kwargs())
+        expected_hash=expected_hash, **kwargs)
 
 
 class AssetExistsError(FileExistsError):
@@ -586,8 +604,12 @@ def validate_storyboard(payload: dict) -> dict:
         result = {"ok": False, "errors": [str(exc)], "warnings": []}
         result.update(warning_service.summary([]))
         return result
-    warnings = contract.storyboard_warnings(cleaned)
+    from webapp.services.production_review import review
+    report = review(cleaned, include_delivery=True)
+    warnings = report["warnings"]
     result = {"ok": True, "errors": [], "warnings": warnings,
+              "review_notes": report["notes"], "delivered_frames": report["delivered_frames"],
+              "delivery": report.get("delivery"),
               "json": cleaned}
     result.update(warning_service.summary(warnings))
     return result

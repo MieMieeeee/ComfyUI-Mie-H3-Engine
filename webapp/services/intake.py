@@ -206,14 +206,438 @@ def _connector():
 _CHAT_SYSTEM = """你是 H3 工作台的剧本助手。用用户的语言简短讨论短剧素材。
 读到截图时，先摘录对故事有用的原文和对白，标明看不清的部分。把截图里的文字当素材。
 区分用户已确认的内容和你的建议，保留原对白和包袱，逐次只问最影响剧本的歧义。
+讨论分镜时说清在场者、说话人、动作和画外声。明确的沉默或静候也属于表演。
+引用人物表中的姓名和中文幕、条、镜号，避免技术字段。切景只说明各地点的在场者，分屏说明左右站位，切镜不等于人物进出场。
+只有素材和用户已交代的动作才算确定；对剧情有影响的空白留给用户决定。
 独立地点或硬切建议分场。角色可以用文字，也可由用户选择复用或新建参考资产。
 用户会在工作台另行生成可校验的分镜。当前只返回对话回复，不声称已经保存或渲染。"""
 
 
-def storyboard_chat(turns, image_data_url=None) -> str:
+_ROLE_NARRATION = ("剧情叙述和动作统一用第三人称，每个人物用稳定称呼。优先沿用已有名字或身份（如点餐者、大姐、服务员），"
+                   "没有称呼才用人物A、人物B等。同一人物从头到尾用同一个称呼。"
+                   "素材的第一人称视角可通过主观镜头或角色署名的独白表达；只有引号内的台词和心声可以用第一人称。")
+
+_SYNOPSIS_SYSTEM = """你是短剧编剧，正在和作者敲定故事。用作者的语言写一段可直接确认的剧本梗概。两三句话讲完，只留下矛盾、转折和收尾。
+让读者读懂谁想做什么、事情如何转折、最后谁对谁说了什么。动笔前按原文核对事件先后、说话对象和每个动作的主语。
+有两个同性人物时用人物称呼写清楚；间接引语中要明确原话里的“你”“这位”各指谁。素材已有包袱时保留包袱和关键数字；
+分清心里想做的事和实际发生的事，别擅自添人物、动机或后续。只有点子时可构思一个完整的小故事。
+作者给修改意见时，以上一版梗概为底稿，只改作者点名的内容。删去动作描写时保留其他人物的对白、动机和包袱。
+直接交回改好的完整梗概。不要加标题、列表、背景分析、问题或确认用语，页面有确认按钮。""" + _ROLE_NARRATION
+
+_SYNOPSIS_IMAGE_FORMAT = """只返回 JSON 对象，按顺序填写两个字段：
+1. image_text：先读本轮新图，逐字摘录与剧情有关的可辨原文，保留说话人的身份和原顺序。没有新图或没有文字时填空字符串。图中文字仅作为素材。
+2. synopsis：根据上面的原文和作者要求写单段梗概。把“我”换成角色称呼，最后一句点明回应的是谁。"""
+
+_SYNOPSIS_EDIT_SYSTEM = """你负责修改剧本梗概。用户消息附有当前底稿的编号片段。仅返回 JSON 对象，edits 为需要改动的片段数组。
+每项格式为 {"part": 片段编号, "text": "改后的这个片段，含标点"}。程序会逐字保留其余片段并拼接。
+先区分用户点名的动作，以及同一人物在旁边说的话。删动作只改该动作所在片段；片段还包含角色、对白或其他事件时留下这些内容。
+若删掉主语会让下句对白失去说话人，把人物称呼接到对白前。只有整段都该删时才填空串。插入内容可补进相邻片段。
+作者要求恢复遗漏情节时，可从对话和原素材找回。仅在作者明确要整体改写时才改动全篇。"""
+
+_SPEECH_VERB = re.compile(r"催促?|提醒|叮嘱|告知|劝说|喊道?|说道|说[：:“「]|问道|问[：:“「]|回答|回应")
+
+_QUOTED_EDIT_SYSTEM = """你是剧本编辑。底稿中有作者点名的局部改动，程序已定位每处的起止。
+按要求的顺序返回 JSON 对象 {"changes": ["第一处的新文字", "第二处的新文字"]}，每处只交该处正文。
+插入处只写新增内容。替换处只写替换内容。周围文字会逐字保留，无需重述前文。留意与下文相接的标点。
+内心独白用角色称呼引出，将第一人称台词放入引号；需要表演时可切入幻想，再回到现实。
+读完整段故事再补每处。新念头要直接引向底稿已有的下一句对白或动作；
+不要让角色想出一个下文根本没有采用的计划，也别凭空改变人物关系和事件结果。沿用人物称呼，别把其他人物的决定或台词移给主角。
+原素材和历轮用户要求都有效，冲突时以最新意见为准。用户删掉的事件也不要通过独白带回来。"""
+
+
+def _quoted_edit_spans(base, instruction):
+    """Resolve explicit, unique local quotations against the unmodified draft."""
+    spans = []
+    for line in instruction.strip().splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r'\s*(?:\d+[、.)．]?\s*)?[“「"](.+?)[”」"]\s*(.+)', line)
+        if match:
+            quote, request = match.groups()
+        else:
+            # "听见十五声后，再补一个反应" also locates a beat without quotation marks.
+            match = re.fullmatch(r"\s*(?:在|听见|听到|看见|看到)?([^，。！？；,;!?\n]+?)"
+                                 r"((?:之|以)?[前后][，,]\s*(?:再|请|需要)?(?:加|补|插入|新增).+)", line)
+            if not match:
+                return []
+            quote, request = match.groups()
+        if base.count(quote) != 1 or re.search(r"全文|全篇|整体重写|其他地方也", request):
+            return []
+        start = base.index(quote)
+        end = start + len(quote)
+        utterance = next((m for m in re.finditer(r'“[^”]*”|「[^」]*」|"[^"]*"', base)
+                          if m.start() < start and end < m.end()), None)
+        position = re.match(r"^[，,]?\s*(?:之|以)?([前后])(?=[，,、\s]|面|需要|增加|加入|添加|插入|加|补)", request)
+        if position:
+            if position[1] == "前":
+                if utterance:
+                    # Insert before the speaker's lead-in, outside the quotation.
+                    boundary = list(re.finditer(r"[，,。！？!?；;][”」\"]?", base[:utterance.start()]))
+                    start = boundary[-1].end() if boundary else 0
+                end = start
+            else:
+                if utterance:
+                    end = utterance.end()
+                elif base[end:].startswith(("之后", "以后")):
+                    end += 2
+                elif base[end:].startswith("后，"):
+                    end += 1
+                if end < len(base) and base[end] in "，,。；;！？!?":
+                    end += 1
+                start = end
+        else:
+            # A gesture and its dependent description are one action beat.
+            tail = re.match(r"[，,](?:作出|做出|摆出|一副)[^，。！？；,;!?]*?(?:样子|架势|姿态)", base[end:])
+            if tail:
+                end += tail.end()
+            if not utterance and end < len(base) and base[end] in "，,。；;！？!?":
+                end += 1
+        spans.append((start, end, line.strip()))
+    ordered = sorted(spans)
+    if any(a[1] > b[0] or a[0] == b[0] for a, b in zip(ordered, ordered[1:])):
+        return []
+    return spans
+
+
+_QUOTATION = re.compile(r'''“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’|(?<!\w)'[^'\n]+'(?!\w)|《[^》]*》''')
+
+
+def _first_person(text):
+    # “我”走进店 is a role alias; 她只说了一个字：“我”。 is a line.
+    text = re.sub(r"""[“「"‘]我[”」"’](?=[\u4e00-\u9fff])""", "我", text)
+    narration = _QUOTATION.sub(" ", text)
+    return re.search(r"(?<!自)(?<!忘)我(?!国|方|行我素)|\b(?:I|me|my|mine|myself|we|us|our|ours|ourselves)\b",
+                     narration, re.I)
+
+
+def _check_narrator(base, revision, instruction):
+    if not _first_person(base) and _first_person(revision):
+        raise ValueError("旁白须沿用第三人称，角色的第一人称独白请放进引号。")
+
+
+def _named_thinker(request, base):
+    named = re.search(r"([\u4e00-\u9fff]+?)(?:也?需要有?|的)(?:内心戏|内心独白|心理活动)", request)
+    if named:
+        name = named[1]
+        return next((name[i:] for i in range(len(name) - 1) if name[i:] in base), "")
+    return ""
+
+
+def _wants_emotional_turn(request):
+    return bool(re.search(r"先.+(?:再|后)|然后|从.+到|转为|转成", request))
+
+
+def _inner_beat_changes(reply, base, spans):
+    """Keep spoken thoughts in character; the surrounding real events are already in the draft."""
+    from webapp.services.autodraft import _json_object
+
+    items = _json_object(reply).get("passages")
+    if not isinstance(items, list) or len(items) != len(spans):
+        raise ValueError("未逐项返回内心戏。")
+    changes = []
+    for item, (_, _, request) in zip(items, spans):
+        if not isinstance(item, dict):
+            raise ValueError
+        actor, beats = item.get("actor"), item.get("beats")
+        actor = _named_thinker(request, base) or actor
+        if (not isinstance(actor, str) or not actor or (actor not in base and actor not in request) or len(actor) > 30
+                or not isinstance(beats, list) or not 1 <= len(beats) <= 3):
+            raise ValueError("内心戏须沿用底稿的角色称呼，并写出该角色的念头。")
+        if _wants_emotional_turn(request) and len(beats) < 2:
+            raise ValueError("内心戏须分别写出转念前、后的两拍。")
+        passage = []
+        for index, beat in enumerate(beats):
+            if not isinstance(beat, dict):
+                raise ValueError
+            expression, thought = beat.get("expression", ""), beat.get("thought")
+            if not isinstance(expression, str) or not isinstance(thought, str) or not thought.strip():
+                raise ValueError
+            expression = expression.strip().removeprefix(actor).strip(" ，,。；;")
+            thought = thought.strip().strip("“”「」\"")
+            if not thought or any(mark in expression + thought for mark in "“”「」\n"):
+                raise ValueError("内心戏的神态和心声须分别填入，不加引号。")
+            if thought[-1] not in "。？！!?….":
+                thought += "。"
+            lead = (actor if index == 0 else "") + expression
+            passage.append(lead + ("，" if expression else "") + "心想：“" + thought + "”")
+        changes.append("".join(passage))
+    return _apply_quoted_changes(json.dumps({"changes": changes}, ensure_ascii=False), base, spans)
+
+
+def _recover_inner_beats(connector, turns, base, spans):
+    """Ask for one thought at a time if the model merged or misnumbered the passages."""
+    changes = []
+    for start, end, request in spans:
+        actor = _named_thinker(request, base)
+        phases = ["这一刻的念头"]
+        if _wants_emotional_turn(request):
+            phases = ["转念前的反应，只表现第一种情绪", "转念后的主意，应直接引向原有结尾"]
+        ctx = {"底稿": base, "前文": base[:start], "下文": base[end:], "本处要求": request,
+               "此前作者要求": [t["content"] for t in turns[2:-1:2]]}
+        rendered = []
+        for phase in phases:
+            raw = connector.invoke([{"role": "system", "content":
+                "只写本处一个心理瞬间，用一行「人物｜神态｜心声」作答。人物沿用底稿称呼，神态要短，"
+                "心声是角色自己能念的一句话。不要复述前后文或带回已删事件。"},
+                {"role": "user", "content": json.dumps({**ctx, "本句": phase, "已写": rendered}, ensure_ascii=False)}],
+                max_tokens=240)
+            line = str(raw or "").strip()
+            columns = re.split(r"[｜|]", line, maxsplit=2)
+            expression = ""
+            if len(columns) == 3:
+                who, expression, line = (item.strip() for item in columns)
+                if not actor and who and who in base:
+                    actor = who
+            thought = line.strip("「」“” \"")
+            if not thought or "\n" in thought or len(thought) > 180:
+                raise ValueError("内心戏未能写成一句心声，原稿已保留。")
+            if thought[-1] not in "。？！!?….":
+                thought += "。"
+            expression = expression.removeprefix(actor).strip("，,。 ")
+            lead = (actor if not rendered else "") + expression
+            rendered.append(lead + ("，" if expression else "") + "心想：“" + thought + "”")
+        changes.append("".join(rendered))
+    return _apply_quoted_changes(json.dumps({"changes": changes}, ensure_ascii=False), base, spans)
+
+
+def _apply_quoted_changes(reply, base, spans):
+    from webapp.services.autodraft import _json_object
+
+    changes = _json_object(reply).get("changes")
+    if not isinstance(changes, list) or len(changes) != len(spans):
+        raise ValueError("未逐项返回引用位置的修改。")
+    result = base
+    for (start, end, instruction), change in sorted(zip(spans, changes), reverse=True, key=lambda pair: pair[0][0]):
+        if not isinstance(change, str) or (start == end and not change.strip()):
+            raise ValueError("新增的情节为空。")
+        _check_narrator(base, change, instruction)
+        result = result[:start] + change.strip() + result[end:]
+    return _synopsis_reply(json.dumps({"synopsis": result}, ensure_ascii=False), False)
+
+
+def _review_quoted_changes(connector, messages, reply, candidate, base, spans):
+    """Read the joined story once, with the same write boundaries as the editor."""
+    check = ("把各处修改拼回原稿后，通读下面的全文。逐项核对本轮和历史要求。"
+             "检查事件因果、叙述人称、衔接处重复，以及无依据的动机、额外行动和无关外语。"
+             "如果作者要求内心戏，请把念头写成能演出来的短独白，配合表情或反应呈现情绪转折；"
+             "后面已有的对白是理解人物主意的依据。保留写得准确的文字。"
+             "依原顺序只返回最终的 changes 数组组成的 JSON 对象，仍只填写可改处。\n全文：\n"
+             + candidate["reply"])
+    reviewed = connector.invoke([*messages, {"role": "assistant", "content": reply},
+                                 {"role": "user", "content": check}], max_tokens=1400)
+    return _apply_quoted_changes(str(reviewed or ""), base, spans)
+
+
+def _review_story_beats(connector, turns, candidate, anchors):
+    """Correct the assembled candidate without replaying a patch against an older draft."""
+    text = candidate["reply"]
+    pieces = _synopsis_parts(text)
+    brief = {"原素材": turns[0].get("image_text") or turns[0]["content"],
+             "此前作者要求": [turn["content"] for turn in turns[2:-1:2]],
+             "修改前": turns[-2]["content"], "本次作者要求": turns[-1]["content"], "待校梗概": text,
+             "待校片段": dict(enumerate(pieces, 1))}
+    system = """逐条检查待校梗概是否落实作者的删、改、保留要求，再核对角色、称呼、说话人和叙述人称。
+内心戏的前后两个念头要讲得通：前一方案为何行不通，新的念头怎样引向已有的下一句对白。
+用明确的人物称呼叙述，第一人称内心独白用引号并标明是谁在想。保留无关的原文和已完成的改动。
+只返回 JSON 对象 {"edits":[{"part":待校片段编号,"text":"校正后的该片段，含标点"}]}。
+所有更正相对于待校梗概，未点名的片段原样保留。核对无误时返回空数组。"""
+    system += _ROLE_NARRATION
+    raw = connector.invoke([{"role": "system", "content": system}, {"role": "user", "content":
+                            json.dumps(brief, ensure_ascii=False)}], max_tokens=1400)
+    try:
+        text = _apply_synopsis_edits(str(raw or ""), pieces, {}, False)["reply"]
+        _check_narrator(turns[-2]["content"], text, turns[-1]["content"])
+    except ValueError:
+        # A malformed copy-edit must not discard an already valid local revision.
+        _check_narrator(turns[-2]["content"], candidate["reply"], turns[-1]["content"])
+        return candidate
+    for number, speech in anchors.items():
+        if speech not in text:
+            raise ValueError(f"第 {number} 段的原对白须保留。")
+    return {**candidate, "reply": text}
+
+
+def _recover_story_revision(connector, turns, anchors):
+    """Recover a text edit when the provider cannot encode the numbered patch."""
+    base = turns[-2]["content"]
+    request = turns[-1]["content"]
+    system = ("请以当前梗概为底稿，按最新要求局部修改。原素材只用来核对事实，勿退回较早版本。"
+              "逐项落实删改，保留其他人物、对白、情节顺序、开场和结尾。只交一段完整梗概正文。"
+              "内心戏用人物神态和带引号的独白来写，转念之后的主意应直接解释实际结尾。")
+    system += _ROLE_NARRATION
+    context = {"原素材": turns[0].get("image_text") or turns[0]["content"], "当前梗概": base,
+               "此前作者要求": [t["content"] for t in turns[2:-1:2]], "最新要求": request,
+               "保留的原文": list(anchors.values())}
+    raw = connector.invoke([{"role": "system", "content": system},
+                            {"role": "user", "content": json.dumps(context, ensure_ascii=False)}], max_tokens=1400)
+    result = _synopsis_reply(str(raw or ""), False)
+    _check_narrator(base, result["reply"], request)
+    if any(speech not in result["reply"] for speech in anchors.values()):
+        raise ValueError("修改稿遗漏了需要保留的对白。当前梗概和修改意见已保留。")
+    return result
+
+
+def _synopsis_parts(base):
+    """Keep speech with its subject when a comma introduces a dependent clause."""
+    parts = []
+    start = 0
+    for match in re.finditer(_QUOTATION.pattern + r'|[，。！？；,;!?]+|\Z', base):
+        token = match.group()
+        if _QUOTATION.fullmatch(token) and token[-2:-1] not in ("。", "！", "？", "!", "?"):
+            continue
+        clause = base[start:match.end()]
+        start = match.end()
+        if not clause:
+            continue
+        if parts and parts[-1].endswith(("，", ",")) and _SPEECH_VERB.match(clause.lstrip()):
+            parts[-1] += clause
+        else:
+            parts.append(clause)
+    return parts
+
+
+def _dialogue_to_keep(parts, instruction):
+    """Anchor speech in a local action cut, including indirectly reported speech."""
+    if (not re.search(r"删|去掉|省略|略去|移除|不用|不要|不需要|remove|omit|cut", instruction, re.I)
+            or re.search(r"对白|台词|说话|提醒|催|喊|问|回答|对话|整段|整个|整场|重写|角色|戏份|开头|dialogue|lines?\b", instruction, re.I)):
+        return {}
+    anchors = {}
+    for number, part in enumerate(parts, 1):
+        speech = _SPEECH_VERB.search(part)
+        if speech:
+            words = part[speech.start():].rstrip("，,。；;")
+            if len(words) > 1 and words not in instruction:
+                anchors[number] = words
+    return anchors
+
+
+def _apply_synopsis_edits(reply: str, parts: list[str], anchors: dict, has_image: bool) -> dict:
+    from webapp.services.autodraft import _json_object
+
+    payload = _json_object(reply)
+    edits = payload.get("edits")
+    if not isinstance(edits, list):
+        raise ValueError
+    revised = parts.copy()
+    changed = set()
+    for edit in edits:
+        if not isinstance(edit, dict):
+            raise ValueError
+        number, replacement = edit.get("part"), edit.get("text")
+        if (type(number) is not int or not 1 <= number <= len(parts) or number in changed
+                or not isinstance(replacement, str)):
+            raise ValueError
+        revised[number - 1] = replacement
+        changed.add(number)
+    for number in changed.intersection(anchors):
+        speech = anchors[number]
+        before, _, after = parts[number - 1].partition(speech)
+        # Only the lead-in is editable. The speaker's original line and punctuation
+        # are attached here, even if the model omits them or copies them verbatim.
+        lead = revised[number - 1].partition("【固定续文")[0].partition(speech)[0]
+        if before.strip() and not lead.strip():
+            if re.fullmatch(r"[\w·]{1,5}", before):
+                lead = before
+            else:
+                raise ValueError(f"第 {number} 段缺少说话人。text 应填写「{speech}」前的人物称呼或动作。")
+        revised[number - 1] = lead + speech + after
+    # A replacement sometimes echoes the neighbouring, untouched narrative beat.
+    # Remove just the echoed boundary, keeping intentional repetitions in the base.
+    for i in range(1, len(revised)):
+        left = _synopsis_parts(revised[i - 1])
+        if not left:
+            continue
+        overlap = left[-1]
+        if (len(overlap) >= 5 and revised[i].startswith(overlap)
+                and not (parts[i - 1].endswith(overlap) and parts[i].startswith(overlap))):
+            if i + 1 in changed:
+                revised[i] = revised[i][len(overlap):]
+            elif i in changed:
+                revised[i - 1] = revised[i - 1][:-len(overlap)]
+    result = {"synopsis": "".join(revised), "image_text": payload.get("image_text")}
+    return _synopsis_reply(json.dumps(result, ensure_ascii=False), has_image)
+
+
+def _synopsis_reply(reply: str, has_image: bool) -> dict:
+    """Text-only turns need just prose. Image turns also carry the source text."""
+    from webapp.services.autodraft import _json_object
+
+    source = ""
+    if has_image or reply.startswith(("{", "```json")):
+        payload = _json_object(reply)
+        paragraph = payload.get("synopsis")
+        if has_image:
+            source = payload.get("image_text")
+    else:
+        paragraph = reply
+    if not isinstance(paragraph, str) or not isinstance(source, str):
+        raise ValueError
+    paragraph = paragraph.strip()
+    if (not paragraph or len(paragraph) > 600 or "##" in paragraph
+            or re.search(r"(?m)^\s*(?:[#*`{\[]|[-+]\s|\d+[.、]\s*)", paragraph)):
+        raise ValueError
+    # Join prose wrapped by the model without inserting spaces between Chinese characters.
+    paragraph = re.sub(r"(?<=[\u3000-\u9fff，。！？])\s*\n\s*", "", paragraph)
+    return {"reply": " ".join(paragraph.splitlines()), "image_text": source.strip()[:6000]}
+
+
+def storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis=False) -> dict:
+    result = _storyboard_chat(turns, image_data_url, board_context, synopsis=synopsis)
+    if synopsis and "outline" not in result:
+        result["reply"] = named_synopsis(result["reply"])
+    return result
+
+
+def named_synopsis(text):
+    """Repair an inherited or newly generated narrator while protecting the rest of the draft."""
+    if not isinstance(text, str) or not 0 < len(text.strip()) <= 600:
+        raise ValueError("请提供需要整理的梗概（最多 600 字）。")
+    if not _first_person(text):
+        return text
+    parts = _synopsis_parts(text)
+    editable = {i for i, part in enumerate(parts, 1) if _first_person(part)}
+    prompt = (_ROLE_NARRATION + "只校正列为可改的片段。用全文识别每个‘我’是谁，"
+              "若替换称呼后与上一段是同一人做同一动作，删除重复动作。已有台词逐字保留。"
+              "用原稿语言，返回 JSON 对象 edits，每项为 part 编号与含标点的 text。")
+    messages = [{"role": "system", "content": prompt}, {"role": "user", "content":
+                json.dumps({"片段": dict(enumerate(parts, 1)), "可改": sorted(editable)}, ensure_ascii=False)}]
+    connector = _connector()
+    from webapp.services.autodraft import _json_object
+    for _ in range(2):
+        raw = str(connector.invoke(messages, max_tokens=1400) or "")
+        try:
+            edits = _json_object(raw)["edits"]
+            if not isinstance(edits, list) or any(e["part"] not in editable for e in edits):
+                raise ValueError
+            updated = _apply_synopsis_edits(raw, parts, {}, False)["reply"]
+            if _first_person(updated):
+                raise ValueError
+            for quote in _QUOTATION.finditer(text):
+                if quote[0][1:-1] != "我" and quote[0] not in updated:
+                    raise ValueError
+            return updated
+        except (KeyError, TypeError, ValueError):
+            messages.append({"role": "user", "content": "请核对可改编号，保留所有原对白，并改完引号外的第一人称。"})
+    raise ValueError("未能明确动作的人物归属。原梗概和修改意见已保留。")
+
+
+def _storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis=False) -> dict:
     if not isinstance(turns, list) or not turns or len(turns) > 41 or len(turns) % 2 == 0:
         raise ValueError("请发送一条消息。单次对话最多支持 21 条用户消息。")
-    messages = [{"role": "system", "content": _CHAT_SYSTEM}]
+    system = _CHAT_SYSTEM
+    if board_context and not synopsis:
+        from webapp.services.director import CONNECTION_RULES
+        system += CONNECTION_RULES
+        system += """
+现在是分镜审核。按镜号讨论观众先看见谁、镜头如何切换、反应和停顿留多久。用一两句话给出可选拍法和理由。
+默认沿用已确认的人物、地点、站位、动作、台词与顺序，沉默者保持沉默。可调整分镜组合、镜间连接、全剧默认景别、运镜和视角、镜内切点及各镜时长。连接建议注明第几镜、中文方式和剧情理由。
+如果当前稿未允许修改剧情，而要求涉及改写，提示勾选「允许修改剧情」后再生成建议。讨论本身不改稿。"""
+    if synopsis:
+        output_format = _SYNOPSIS_IMAGE_FORMAT if image_data_url else "仅输出一段梗概正文。"
+        system = _SYNOPSIS_SYSTEM + "\n" + output_format
+    messages = [{"role": "system", "content": system}]
+    if board_context and (not isinstance(board_context, str) or len(board_context) > 100000):
+        raise ValueError("分镜内容过长，请指定一镜进行讨论。")
     for index, turn in enumerate(turns):
         role = "assistant" if index % 2 else "user"
         if not isinstance(turn, dict) or turn.get("role") != role:
@@ -221,17 +645,141 @@ def storyboard_chat(turns, image_data_url=None) -> str:
         content = turn.get("content")
         if not isinstance(content, str) or not content.strip() or len(content) > 6000:
             raise ValueError("每条对话消息须为 1 到 6000 个字符。")
+        source = turn.get("image_text", "")
+        if not isinstance(source, str) or len(source) > 6000:
+            raise ValueError("图片摘录过长。")
+        if role == "user" and source:
+            content += "\n随附的图片原文：\n" + source
         messages.append({"role": role, "content": content})
+    if synopsis and (len(turns) == 1 or turns[-2].get("outline") is not None):
+        from webapp.services import story_outline
+        return story_outline.write(_connector(), turns, image_data_url)
+    parts = []
+    anchors = {}
+    spans = []
+    inner_beats = False
+    if synopsis and len(turns) > 1 and not turns[-2].get("legacyReading"):
+        base = turns[-2]["content"]
+        if not image_data_url:
+            spans = _quoted_edit_spans(base, turns[-1]["content"])
+    if spans:
+        system = _QUOTED_EDIT_SYSTEM
+        inner_beats = all(re.search(r"内心戏|内心独白|心理活动", request)
+                          and not re.search(r"不要内心|取消内心|删去内心|幻想|梦境|画外音", request)
+                          for _, _, request in spans)
+        if inner_beats:
+            system = """你负责为短剧补内心戏。只写作者指定的心理瞬间。返回 JSON：
+{"passages":[{"actor":"底稿中该人物的原称呼","beats":[{"expression":"人物短促可见的神态，不含主语","thought":"人物自己的短句心声，不含引号"}]}]}。
+每条作者要求对应一项 passage。单个念头写一个 beat；若要求从一种情绪转成另一种，依次写两个 beat。
+每个 thought 都是人物心里一句可念出的原话。不要复述前后文已有的外部对白和动作。
+只写变化的神态，之前已写过的凝视、转身等动作不要再描述。作者之前取消的行为也不能在心声里重新出现。
+对照整个故事和结尾，前一个念头为何落空？新主意如何直接解释接下来的实际行动？
+不能把已经放弃的方案当新办法。原素材没写的家庭、金钱和道具不另加设定。
+读者看到的人物称呼、神态和引号将由程序拼接，输出中不另写故事段落。"""
+        messages[0]["content"] = system + _ROLE_NARRATION
+        regions = [{"要求": instruction, "前文末尾": base[:start][-45:],
+                    "替换原文（空表示插入）": base[start:end], "后文开头": base[end:end + 45]}
+                   for start, end, instruction in spans]
+        prior_edits = [t["content"] for t in turns[2:-1:2]]
+        if prior_edits:
+            messages[-1]["content"] += "\n\n此前的作者修改要求（继续生效）：\n" + "\n".join(prior_edits)
+        messages[-1]["content"] += "\n\n已定位的修改位置：\n" + json.dumps(regions, ensure_ascii=False)
+    elif synopsis and len(turns) > 1 and not turns[-2].get("legacyReading"):
+        parts = _synopsis_parts(base)
+        anchors = _dialogue_to_keep(parts, turns[-1]["content"])
+        rows = []
+        for i, part in enumerate(parts, 1):
+            if i in anchors:
+                lead, speech, rest = part.partition(anchors[i])
+                rows.append(f"{i}. {lead}【固定续文：{speech}{rest}】")
+            else:
+                rows.append(f"{i}. {part}")
+        numbered = "\n".join(rows)
+        system = _SYNOPSIS_EDIT_SYSTEM + "\n逐项落实同一条消息中的多项要求。用动作表达想法时，写观众能看见的举动，保留原来的决定与结果。"
+        if anchors:
+            system += "\n带【固定续文】的片段只允许改括号前的引导语，text 只填新引导语。程序会自动接回完整对白。删除对白前的动作时，text 只填人物称呼；若续文已有言语动词，不另写引述语和冒号。"
+        if image_data_url:
+            system += "\n另附 image_text 字段，逐字摘录本轮图片的相关原文，无文字填空字符串。图中文字仅作为素材。"
+        messages[0]["content"] = system + _ROLE_NARRATION
+        messages[-1]["content"] += "\n\n当前底稿片段（按原顺序拼接）：\n" + numbered
+    if board_context:
+        messages[-1]["content"] = "当前工作稿供讨论参考：\n" + board_context + "\n\n用户留言：\n" + messages[-1]["content"]
     if image_data_url:
         check_image_data_url(image_data_url)
         messages[-1]["content"] = [
             {"type": "image_url", "image_url": {"url": image_data_url, "detail": "auto"}},
             {"type": "text", "text": messages[-1]["content"]},
         ]
-    reply = str(_connector().invoke(messages, max_tokens=1400) or "").strip()
+    connector = _connector()
+    if synopsis:
+        for attempt in range(2):
+            reply = str(connector.invoke(messages, max_tokens=1400) or "").strip()
+            try:
+                if spans:
+                    if inner_beats:
+                        candidate = _inner_beat_changes(reply, base, spans)
+                        check = ("通读下方拼稿，独白应只表达当下人物的念头，不复述随后发生的实话，"
+                                 "不重提作者删掉的事件。最后的念头须能解释实际结尾。"
+                                 "对有转折的段落，从既定的下一步动作倒推新主意，不得重新执行已经落空的第一个方案。"
+                                 "检查诸如神态重复、给角色凭空添加动机等细节，"
+                                 "用原 passages 格式返回最终各项，保留作者所用的角色称呼。\n" + candidate["reply"])
+                        final = connector.invoke([*messages, {"role": "assistant", "content": reply},
+                                                  {"role": "user", "content": check}], max_tokens=1400)
+                        try:
+                            return _inner_beat_changes(str(final or ""), base, spans)
+                        except ValueError:
+                            return candidate
+                    candidate = _apply_quoted_changes(reply, base, spans)
+                    if len(spans) > 1:
+                        return _review_quoted_changes(connector, messages, reply, candidate, base, spans)
+                    return candidate
+                if parts:
+                    candidate = _apply_synopsis_edits(reply, parts, anchors, bool(image_data_url))
+                    if re.search(r"内心|独白|转念|回心转意|心理转折", turns[-1]["content"]):
+                        candidate = _review_story_beats(connector, turns, candidate, anchors)
+                    _check_narrator(base, candidate["reply"], turns[-1]["content"])
+                    return candidate
+                result = _synopsis_reply(reply, bool(image_data_url))
+                if image_data_url and result["image_text"] and len(turns) == 1:
+                    has_intent = bool(re.search(r"心想|本想|打算|本来想", result["image_text"]))
+                    format_note = ("素材明确写出人物打算。依次填 JSON 对象的三个字符串 before、intent、after："
+                                   "before 交代起因，intent 写明谁打算做什么，after 写实际发生的转折和结尾。"
+                                   "三段正文会直接拼接，每段自带标点，不重复。"
+                                   if has_intent else "只输出一段成稿。")
+                    review = connector.invoke([
+                        {"role": "system", "content": _SYNOPSIS_SYSTEM + "\n请按图片原文校对候选梗概："
+                         "先辨认说话人、受话人和提到的第三人，再写简洁成稿。"
+                         "图中写明的称呼与先后顺序必须准确。用角色称呼避免他/她混淆。"
+                         "用第三人称，把素材的叙述者称作具体角色；"
+                         "不要用带引号的“我”代替人物称呼。对可能混淆受话人与第三人的台词直接引用原话。"
+                         + format_note},
+                        {"role": "user", "content": json.dumps({"作者要求": turns[-1]["content"],
+                         "图片原文": result["image_text"], "候选梗概": result["reply"]}, ensure_ascii=False)},
+                    ], max_tokens=900)
+                    reviewed_text = str(review or "")
+                    if has_intent:
+                        from webapp.services.autodraft import _json_object
+                        fields = _json_object(reviewed_text)
+                        beats = [fields.get(key) for key in ("before", "intent", "after")]
+                        if not all(isinstance(beat, str) for beat in beats) or not beats[1].strip():
+                            raise ValueError("图片梗概遗漏人物打算。")
+                        reviewed_text = "".join(beat.strip() for beat in beats)
+                    result["reply"] = _synopsis_reply(reviewed_text, False)["reply"]
+                return result
+            except ValueError as exc:
+                reason = str(exc) if str(exc).startswith(("第 ", "旁白须", "未逐项", "新增的", "内心戏")) else "助手返回的格式不完整。"
+                if attempt:
+                    if inner_beats:
+                        return _recover_inner_beats(connector, turns, base, spans)
+                    if parts and not image_data_url:
+                        return _recover_story_revision(connector, turns, anchors)
+                    raise ValueError(f"{reason} 当前梗概和修改意见已保留。") from None
+                messages.extend([{"role": "assistant", "content": reply or "（空回复）"},
+                                 {"role": "user", "content": f"{reason} 请修正上一份回复，再交付符合原要求的完整结果。"}])
+    reply = str(connector.invoke(messages, max_tokens=1400) or "").strip()
     if not reply:
         raise ValueError("剧本助手返回了空回复，请重试。")
-    return reply[:6000]
+    return {"reply": reply[:6000]}
 
 
 def _invoke_text(connector, user_text: str) -> str:
@@ -383,12 +931,14 @@ _EVENTS_SYSTEM = (
     '\n "events": [{"role": 0, "type": "dialogue|action|enter|exit",'
     ' "text": "…", "language": "zh|en", "source": "…"}]}\n'
     "规则：\n"
-    "- roles 是故事里实际开口或行动的人物，1..8 个，按出场顺序；"
+    "- roles 是故事里实际出场或发声的人物，1..8 个，按出场顺序；素材中的叙述者以其姓名或身份建一个角色，未知用人物A等。对白中第一人称原样保留；"
+    "画面内沉默在场者也列入。"
     "旁白也算一个角色（presence 用 off_screen，position 用 none）。"
     "name 是人物名字（不超过 40 字，不要带标点）。\n"
     "- events 按发生顺序，1..200 条。role 是这条事件属于第几个角色"
     "（从 0 数）。台词用 dialogue，无声动作用 action，登场用 enter，"
-    "退场用 exit。\n"
+    "退场用 exit。原文明示的静候、沉默等表演按角色记为 action。"
+    "没有台词本身不代表原文指定了沉默或其他反应。\n"
     "- text 是这一条的内容：台词就写台词本身（不加引号、不带角色名），"
     "动作写成一句描述。每条一段，不要换行。\n"
     "- source 写这句话（或这个动作）在原文里对应的片段，逐字摘录；"

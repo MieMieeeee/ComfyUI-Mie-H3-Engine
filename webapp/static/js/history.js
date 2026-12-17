@@ -57,6 +57,12 @@ const jobView = {
   remakeJob(job) {
     if (!job || !job.script) return;
     const params = job.params || {};
+    if (params.backend === "segment-v1") {
+      const query = new URLSearchParams({script:job.script, title:params.application_title,
+        quality:params.quality||"preview",job:job.job_id});
+      window.location.href = "/apply?" + query;
+      return;
+    }
     const roles = (job.role_assets || {});
     try {
       window.localStorage.setItem("mie-video-session:v1", JSON.stringify({
@@ -69,6 +75,8 @@ const jobView = {
         duration: params.duration || 18,
         // 这次用的那套模型和种子：再做一版就该是同一套。
         render: params.render || {},
+        remakeVisuals: params.shot_visuals || {},
+        remakeBoardHash: params.shot_visuals_board_hash || "",
         savedAt: Date.now(),
       }));
     } catch { /* 存不进就让制作页从头来 */ }
@@ -188,6 +196,7 @@ function historyPage() {
         const query = `/api/render/jobs?page=${this.page}`
           + `&per_page=${this.perPage}`
           + `&grouped=1`
+          + `&source=${this.filter === "disk" ? "disk" : "tasks"}`
           + (this.filter === "favorite" ? "&favorites=1" : "")
           + (["running", "done", "failed"].indexOf(this.filter) >= 0
             ? `&status=${this.filter}` : "")

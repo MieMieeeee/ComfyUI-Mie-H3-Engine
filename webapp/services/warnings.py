@@ -38,21 +38,19 @@ LEVEL_ORDER = {level: index for index, level in enumerate(LEVELS)}
 _META = (
     ("punctuation-only dialogue", "标点台词变提示音", "err", "model",
      "把这一句改写成有可发音内容的台词（至少留一个字），不能只留标点"),
-    ("speech and action budget too tight", "慢速塞满会丢句", "warn", "duration",
-     "把这一镜的时长加到装得下这些台词与动作，或者减掉一句台词；"
-     "不要让最短的那句被丢掉"),
+    ("speech and action budget too tight", "时间余量不足", "warn", "duration",
+     "按当前分幕给台词和独立动作补足时间，保留原有对白"),
     ("shot budget at the floor", "预算贴地", "warn", "duration",
-     "把这一镜的时长留出余量（比现在多出至少半秒），别让它压在最低预算上"),
+     "预览时回听末句，仅在截字或语速异常时调整"),
     ("duration pinned at the feasibility floor", "目标时长零缓冲", "warn",
      "duration",
-     "把目标时长提高约 1 秒，让每一镜都有缓冲"),
+     "核对台词与动作是否完整，无需固定增加片尾时间"),
     ("single-speaker continuation clip", "单人续接缺陷入形", "warn", "model",
      "把这一镜拆成两镜，或者让画面里可见的角色接上这句台词"),
     ("long same-speaker burst", "连珠炮口型漂移", "warn", "model",
-     "把同一角色连着说的几句拆散到不同片段（每段不超过 4 句），"
-     "或者把收尾的反应拆成一个没有台词的第二镜"),
+     "先核对末句口型和发言人，优先保留完整问答"),
     ("shouting delivery", "喊叫语速偏慢", "info", "duration",
-     "把目标时长加长一点，给喊叫的收尾留出 1 秒以上"),
+     "按角色实际语气回听，确认有截字或赶词再调整时长"),
     ("text-only crowds", "群像开场泄漏", "info", "model",
      "把没有台词的角色从这一镜里去掉，或者给他们各安排一个出场动作"),
 )

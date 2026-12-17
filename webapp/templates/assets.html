@@ -100,7 +100,13 @@
         </div>
 
         <dl class="meta-list">
-          <dt>描述</dt><dd x-text="detail.description || '（空）'"></dd>
+          <dt>描述</dt><dd><span x-text="detail.description || '（空）'"></span>
+            <small class="warn" x-show="detail.description_pending">肖像已更换，旧描述暂不参与制作。可在编辑中核对或重写。</small>
+          </dd>
+          <template x-if="kind==='character' && detail.identity_en">
+            <dt>英文外貌短描述</dt>
+          </template>
+          <dd x-show="kind==='character' && detail.identity_en" x-text="detail.identity_en"></dd>
           <template x-if="kind === 'character'">
             <dt>音色</dt>
           </template>
@@ -112,11 +118,11 @@
         </dl>
       </div>
 
-      <div class="card" x-show="editing">
+      <div class="card" x-show="editing" style="display:none">
         <div class="card-head">
           <h3 x-text="form.name || '新建'"></h3>
           <div class="panel-head-actions">
-            <button class="btn primary" type="button" @click="save()">💾 保存</button>
+            <button class="btn primary" type="button" :disabled="autoBusy" @click="save()">💾 保存</button>
             <button class="btn" type="button" @click="cancel()">取消</button>
           </div>
         </div>
@@ -128,8 +134,23 @@
           <span>描述</span>
           <textarea class="input" rows="3" x-model="form.description"></textarea>
         </label>
+        <label x-show="kind==='character' && detail && (imageFile || detail.description_pending) && form.name===detail.name && (form.description===detail.description || (form.identity_en && form.identity_en===detail.identity_en))">
+          <input type="checkbox" x-model="confirmDescription"> 已对照当前肖像，继续使用原描述。未勾选时仅使用肖像。
+        </label>
+        <div x-show="kind==='character'">
+          <label class="field">
+            <span>英文外貌短描述（可选）</span>
+            <textarea class="input" rows="3" maxlength="420" x-model="form.identity_en"
+              placeholder="留空时从英文描述提取。中文描述可点下方按钮生成。"></textarea>
+          </label>
+          <button class="btn" type="button" :disabled="autoBusy || !form.description.trim()"
+            @click="draftIdentity()">从描述生成英文外貌</button>
+          <small class="muted" x-text="form.identity_en.length+' / 420'"></small>
+          <p class="muted small">构图、首尾帧和视频共用。只写可见特征，单侧配饰按角色自身左右描述。</p>
+          <p class="warn small" x-show="detail && detail.identity_en && form.identity_en===detail.identity_en && form.description!==detail.description">详细描述已修改，制作仍优先用这里的英文外貌。请核对后保存。</p>
+        </div>
         <label class="field" x-show="kind === 'character'">
-          <span>音色描述</span>
+          <span>音色描述（角色必填）</span>
           <input class="input" x-model="form.voice" placeholder="例如：young female, soft timbre">
         </label>
         <label class="field" x-show="kind === 'scene'">
@@ -159,7 +180,7 @@
         <label class="field" x-show="kind === 'character'">
           <span x-text="selected
             ? '音色样本（不选则保留现有样本；选了会替换全部）'
-            : '音色样本（新建必填）'"></span>
+            : '音色样本（可选）'"></span>
           <input class="input" type="file" accept="audio/*" @change="pickAudio($event)">
         </label>
         <div class="media-compare" x-show="audioObjectUrl">
@@ -187,7 +208,7 @@
                   x-text="autoBusy ? '补全中…' : '✨ AI 补全'"></button>
         </div>
         <p class="muted small">
-          只补空字段（描述 / <span x-show="kind === 'character'">音色</span><span x-show="kind === 'scene'">环境音</span>）；
+          只补空字段（描述 / <span x-show="kind === 'character'">英文外貌 / 音色</span><span x-show="kind === 'scene'">环境音</span>）；
           传了图就看图写描述。想重新起草就先清空对应字段。
         </p>
       </div>

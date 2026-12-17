@@ -20,6 +20,7 @@ they are wired by name.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 
@@ -454,3 +455,117 @@ def build(script_name: str, script_json: dict,
     apply_review(nodes, review)
 
     return nodes
+
+
+_WINDOW_NODE = "MiniMaxH3ContextWindows"
+_WINDOW_SELECT = "MiniMaxH3SelectWindowSample|MieH3"
+_WINDOW_LORA = "pika_h3_flex_ref2va_v1_bf16.safetensors"
+_WINDOW_PRESET = {
+    "version": 1, "window_frames": 243, "overlap_frames": 22, "carry_frames": 5,
+    "sequential_steps": 4, "sampler": "lcm", "fuse_method": "pyramid",
+    "sigmas": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+}
+# Canonical workbench graph sockets. Alternate workflow graphs keep their own
+# sampling path instead of being patched based on a matching node name alone.
+_WINDOW_GRAPH_TYPES = {
+    "2": "MiniMaxH3SigmaShift", "3": "MiniMaxH3ChainPlanModern|MieH3",
+    "5": "UNETLoader", "8": "MiniMaxH3ChainLoopEnd|MieH3",
+    "11": "VAEDecodeAudio", "12": "VAEDecode",
+    "13": "SamplerCustomAdvanced", "15": "MiniMaxH3ChainCurrent|MieH3",
+    "16": "BasicGuider", "23": "MiniMaxH3LoopTrim|MieH3",
+    "24": "MiniMaxH3ChainContext|MieH3", "25": "MiniMaxH3ChainSegmentSave|MieH3",
+    "47": "MiniMaxH3ReferenceToVideo",
+}
+_WINDOW_GRAPH_LINKS = (
+    ("11", "samples", ["13", 0]), ("12", "samples", ["13", 0]),
+    ("13", "guider", ["16", 0]), ("13", "latent_image", ["24", 3]),
+    ("16", "model", ["2", 0]), ("16", "conditioning", ["24", 0]),
+    ("23", "images", ["12", 0]), ("24", "state", ["15", 0]),
+    ("25", "sampled_latent", ["13", 0]), ("8", "sampled_latent", ["13", 0]),
+    ("47", "length", ["15", 6]),
+)
+
+
+def native_window_candidate(graph: dict, script: dict) -> bool:
+    if any(graph.get(key, {}).get("class_type") != node_type
+           for key, node_type in _WINDOW_GRAPH_TYPES.items()):
+        return False
+    if any(graph[node_id]["inputs"].get(socket) != link
+           for node_id, socket, link in _WINDOW_GRAPH_LINKS):
+        return False
+    unet = str(graph["5"]["inputs"].get("unet_name", "")).replace("\\", "/")
+    if pathlib.PurePosixPath(unet).name != "minimax_h3_ref2va_pruned_int8_convrot.safetensors":
+        return False
+    if graph["3"]["inputs"].get("default_steps") != 20 or audio_mode(script) != "generated":
+        return False
+    if any(key.startswith(("ref_images", "ref_videos", "ref_audios", "ref_video_audios"))
+           for key in graph["47"]["inputs"]):
+        return False
+    # Authored lengths use the same nearest 17*n+5 rounding as the Plan
+    # assembler. Missing authored durations are resolved by Current Shot.
+    return any(shot.get("duration_seconds") is None or
+               17 * round((shot["duration_seconds"] * 24 - 5) / 17) + 5 > _WINDOW_PRESET["window_frames"]
+               for shot in script.get("shots") or ())
+
+
+def configure_native_windows(graph: dict, script: dict, registry: dict,
+                             *, pinned: dict | None = None) -> dict | None:
+    """Add the optional per-shot sampling branch to an eligible workbench graph."""
+    required = registry.get(_WINDOW_NODE, {}).get("input", {}).get("required", {})
+    loader = registry.get("LoraLoaderModelOnly", {}).get("input", {}).get("required", {})
+    loras = (loader.get("lora_name") or [[]])[0]
+    matches = sorted(name for name in loras if isinstance(name, str) and
+                     pathlib.PurePosixPath(name.replace("\\", "/")).name == _WINDOW_LORA)
+    lora_name = pinned.get("lora") if pinned else next(iter(matches), None)
+    if (not native_window_candidate(graph, script)
+            or not {"sequential_steps", "carry_frames"} <= required.keys()
+            or not {_WINDOW_SELECT, "ManualSigmas", "VAEDecodeTiled"} <= registry.keys()
+            or lora_name not in matches):
+        if pinned:
+            raise ValueError("此任务使用原生窗口采样。继续前请恢复该任务使用的 ComfyUI 内核和 Pika Ref2VA LoRA，或新建任务。")
+        return None
+    preset = {**_WINDOW_PRESET, "lora": lora_name}
+    if pinned and pinned != preset:
+        raise ValueError("此任务的原生窗口配置已变更，请用原配置继续或新建任务。")
+
+    def add(node_type, inputs, title, package="comfy-core"):
+        node_id = str(max(int(key) for key in graph) + 1)
+        graph[node_id] = _node(node_type, inputs, title, package)
+        return [node_id, 0]
+
+    shift = graph["2"]["inputs"]
+    accelerated = add("LoraLoaderModelOnly", {
+        "model": shift["model"], "lora_name": lora_name, "strength_model": 1.0,
+    }, "Pika Ref2VA LoRA")
+    shifted = add("MiniMaxH3SigmaShift", {**shift, "model": accelerated}, "H3 Window Sigma Shift")
+    window_model = add(_WINDOW_NODE, {
+        "model": shifted, "context_length": preset["window_frames"],
+        "context_overlap": preset["overlap_frames"], "carry_frames": preset["carry_frames"],
+        "fuse_method": preset["fuse_method"], "sequential_steps": preset["sequential_steps"],
+        "freenoise": True, "split_conds_to_windows": False,
+    }, "H3 Native Context Windows")
+    guider = add("BasicGuider", {**graph["16"]["inputs"], "model": window_model}, "H3 Window Guider")
+    sampler = add("KSamplerSelect", {"sampler_name": preset["sampler"]}, "H3 Window Sampler")
+    sigmas = add("ManualSigmas", {"sigmas": preset["sigmas"]}, "H3 Window Sigmas")
+    latent = add("SamplerCustomAdvanced", {
+        **graph["13"]["inputs"], "guider": guider, "sampler": sampler, "sigmas": sigmas,
+    }, "H3 Window Sampling")
+    images = add("VAEDecodeTiled", {
+        **graph["12"]["inputs"], "samples": latent, "tile_size": 1024, "overlap": 64,
+        "temporal_size": 128, "temporal_overlap": 32,
+    }, "H3 Window Video Decode")
+    selected = add(_WINDOW_SELECT, {
+        "length": graph["47"]["inputs"]["length"], "continuation": ["24", 2],
+        "window_frames": preset["window_frames"], "overlap_frames": preset["overlap_frames"],
+        "standard_latent": ["13", 0], "standard_images": ["12", 0],
+        "window_latent": latent, "window_images": images,
+    }, "H3 Select Shot Sampling", "comfyui-mie-h3-engine")
+    graph["11"]["inputs"]["samples"] = selected
+    graph["23"]["inputs"]["images"] = [selected[0], 1]
+    graph["25"]["inputs"]["sampled_latent"] = selected
+    graph["8"]["inputs"]["sampled_latent"] = selected
+
+    plan = graph["3"]["inputs"]
+    fingerprint = json.dumps([plan.get("generation_fingerprint"), preset], sort_keys=True)
+    plan["generation_fingerprint"] = "native-windows:" + hashlib.sha256(fingerprint.encode()).hexdigest()
+    return preset

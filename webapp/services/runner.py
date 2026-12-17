@@ -27,6 +27,7 @@ from mie_craft.script.builder import MAX_CHARACTER_SLOTS, assemble_plan
 from webapp import config
 from webapp.services import (comfy, history, jsonfile, library, models,
                              progress, review, runname, snapshot, workflow)
+from webapp.services import shot_visual_graph, shot_visuals as visual_sheets
 
 #: The submit lock. It covers "look at the queue, then submit" - the
 #: window in which two submissions could interleave. It also covers the
@@ -339,11 +340,20 @@ def _check_reference_audio(script: dict, role_assets: dict) -> None:
                                     asset_library_dir=library.library_dir())
 
 
+def _selected_visuals(script_name, board, selections, board_hash):
+    if board_hash and board_hash != visual_sheets.board_hash(board):
+        raise ValueError("剧本版本已变化，请重新核对分镜画面")
+    if selections is None:
+        selections = visual_sheets.sheet(board, script_name=script_name)["shot_visuals"]
+    return visual_sheets.validate(selections, visual_sheets.shot_ids(board))
+
+
 def submit(script_name: str, role_assets: dict[str, str], run_name: str = "",
            width: int = 960, height: int = 544, steps: int = 20,
            duration: int = 18, continue_run: bool = False,
            continue_from: str = "", scene_asset: str = "",
-           render_settings: dict = None, review: dict = None) -> dict:
+           render_settings: dict = None, review: dict = None,
+           shot_visuals: dict = None, shot_visuals_board_hash: str = "") -> dict:
     """Build the workflow for a script and queue it.
 
     Returns the job record. The render itself takes minutes; the caller
@@ -366,6 +376,7 @@ def submit(script_name: str, role_assets: dict[str, str], run_name: str = "",
     """
     client_id = "mie-web-%s" % uuid.uuid4().hex[:12]
     original = None
+    native_windows = None
     if continue_run and continue_from:
         with _jobs_lock:
             original = _jobs.get(continue_from)
@@ -376,6 +387,9 @@ def submit(script_name: str, role_assets: dict[str, str], run_name: str = "",
         if isinstance(original_assets, dict):
             role_assets = original_assets
         params = original.get("params") or {}
+        shot_visuals = params.get("shot_visuals") or {}
+        shot_visuals_board_hash = ""
+        native_windows = params.get("native_windows")
         width = params.get("width", width)
         height = params.get("height", height)
         steps = params.get("steps", steps)
@@ -390,6 +404,10 @@ def submit(script_name: str, role_assets: dict[str, str], run_name: str = "",
     else:
         script = library.get_storyboard(script_name)
 
+    shot_visuals = _selected_visuals(script_name, script["json"], shot_visuals, shot_visuals_board_hash)
+    visual_params = ({"shot_visuals": shot_visuals,
+                      "shot_visuals_board_hash": visual_sheets.board_hash(script["json"])}
+                     if shot_visuals else {})
     # A wrong model choice is a mistake in the request, not a render that
     # failed: it is refused BEFORE anything is reserved or recorded, so a
     # typo does not leave a failed task on the list.
@@ -443,6 +461,11 @@ def submit(script_name: str, role_assets: dict[str, str], run_name: str = "",
             # the loader nodes and the plan node, exactly where the
             # engine reads them.
             models.apply(graph, render_settings)
+            shot_visual_graph.apply(graph, visual_sheets.shot_ids(script["json"]), shot_visuals)
+            if native_windows or (
+                    not shot_visuals and not continue_run and workflow.native_window_candidate(graph, script["json"])):
+                native_windows = workflow.configure_native_windows(
+                    graph, script["json"], comfy.object_info(), pinned=native_windows)
             result = comfy.submit(graph, client_id=client_id)
         except Exception as exc:
             _release(effective)
@@ -472,7 +495,9 @@ def submit(script_name: str, role_assets: dict[str, str], run_name: str = "",
                 "review_opt_in": dict(review) if review else {},
                 "params": {"width": width, "height": height, "steps": steps,
                            "duration": duration,
-                           "render": dict(render_settings)},
+                           "render": dict(render_settings),
+                           **visual_params,
+                           **({"native_windows": native_windows} if native_windows else {})},
                 "snapshot_dir": "",
                 "finished_at": _now(),
             }
@@ -509,7 +534,9 @@ def submit(script_name: str, role_assets: dict[str, str], run_name: str = "",
                          for role_id, name in (role_assets or {}).items() if name},
         "params": {"width": width, "height": height,
                    "steps": steps, "duration": duration,
-                   "render": dict(render_settings)},
+                   "render": dict(render_settings),
+                   **visual_params,
+                   **({"native_windows": native_windows} if native_windows else {})},
         "snapshot_dir": snapshot_dir,
     }
     with _jobs_lock:
@@ -902,6 +929,10 @@ def _apply_status(record: dict, queued: tuple = None) -> dict:
             texts[node_id] = "".join(
                 p if isinstance(p, str) else str(p) for p in pieces)
     record["texts"] = texts
+    params = record.get("params") or {}
+    if params.get("backend") == "segment-v1" and params.get("quality") == "preview" and texts.get("53"):
+        # Persist the one preview token in the slim job record, not all ComfyUI output text.
+        record["params"] = dict(params, first_take=texts["53"])
     return outputs
 
 
@@ -940,7 +971,7 @@ def _attach_artifacts(record: dict, outputs: dict = None,
     return record
 
 
-def all_records() -> list[dict]:
+def all_records(*, include_disk: bool = True) -> list[dict]:
     """Every run the workbench knows about, newest first, WITHOUT the
     files.
 
@@ -973,7 +1004,7 @@ def all_records() -> list[dict]:
         live.append(item)
 
     known = {r.get("run_name") for r in live}
-    for run in comfy.recent_runs():
+    for run in (comfy.recent_runs() if include_disk else []):
         if run["run_name"] in known:
             continue
         if history.is_dismissed(run["run_name"]):
@@ -1009,7 +1040,8 @@ STATUS_FILTERS = {
 
 
 def jobs(page: int = 1, per_page: int = 20, favorites_only: bool = False,
-         status: str = "", query: str = "", grouped: bool = False) -> dict:
+         status: str = "", query: str = "", grouped: bool = False,
+         source: str = "all") -> dict:
     """The task history, ONE PAGE at a time.
 
     The history grows without bound - every render is a row - and the
@@ -1024,9 +1056,14 @@ def jobs(page: int = 1, per_page: int = 20, favorites_only: bool = False,
     is one work, its attempts ride inside it, and the totals count
     works. A search ``query`` matches the work's run name, script or
     title and keeps whole works together.
+
+    ``source=tasks`` lists workbench submissions. ``source=disk`` lists
+    existing output found on disk without a submission record.
     """
-    records = all_records()
+    records = all_records(include_disk=False) if source == "tasks" else all_records()
     active = sum(1 for r in records if r.get("status") in ("running", "queued"))
+    if source == "disk":
+        records = [r for r in records if r.get("from_disk")]
     if favorites_only:
         records = [r for r in records if r.get("favorite")]
     wanted = STATUS_FILTERS.get(str(status or ""))
@@ -1057,7 +1094,7 @@ def jobs(page: int = 1, per_page: int = 20, favorites_only: bool = False,
     window = records[(page - 1) * per_page: page * per_page]
     # One walk of the output tree for the whole page: the tree holds
     # thousands of files and the list asks about every run at once.
-    index = comfy.scan_output()
+    index = comfy.scan_output() if window else []
     for record in window:
         _attach_artifacts(record, index=index)
         _attach_review(record, reviews, review_error)
@@ -1146,7 +1183,7 @@ def _jobs_grouped(records: list, page: int, per_page: int, active: int,
     window = works[(page - 1) * per_page: page * per_page]
     # The files of the page's works: ONE pass over the output tree,
     # bucketed by run (per-run walks made a 200-record page take seconds).
-    index = comfy.scan_output()
+    index = comfy.scan_output() if window else []
     buckets = comfy.group_artifacts_by_run(index)
     attempt_total = sum(len(work["attempts"]) for work in works)
     for work in window:
@@ -1409,7 +1446,8 @@ def _inputs_changed(record: dict) -> list:
 
 def plan_preview(script_name: str, role_assets: dict[str, str],
                  scene_asset: str = "", render_settings: dict = None, *,
-                 preflight: bool = False) -> dict:
+                 preflight: bool = False, shot_visuals: dict = None,
+                 shot_visuals_board_hash: str = "") -> dict:
     """The plan a run WOULD use, without running anything.
 
     The plan is assembled by the same builder the render uses, so what the
@@ -1417,6 +1455,7 @@ def plan_preview(script_name: str, role_assets: dict[str, str],
     """
     script = library.get_storyboard(script_name)
     storyboard = script["json"]
+    shot_visuals = _selected_visuals(script_name, storyboard, shot_visuals, shot_visuals_board_hash)
     roles = workflow.script_roles(storyboard)
     scene_asset = (scene_asset or "").strip()
     render_settings = models.normalize(render_settings or {})
@@ -1427,6 +1466,7 @@ def plan_preview(script_name: str, role_assets: dict[str, str],
             script_name, storyboard, role_assets, run_name="preview",
             scene_asset=scene_asset)
         models.apply(graph, render_settings)
+        shot_visual_graph.apply(graph, visual_sheets.shot_ids(storyboard), shot_visuals)
     except (FileNotFoundError, ValueError) as exc:
         build_error = str(exc)
     plan_node = next(
@@ -1439,6 +1479,7 @@ def plan_preview(script_name: str, role_assets: dict[str, str],
         "fallback_plan": literal,
         "preview": script["preview"],
         "requirements": script["requirements"],
+        "shot_visuals": shot_visuals,
         "nodes": len(graph),
         # The render settings the preview was made with: the page shows
         # them next to the plan, and a submission carries the same ones.
