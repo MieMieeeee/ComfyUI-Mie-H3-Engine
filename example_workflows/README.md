@@ -55,6 +55,7 @@ assume a custom model subfolder.
 | Input or task | Recommended workflow |
 |---|---|
 | Text only | [T2V Normal](<T2V Normal - MiniMax H3 0.6.json>) |
+| One continuous text-to-video shot | [T2V Native Windows](<../docs/workflows/T2V Native Windows - MiniMax H3.json>) |
 | Text-only timeline, takes, and trims | [T2V Studio](<T2V Studio - MiniMax H3 0.6.json>) |
 | One opening image | [I2V Normal](<I2V Normal - MiniMax H3 0.6.json>) |
 | Image-led timeline, takes, and trims | [I2V Studio](<I2V Studio - MiniMax H3 0.6.json>) |
@@ -64,6 +65,8 @@ assume a custom model subfolder.
 | Continue existing video | [Masked AV Extension — Single Clip](<Masked AV Extension - Single Clip - MiniMax H3 0.6.json>) |
 | Extend existing video over several scenes | [Masked AV Extension — Chain](<Masked AV Extension - Chain + Reference Image - MiniMax H3 0.6.json>) |
 | Generate the exact gap between two clips | [Masked AV Bridge — Two Clips](<Masked AV Bridge - Two Clips - MiniMax H3 0.6.json>) |
+
+The native-window example uses a single 1127-frame shot at 24 fps with generated audio. Select the FL2VA model, matching Pika FL2VA LoRA and VAEs from your local model lists. It requires a ComfyUI core whose `MiniMaxH3ContextWindows` exposes `sequential_steps` and `carry_frames`. For a quick two-window check, use 124 frames in Plan and a 73-frame window. Approve the result at the review gate to assemble the final MP4.
 
 ## Normal and Studio
 

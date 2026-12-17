@@ -16,6 +16,13 @@ read the implementation references to run a normal workflow.
 
 | I need to… | Read this |
 |---|---|
+| Turn source material into a reviewed storyboard and render a multi-shot short | [Storyboard production playbook (Chinese)](STORYBOARD_PRODUCTION_PLAYBOOK.md) |
+| Check a script before casting and hand off its production requirements | [剧本资产交付标准](SCRIPT_DELIVERY.md) |
+| Review story timing, simultaneous actions and dialogue before implementation | [节拍方案二审决策与执行基线](plans/2026-12-15-script-beats-decisions.md) · [一审提案](plans/2026-12-15-script-beats-review.md) |
+| Plan how a script requests optional references and reuses them across shots | [Asset slots and production choices · design proposal (Chinese)](plans/2026-12-12-script-asset-slots.md) |
+| Reproduce the red bean pie comedy, from source screenshot to the five accepted takes | [Full production record with shot and actor tables (Chinese)](RED_BEAN_PIE_PRODUCTION_RECORD.md) |
+| Decide which continuity features Tela can take over | [Local Tela multi-shot results and acceptance criteria (Chinese)](TELA_MULTISHOT_ACCEPTANCE.md) |
+| Export one ordered H3 Production Plan for Tela Loop | [Wiring, cut rules and two offline examples (Chinese)](TELA_PRODUCTION_PLAN.md) |
 | Write or reorder scenes | [Scene authoring](SCENE_AUTHORING.md) |
 | Manage pictures, video, audio, and Source-track assets | [Project Asset Carousel](PROJECT_ASSETS.md) |
 | Choose continuity or audio behavior | [Audio and continuity](AUDIO_AND_CONTINUITY.md) |
