@@ -1,0 +1,117 @@
+{
+  "prompt_prefix": [
+    "Handcrafted miniature animal comedy with tactile felt and realistic fur. Keep character appearance, costumes and relative scale consistent.",
+    "Only the text inside the marked Mandarin dialogue tags is audible speech. Only the designated speaker moves their lips for each line.",
+    "No visible subtitles, titles, logos, or background music."
+  ],
+  "shots": [
+    {
+      "id": "scene_01",
+      "prompt": [
+        "Handcrafted miniature cinema, tactile felt and fine realistic fur. Locked eye-level wide three-quarter camera, consistent scale, stable footing and sightlines. A wood bakery counter, tall window screen left, curved glass pie display screen right.",
+        "subject_definitions:",
+        "<Picture 1> binds to <Subject 1>: a small cream kitten in a mint-green dress, nearest the ordering counter.",
+        "<Picture 2> binds to <Subject 2>: a lamb in a knit hat and striped shirt, behind and screen left of the kitten.",
+        "<Picture 3> binds to <Subject 3>: an orange cat grandfather in round glasses and an olive cardigan, behind the counter.",
+        "<Picture 4>: match the bakery layout, three-person placement and size from this reference. Keep all three subjects in frame, exactly one of each.",
+        "<Audio 1> is the kitten's voice; <Audio 2> is the lamb's voice; <Audio 3> is the shopkeeper's voice. The prepared samples provide timbre only.",
+        "detailed_description:",
+        "[Shot 1] The kitten faces the clerk, just about to order. From the next place in line, the lamb raises her chin and calls out urgently as (S2) in <Audio 2>'s voice: <d>[Chinese] 两个红豆派，快点我赶时间。</d>. The lamb's feet stay planted. The kitten stops and glances sideways, mouth closed. The grandfather stays clearly visible with paws on the counter and says to the lamb as (S3) in <Audio 3>'s voice: <d>[Chinese] 不好意思，是这位女士先来的，请您排队。</d>. The lamb quiets without moving her feet. The kitten looks toward the pies.",
+        "",
+        "overall_soundscape:",
+        "Quiet bakery room tone; preserve the given spoken lines as clear Mandarin, one speaker at a time, with silence for everyone else.",
+        "non_diegetic_music:",
+        "N/A"
+      ],
+      "length": 175,
+      "seed": 192614,
+      "context_length": 0,
+      "audio_context_length": 0,
+      "video_blend_frames": 0
+    },
+    {
+      "id": "scene_02",
+      "prompt": [
+        "Handcrafted miniature film, slightly theatrical. <Picture 1> gives the single cream kitten, wearing a mint green dress; <Audio 1> supplies the kitten’s voice timbre, and its sample words are not spoken. The kitten is the only figure in the fantasy. A warm stage spotlight, dark plum curtain, miniature glass pastry counter filled with red bean pies. No extra characters. ",
+        "detailed_description:",
+        "[Shot 1] A close shot reveals the overflowing tray. The kitten opens her eyes wide, smirks and extends both paws toward the whole tray as if claiming it, and says out loud, confident and pleased as (S1) in <Audio 1>'s voice: <d>[Chinese] 直接全买走</d>. She holds her gleeful expression at the end.",
+        "",
+        "overall_soundscape:",
+        "The bakery ambience drops away. Quiet stage ambience under the kitten’s clear Mandarin voice.",
+        "non_diegetic_music:",
+        "N/A"
+      ],
+      "length": 90,
+      "seed": 192615,
+      "context_length": 0,
+      "audio_context_length": 0,
+      "video_blend_frames": 0
+    },
+    {
+      "id": "scene_03",
+      "prompt": [
+        "Handcrafted miniature cinema, tactile felt and fine realistic fur. Locked eye-level wide three-quarter camera, consistent scale, stable footing and sightlines. A wood bakery counter, tall window screen left, curved glass pie display screen right.",
+        "subject_definitions:",
+        "<Picture 1> binds to <Subject 1>: a small cream kitten in a mint-green dress, nearest the ordering counter.",
+        "<Picture 2> binds to <Subject 2>: a lamb in a knit hat and striped shirt, behind and screen left of the kitten.",
+        "<Picture 3> binds to <Subject 3>: an orange cat grandfather in round glasses and an olive cardigan, behind the counter.",
+        "<Picture 4>: match the bakery layout, three-person placement and size from this reference. Keep all three subjects in frame, exactly one of each.",
+        "<Audio 1> is the kitten's voice; <Audio 2> is the lamb's voice; <Audio 3> is the shopkeeper's voice. The prepared samples provide timbre only.",
+        "detailed_description:",
+        "[Shot 1] Hard cut back to the bakery first seen in Scene 1. Match all three floor positions and the counter from <Picture 4>. The kitten lifts her eyes toward the grandfather to ask as (S1) in <Audio 1>'s voice: <d>[Chinese] 红豆派还有几个？</d>. The grandfather replies matter-of-factly as (S3) in <Audio 3>'s voice: <d>[Chinese] 九十五个。</d>. The kitten blinks in surprise, holds her ground, and stops speaking. The lamb stays visible at her original mark, silently waiting.",
+        "",
+        "overall_soundscape:",
+        "Quiet bakery room tone; preserve the given spoken lines as clear Mandarin, one speaker at a time, with silence for everyone else.",
+        "non_diegetic_music:",
+        "N/A"
+      ],
+      "length": 124,
+      "seed": 192616,
+      "context_length": 0,
+      "audio_context_length": 0,
+      "video_blend_frames": 0
+    },
+    {
+      "id": "scene_04",
+      "prompt": [
+        "Handcrafted miniature film, slightly theatrical. <Picture 1> gives the single cream kitten, wearing a mint green dress; <Audio 1> supplies the kitten’s voice timbre, and its sample words are not spoken. The kitten is the only figure in the fantasy. A warm stage spotlight, dark plum curtain, miniature glass pastry counter filled with red bean pies. No extra characters. ",
+        "detailed_description:",
+        "[Shot 1] Close-up of the kitten, the tray of pies out of focus behind her. Her ears sag, her brow pinches, and her shoulders droop. In the same voice as (S1) she says anxiously: <d>[Chinese] 这么多……怎么办？</d> A beat of silence. Her eyes suddenly brighten, ears lift, shoulders straighten, and she exclaims as (S1): <d>[Chinese] 有了！</d> Hold her delighted expression briefly.",
+        "",
+        "overall_soundscape:",
+        "The bakery ambience drops away. Quiet stage ambience under the kitten’s clear Mandarin voice.",
+        "non_diegetic_music:",
+        "N/A"
+      ],
+      "length": 107,
+      "seed": 192617,
+      "context_length": 0,
+      "audio_context_length": 0,
+      "video_blend_frames": 0
+    },
+    {
+      "id": "scene_05",
+      "prompt": [
+        "Handcrafted miniature cinema, tactile felt and fine realistic fur. Locked eye-level wide three-quarter camera, consistent scale, stable footing and sightlines. A wood bakery counter, tall window screen left, curved glass pie display screen right.",
+        "subject_definitions:",
+        "<Picture 1> binds to <Subject 1>: a small cream kitten in a mint-green dress, nearest the ordering counter.",
+        "<Picture 2> binds to <Subject 2>: a lamb in a knit hat and striped shirt, behind and screen left of the kitten.",
+        "<Picture 3> binds to <Subject 3>: an orange cat grandfather in round glasses and an olive cardigan, behind the counter.",
+        "<Picture 4>: match the bakery layout, three-person placement and size from this reference. Keep all three subjects in frame, exactly one of each.",
+        "<Audio 1> is the kitten's voice; <Audio 2> is the lamb's voice; <Audio 3> is the shopkeeper's voice. The prepared samples provide timbre only.",
+        "detailed_description:",
+        "[Shot 1] Hard cut back to the same wide, three-character bakery composition. Match <Picture 4>. At the opening, the kitten is still facing the clerk. The kitten turns just her head and eyes screen left toward the lamb. Looking straight at the lamb, the kitten lightly suppresses a mischievous smile and says as (S1) in <Audio 1>'s voice: <d>[Chinese] 听见没有还有这么多，急什么。</d>. The lamb responds with a sheepish blink and no words. Throughout, the grandfather remains visibly behind the counter on the right, wearing round glasses, quiet. Hold framing three people in the same places.",
+        "",
+        "overall_soundscape:",
+        "Quiet bakery room tone; preserve the given spoken lines as clear Mandarin, one speaker at a time, with silence for everyone else.",
+        "non_diegetic_music:",
+        "N/A"
+      ],
+      "length": 107,
+      "seed": 192618,
+      "context_length": 0,
+      "audio_context_length": 0,
+      "video_blend_frames": 0
+    }
+  ]
+}

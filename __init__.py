@@ -102,7 +102,10 @@ from .mie_nodes import (
     MieH3LoadAssetRoster,
     MieH3LoadScriptAsset,
     MieH3ScriptToPlan,
+    MiniMaxH3RequireNativeWindows,
+    MiniMaxH3SelectWindowSample,
 )
+from .tela_plan import MieH3TelaProductionPlan, MieH3TelaScriptApplication
 from .webui_node import (
     MieH3StartWebUI,
     MieH3StopWebUI,
@@ -153,9 +156,13 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 NODE_CLASS_MAPPINGS.update({
     "MieH3LoadScriptAsset": MieH3LoadScriptAsset,
     "MieH3ScriptToPlan": MieH3ScriptToPlan,
+    "MieH3TelaProductionPlan": MieH3TelaProductionPlan,
+    "MieH3TelaScriptApplication": MieH3TelaScriptApplication,
     "MieH3LoadAssetRoster": MieH3LoadAssetRoster,
     "MieH3LoadAsset": MieH3LoadAsset,
     "MieH3AssetToSlots": MieH3AssetToSlots,
+    "MiniMaxH3RequireNativeWindows|MieH3": MiniMaxH3RequireNativeWindows,
+    "MiniMaxH3SelectWindowSample|MieH3": MiniMaxH3SelectWindowSample,
     # The web front end ships with this plugin, so it is started from
     # here - with ComfyUI's own interpreter.
     "MieH3StartWebUI": MieH3StartWebUI,
@@ -165,10 +172,19 @@ NODE_CLASS_MAPPINGS.update({
 NODE_DISPLAY_NAME_MAPPINGS.update({
     "MieH3LoadScriptAsset": "Mie H3 Load Script Asset",
     "MieH3ScriptToPlan": "Mie H3 Script to Plan",
+    "MieH3TelaProductionPlan": "Mie H3 Tela Production Plan",
+    "MieH3TelaScriptApplication": "Mie H3 Script Application to Tela",
     "MieH3LoadAssetRoster": "Mie H3 Load Asset Roster",
     "MieH3LoadAsset": "Mie H3 Load Asset",
     "MieH3AssetToSlots": "Mie H3 Asset to Slots",
+    "MiniMaxH3RequireNativeWindows|MieH3": "MiniMax H3 Require Native Windows (Mie H3)",
+    "MiniMaxH3SelectWindowSample|MieH3": "MiniMax H3 Select Shot Sampling (Mie H3)",
 })
+
+from .tela_production.segments import NODES as _segment_nodes
+from .tela_production.segments import DISPLAY_NAMES as _segment_names
+NODE_CLASS_MAPPINGS.update(_segment_nodes)
+NODE_DISPLAY_NAME_MAPPINGS.update(_segment_names)
 
 WEB_DIRECTORY = "./web"
 

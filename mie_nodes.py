@@ -13,6 +13,8 @@ pack and the upstream pack be installed side by side.
 
 from __future__ import annotations
 
+import logging
+
 from mie_craft.script.builder import (  # noqa: F401
     ASSET_BUNDLE_TYPE,
     ASSET_ROSTER_TYPE,
@@ -26,6 +28,81 @@ from . import asset_root
 
 
 CATEGORY = "conditioning/minimax/context_loop"
+
+
+class MiniMaxH3SelectWindowSample:
+    """Evaluate just the sampler and video decoder selected for this shot."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "length": ("INT", {"forceInput": True}),
+            "continuation": ("BOOLEAN", {"forceInput": True}),
+            "window_frames": ("INT", {"default": 243, "min": 22}),
+            "overlap_frames": ("INT", {"default": 22, "min": 5}),
+            "standard_latent": ("LATENT", {"lazy": True}),
+            "standard_images": ("IMAGE", {"lazy": True}),
+            "window_latent": ("LATENT", {"lazy": True}),
+            "window_images": ("IMAGE", {"lazy": True}),
+        }}
+
+    RETURN_TYPES = ("LATENT", "IMAGE")
+    FUNCTION = "select"
+    CATEGORY = CATEGORY
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, window_frames, overlap_frames):
+        if (window_frames % 17 != 5 or overlap_frames % 17 != 5
+                or not 5 <= overlap_frames <= window_frames - 17):
+            return "Use 17*n+5 frames for each H3 window and overlap, with at least 17 non-overlapping frames."
+        return True
+
+    def check_lazy_status(self, length, continuation, window_frames, overlap_frames,
+                          standard_latent=None, standard_images=None,
+                          window_latent=None, window_images=None):
+        if length > window_frames and not continuation:
+            choices = {"window_latent": window_latent, "window_images": window_images}
+        else:
+            choices = {"standard_latent": standard_latent, "standard_images": standard_images}
+        return [name for name, value in choices.items() if value is None]
+
+    def select(self, length, continuation, window_frames, overlap_frames,
+               standard_latent=None, standard_images=None,
+               window_latent=None, window_images=None):
+        if length <= window_frames or continuation:
+            return standard_latent, standard_images
+        stride = window_frames - overlap_frames
+        count = 1 + (length - window_frames + stride - 1) // stride
+        sampling = {"method": "native_windows_4_plus_2", "steps": 6,
+                    "window_frames": window_frames, "overlap_frames": overlap_frames,
+                    "window_count": count}
+        logging.getLogger(__name__).info("H3 native window shot: %d frames, %d windows, 4+2 LCM", length, count)
+        return {**window_latent, "mie_h3_sampling": sampling}, window_images
+
+
+class MiniMaxH3RequireNativeWindows:
+    """Fail before sampling an explicit native-window workflow on an old core."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"model": ("MODEL",)}}
+
+    RETURN_TYPES = ("MODEL",)
+    FUNCTION = "check"
+    CATEGORY = CATEGORY
+
+    @classmethod
+    def VALIDATE_INPUTS(cls):
+        import nodes
+
+        node = nodes.NODE_CLASS_MAPPINGS.get("MiniMaxH3ContextWindows")
+        required = node.INPUT_TYPES().get("required", {}) if node else {}
+        if {"sequential_steps", "carry_frames"} <= required.keys():
+            return True
+        return "This workflow requires ComfyUI MiniMaxH3ContextWindows with sequential_steps and carry_frames. Update ComfyUI and restart it."
+
+    def check(self, model):
+        return (model,)
 
 
 def _library_dir(explicit):

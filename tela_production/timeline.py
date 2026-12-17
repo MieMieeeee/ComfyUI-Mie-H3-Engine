@@ -1,0 +1,64 @@
+"""Decode independent hard cuts and contiguous H3 runs, preserving first-pass sound."""
+from . import takes
+from .checks import video_history
+
+
+def runs(items):
+    run = []
+    for item in items:
+        shot = item["record"]["shot"]
+        if run and (not video_history(shot) or shot["video_blend_frames"]):
+            yield run
+            run = []
+        run.append(item)
+    if run:
+        yield run
+
+
+def assemble(items, vae):
+    import torch
+    import torch.nn.functional as F
+
+    shots = [item["record"]["shot"] for item in items]
+    total = sum(s["length"] - s["context_length"] for s in shots)
+    cursor = 0
+    rate = items[0]["entry"]["rate"]
+    output, sounds = None, []
+    for run in runs(items):
+        first = run[0]["record"]["shot"]
+        skip = first["context_length"]
+        blend = first["video_blend_frames"]
+        parts = []
+        start = cursor
+        for item in run:
+            shot = item["record"]["shot"]
+            av, track = takes.load(**item)
+            video = av["samples"].tensors[0]
+            history = shot["context_length"]
+            # A continued latent run keeps the first 5-frame group just once.
+            drop = 2 + 5 * ((history - 5) // 17) if parts else 0
+            parts.append(video[:, :, drop:])
+            if rate != track["sample_rate"]:
+                raise ValueError(f"{shot['id']}: inconsistent sample rate")
+            next_frame = cursor + shot["length"] - history
+            count = round(next_frame * rate / 24) - round(cursor * rate / 24)
+            offset = round(history * rate / 24)
+            wave = track["waveform"][..., offset:offset+count]
+            sounds.append(F.pad(wave, (0, count - wave.shape[-1])))
+            cursor = next_frame
+
+        images = vae.decode(parts[0] if len(parts) == 1 else torch.cat(parts, dim=2))
+        if images.ndim == 5:
+            images = images.flatten(0, 1)
+        if images.ndim != 4 or len(images) != cursor - start + skip:
+            raise ValueError(f"{first['id']}: VAE output disagrees with the production timeline")
+        if output is None:
+            output = images.new_empty((total, *images.shape[1:]), device="cpu")
+        if output.shape[1:] != images.shape[1:]:
+            raise ValueError("Cannot assemble different canvas sizes")
+        if blend:
+            alpha = torch.arange(1, blend + 1, dtype=output.dtype) / (blend + 1)
+            output[start-blend:start].lerp_(images[skip-blend:skip].to(output), alpha[:, None, None, None])
+        output[start:cursor].copy_(images[skip:])
+        del images
+    return output, {"sample_rate": rate, "waveform": torch.cat(sounds, dim=-1)}

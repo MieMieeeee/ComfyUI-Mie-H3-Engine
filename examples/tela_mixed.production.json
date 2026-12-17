@@ -1,0 +1,40 @@
+{
+  "prompt_prefix": [
+    "定格动画质感。保持角色服装与相对大小一致。"
+  ],
+  "shots": [
+    {
+      "id": "scene_01",
+      "prompt": [
+        "小猫在店门外停下脚步。"
+      ],
+      "seed": 101,
+      "length": 124,
+      "context_length": 0,
+      "audio_context_length": 0,
+      "video_blend_frames": 0
+    },
+    {
+      "id": "scene_02",
+      "prompt": [
+        "切到柜台。小猫走近，抬头看向店员。"
+      ],
+      "seed": 102,
+      "length": 124,
+      "context_length": 0,
+      "audio_context_length": 0,
+      "video_blend_frames": 0
+    },
+    {
+      "id": "scene_03",
+      "prompt": [
+        "沿用上一段机位。小猫举起爪子，请店员拿一个红豆派。"
+      ],
+      "seed": 103,
+      "length": 124,
+      "context_length": 22,
+      "audio_context_length": 0,
+      "video_blend_frames": 0
+    }
+  ]
+}

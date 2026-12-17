@@ -7793,6 +7793,11 @@ def _normalize_plan(
         # values preserves old guide plan and checkpoint hashes exactly.
         if "continuation_mode" in item:
             shot["continuation_mode"] = shot_continuation_mode
+        if "references" in item:
+            # Preserve the per-scene manifest (including explicit empty lists)
+            # for Tela export. No media objects or slot ordering inferred here.
+            from .tela_production.checks import references
+            shot["references"] = references(item["references"], shot["id"])
         # Blank/null means inherit. Keep the explicit zero because it is the
         # generation-significant spelling of a visually independent scene.
         explicit_context = item.get("context_length")
@@ -19779,6 +19784,7 @@ class MiniMaxH3ChainSegmentSave:
                 lambda: os.replace(checkpoint_tmp, published_checkpoint),
                 file_digest(checkpoint_tmp) or "")
 
+            sampling = sampled_latent.get("mie_h3_sampling")
             segment = {
                 "index": index,
                 "id": shot["id"],
@@ -19799,7 +19805,8 @@ class MiniMaxH3ChainSegmentSave:
                 **_prompt_fields(plan, index),
                 "archives": archives,
                 "seed": shot["seed"],
-                "steps": shot["steps"],
+                "steps": sampling["steps"] if sampling else shot["steps"],
+                **({"sampling": sampling} if sampling else {}),
                 "continuation_mode": shot.get(
                     "continuation_mode",
                     plan["compatibility"].get("continuation_mode", "guide")),

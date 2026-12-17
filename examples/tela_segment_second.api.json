@@ -1,0 +1,126 @@
+{
+  "50": {
+    "class_type": "MieH3SegmentSecondPass",
+    "inputs": {
+      "model": [
+        "122",
+        0
+      ],
+      "options": [
+        "123",
+        0
+      ],
+      "width": 1920,
+      "height": 1088,
+      "steps": 3,
+      "sampler": "euler",
+      "scheduler": "default",
+      "video_shift": 12,
+      "audio_shift": 3,
+      "denoise": 0.2,
+      "revision": "v1",
+      "take_id": "PASTE_FIRST_TAKE_ID",
+      "upscale_model": [
+        "120",
+        0
+      ]
+    }
+  },
+  "52": {
+    "class_type": "MieH3DecodeTake",
+    "inputs": {
+      "take_id": [
+        "53",
+        0
+      ],
+      "vae": [
+        "115",
+        0
+      ]
+    }
+  },
+  "53": {
+    "class_type": "MieH3FinishTake",
+    "inputs": {
+      "batch": [
+        "50",
+        0
+      ]
+    }
+  },
+  "90": {
+    "inputs": {
+      "fps": 24,
+      "bit_depth": "auto",
+      "color_space": "sRGB",
+      "chroma_subsampling": "auto",
+      "codec": "none",
+      "images": [
+        "52",
+        0
+      ],
+      "audio": [
+        "52",
+        1
+      ]
+    },
+    "class_type": "CreateVideo"
+  },
+  "91": {
+    "inputs": {
+      "filename_prefix": "H3/Refined",
+      "format": "mp4",
+      "format.codec": "h264",
+      "format.codec.encoding": "auto",
+      "codec": "auto",
+      "video": [
+        "90",
+        0
+      ]
+    },
+    "class_type": "SaveVideo"
+  },
+  "115": {
+    "inputs": {
+      "vae_name": "MiniMax-H3\\minimax_h3_video_vae_fp16.safetensors"
+    },
+    "class_type": "VAELoader"
+  },
+  "120": {
+    "inputs": {
+      "model_name": "minimax_h3_latent_upscaler_3d_conv_v1\\minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors"
+    },
+    "class_type": "LatentUpscaleModelLoader"
+  },
+  "121": {
+    "inputs": {
+      "lora": "MiniMax-H3\\TaoMate-H3-3step-ComfyUI.safetensors",
+      "strength": 0.75,
+      "apply_mode": "branch"
+    },
+    "class_type": "MieTelaAddLoRA"
+  },
+  "122": {
+    "inputs": {
+      "checkpoint": "MiniMax-H3\\minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "text_encoder": "MiniMax-H3\\qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "video_vae": "MiniMax-H3\\minimax_h3_video_vae_fp16.safetensors",
+      "audio_vae": "MiniMax-H3\\minimax_h3_audio_vae_fp32.safetensors",
+      "lora_stack": [
+        "121",
+        0
+      ]
+    },
+    "class_type": "MieTelaH3Models"
+  },
+  "123": {
+    "inputs": {
+      "vram_budget": "12gb",
+      "custom_vram_budget": "",
+      "attention_mode": "default",
+      "vae_tileshare": false,
+      "residency_policy": "Follow Server Default"
+    },
+    "class_type": "MieTelaRuntimeSettings"
+  }
+}

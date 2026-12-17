@@ -17,7 +17,7 @@ dependencies = [
     # not just the system one.
     "comfyui-mie-llm>=0.2.0",
     "comfyui-mie-prompt>=0.2.0",
-    "comfyui-mie-craft>=0.2.0",
+    "comfyui-mie-craft>=0.2.4",
 ]
 authors = [
     { name = "NikoDemon80", email = "262659861+NikoDemon80@users.noreply.github.com" },
