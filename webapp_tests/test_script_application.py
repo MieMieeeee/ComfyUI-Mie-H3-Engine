@@ -447,6 +447,10 @@ def test_portrait_draft_uses_positive_wearer_relative_details(monkeypatch, image
         assert data == image
         assert "in positive terms" in system and "character's own left or right" in system
         assert "leave it unspecified" in system and "bare cat fur only" not in system
+        assert "front view" in system and "back view" in system and "is one item" in system
+        if image:
+            assert "each one-sided accessory its own short sentence" in system
+        assert ("characters TOTAL" if image else "up to 420 characters") in system
         return "A kitten with a pearl bracelet on her own left forepaw."
     monkeypatch.setattr(autodraft, "_invoke", invoke)
     result = autodraft.asset_fields("character", "Kitten", current={"voice":"high"}, image_data_url=image)
@@ -487,7 +491,7 @@ def test_portrait_side_advice_and_layout_prompt(client, application, tela_images
     from webapp.services import application_media, production_review
     draft = client.get(application).get_json()
     for side in ("one", "her own left", "her own right"):
-        description = f"a calico kitten with a white pearl bracelet on {side} forepaw"
+        description = f"a calico kitten with bows on both ears, and a white pearl bracelet on {side} forepaw"
         choice = dict(mode="text", description_en=description)
         draft = save(client, application, draft, changes={"portrait:character_1":choice}).get_json()
         notes = production_review.application_notes(draft)

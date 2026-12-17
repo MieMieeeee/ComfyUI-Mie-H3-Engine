@@ -218,7 +218,7 @@ def application_notes(draft):
         text = item.get("identity_en", "")
         if any(re.search(r"\b(?:bracelet|bangle|wristband|wristwatch|anklet|earring|eyepatch)\b", part, re.I)
                and not re.search(r"\b(?:left|right|both|each|pair)\b", part, re.I)
-               for part in re.split(r"[.;]", text)):
+               for part in re.split(r"[.;]|(?:,\s*|\s+and\s+)(?=(?:and )?(?:an?|one|another|the)\b)", text, flags=re.I)):
             role = next(r["name"] for r in draft["script"]["roles"] if r["id"] == item["role_id"])
             notes.append(role+"的单侧配饰未标明方向。请对照肖像，能确认时按角色自身的左、右补充位置。")
     voices = {b["slot_id"]:b for b in draft["bindings"] if b["kind"]=="voice"}

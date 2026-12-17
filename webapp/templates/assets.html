@@ -146,6 +146,7 @@
           <button class="btn" type="button" :disabled="autoBusy || !form.description.trim()"
             @click="draftIdentity()">从描述生成英文外貌</button>
           <small class="muted" x-text="form.identity_en.length+' / 420'"></small>
+          <p class="warn small" x-show="portraitSideNote(form.identity_en)" x-text="portraitSideNote(form.identity_en)"></p>
           <p class="muted small">构图、首尾帧和视频共用。只写可见特征，单侧配饰按角色自身左右描述。</p>
           <p class="warn small" x-show="detail && detail.identity_en && form.identity_en===detail.identity_en && form.description!==detail.description">详细描述已修改，制作仍优先用这里的英文外貌。请核对后保存。</p>
         </div>

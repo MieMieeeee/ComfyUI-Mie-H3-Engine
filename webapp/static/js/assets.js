@@ -18,6 +18,20 @@ async function draftIdentityFromText(form, current) {
   return true;
 }
 
+// The same item can appear in more than one view of a turnaround.
+// Flag uncertain readings while the author can still inspect the source.
+function portraitSideNote(text) {
+  // "bows on both ears, and a bracelet on one wrist" still needs a side.
+  const parts=(text||"").split(/[.;]|(?:,\s*|\s+and\s+)(?=(?:and )?(?:an?|one|another|the)\b)/i).filter(s=>
+    /\b(?:bracelet|bangle|wristband|wristwatch|anklet|earring|eyepatch)s?\b/i.test(s));
+  if(parts.some(s=>/\b(?:both|pair|each|bracelets|bangles|wristbands|anklets|earrings)\b/i.test(s)
+    || (/\bleft\b/i.test(s) && /\bright\b/i.test(s))))
+    return "请核对配饰数量。正面和背面看到的可能是同一件。";
+  if(parts.some(s=>!/\b(?:left|right)\b/i.test(s)))
+    return "配饰未标明左右。请对照肖像，能确定时按角色自身左右填写。";
+  return "";
+}
+
 function assetsPage() {
   return {
     kind: "character",

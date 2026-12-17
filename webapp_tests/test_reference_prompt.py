@@ -94,6 +94,36 @@ def test_legacy_identity_with_caption_noise_and_explicit_card_priority():
     assert not portrait_identity(dict(meta,description_pending=True))
 
 
+def test_long_portrait_does_not_break_a_short_identity_or_a_dress_color_list():
+    text = ("A calico kitten with a round, fluffy build and oversized head. "
+            "She wears a cream dress printed with tiny flowers in blue, peach, yellow, and pink. "
+            "A fitted bodice, a lined skirt and a collar complete the dress. "
+            "A small fabric bow closes the back of the collar, and a narrow seam with buttons ends in a bow at the waist. "
+            "A string of small pearl beads circles the kitten's left wrist. "
+            "A tiny cream ribbon bow is tied at the base of each ear.")
+    profile = asset_profile("portrait", dict(description=text))["identity_en"]
+    assert len(profile)<=420 and profile.startswith("a calico kitten with a round, fluffy build and oversized head.")
+    assert "in blue, peach, yellow, and pink" in profile and "left wrist" in profile
+
+
+@pytest.mark.parametrize("accessories,expected", [
+    ("Ivory satin bows sit beside both ears, another is tied at the center back waist, "
+     "and a white pearl bracelet circles her left wrist", "white pearl bracelet circles her left wrist"),
+    ("Cream satin bows adorn both ears, an ivory pearl bracelet circles one wrist, "
+     "and a large cream fabric bow closes the dress at the center back", "ivory pearl bracelet circles one wrist"),
+])
+def test_short_overflow_preserves_clothes_and_accessory_without_guessing_side(accessories, expected):
+    head = ("Young calico kitten with a compact, fluffy build, cream-white fur, orange tabby patches, "
+            "smoky charcoal ears and crown, amber eyes, pink nose, and a white muzzle with orange cheek stripes")
+    clothing = ("She wears a cream floral cotton dress with a rounded Peter Pan collar, "
+                "short sleeves, fitted waist, and flared skirt")
+    text = ". ".join([head, clothing, accessories])
+    assert len(text) > 420
+    card = asset_profile("portrait", dict(description=text))["identity_en"]
+    assert len(card) <= 420 and head in card and clothing in card and expected in card
+    assert ("left" in card) == ("left" in expected) and "right" not in card
+
+
 def test_long_portrait_keeps_late_accessory_with_no_absence_list():
     text = ("A brown cat, " + "soft whiskers, "*32 + "green eyes. "
             "He wears a tweed cap and a bracelet on his right wrist, with no other jewelry. "

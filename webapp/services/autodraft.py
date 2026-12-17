@@ -729,7 +729,12 @@ PORTRAIT_DETAILS = (
     "For clothing and accessories, name the pieces actually worn, in positive terms. "
     "Include their materials, colors and placement. For a one-sided accessory "
     "use the character's own left or right, independent of the viewer or pose. "
-    "Check all available views or author notes. If the side is unclear, leave it unspecified. "
+    "Check all available views or author notes. In a turnaround, reason about each view "
+    "separately before merging. For a front view, viewer-right is the wearer's left; "
+    "for a back view, viewer-right is the wearer's right. A repeated item on the same "
+    "anatomical side across views is one item. Only describe a pair if both are "
+    "visible together in one view or confirmed by the author. If uncertain omit side or count. "
+    "If the side is unclear, leave it unspecified. "
     "Do not list absent items or describe the opposite side as bare."
 )
 
@@ -741,7 +746,15 @@ _CHARACTER_IMAGE_HINT = (
     "a noun phrase giving species, apparent age, build, colors, face and distinguishing "
     "features. Then describe wardrobe and accessories in short complete sentences. "
     "Exclude poses, actions, props being held, background, lighting, layout and camera. "
-    "Use short sentences. Output only the portrait, without tags or directions."
+    "Aim for 300-380 characters TOTAL, including spaces. Use one compact noun phrase "
+    "with all key colors and facial markings, one short sentence for clothes, and "
+    "one for distinguishing accessories. Reserve room for their colors and exact "
+    "placement before minor tailoring details. For an animal use its species and age, "
+    "not human role nouns. Name the visible color of each accessory alongside its material. "
+    "Give each one-sided accessory its own short sentence, separate from bows, "
+    "clothing or other items. State the wearer's own side and exact anatomical "
+    "attachment point if clear, using the species' limb name where appropriate. "
+    "Output only the portrait, without tags or directions."
 )
 
 _CHARACTER_TEXT_HINT = (

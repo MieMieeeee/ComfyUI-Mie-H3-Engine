@@ -3136,6 +3136,12 @@ def test_asset_new_character_card_survives_only_for_same_picture(page):
     page.wait_for_function("() => document.querySelector('textarea[maxlength]').value.length>0")
     identity = page.locator('[x-model="form.identity_en"]')
     assert identity.input_value()==card
+    identity.fill("Cream bows adorn both ears, an ivory pearl bracelet circles one wrist.")
+    page.get_by_text("配饰未标明左右",exact=False).wait_for(state="visible")
+    identity.fill("Two pearl bracelets circle the right foreleg and left wrist.")
+    page.get_by_text("请核对配饰数量",exact=False).wait_for(state="visible")
+    identity.fill(card)
+    page.get_by_text("请核对配饰数量",exact=False).wait_for(state="hidden")
     page.locator('[x-model="form.voice"]').fill("manual voice")
     image.set_input_files({"name":"b.png","mimeType":"image/png","buffer":png_bytes()})
     assert identity.input_value()=="" and page.locator('[x-model="form.description"]').input_value()==""
@@ -3154,7 +3160,7 @@ def test_a_cropped_region_is_what_gets_saved(page):
     images=[]
     def draft(route):
         images.append(route.request.post_data_json["image"])
-        route.fulfill(json={"description":"A kitten.", "identity_en":"a calico kitten"})
+        route.fulfill(json={"description":"A kitten.", "identity_en":"a kitten with an ivory bracelet"})
     page.route("**/api/assets/auto",draft)
     _intake_with_picture(page, "裁剪目标")
     page.get_by_label("声音说明", exact=False).fill("低沉男声")
@@ -3176,6 +3182,9 @@ def test_a_cropped_region_is_what_gets_saved(page):
         has_text="将保存这个区域").count() == 1
     button(page,"✨ AI 补全描述").click()
     page.wait_for_function("() => document.querySelector('.intake-asset-form textarea').value.length>0")
+    page.get_by_text("配饰未标明左右",exact=False).wait_for(state="visible")
+    page.locator('[x-model="intake.assetForm.identity_en"]').fill("a calico kitten")
+    page.get_by_text("配饰未标明左右",exact=False).wait_for(state="hidden")
 
     button(page, "存入资产库").click()
     page.locator(".intake-asset-done").wait_for(state="visible", timeout=8000)
