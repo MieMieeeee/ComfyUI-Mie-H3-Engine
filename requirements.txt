@@ -11,7 +11,7 @@
 #     the three authoring packages have independent versions.
 #
 #   torchaudio - the audio paths need it. ComfyUI does not ship it.
-comfyui-mie-craft>=0.2.4
+comfyui-mie-craft>=0.2.5
 torchaudio
 
 # The web front end (webapp/), which ships with this plugin and runs on

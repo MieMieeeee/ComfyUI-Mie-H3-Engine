@@ -44,6 +44,16 @@ function assetsPage() {
     imageFile: null,
     draftedFields: {},
     confirmDescription: false,
+    confirmVoice: false,
+    get inferredVoice() {
+      return !!this.draftedFields.voice && this.form.voice === this.draftedFields.voice;
+    },
+    get needsVoiceReview() {
+      const same = this.form.name === this.detail.name;
+      return this.kind === "character" && !!(this.audioFile || (same && this.detail.audio_count))
+        && (this.inferredVoice || (same && this.form.voice === this.detail.voice
+            && !!(this.audioFile || this.detail.voice_description_pending)));
+    },
     audioFile: null,
     message: "",
     autoHint: "",
@@ -124,7 +134,7 @@ function assetsPage() {
        只选了新图/新音频（U03）也是改动：文件选择计入未保存。 */
     get isDirty() {
       if (!this.editing) return false;
-      if (this.imageFile || this.audioFile || this.confirmDescription) return true;
+      if (this.imageFile || this.audioFile || this.confirmDescription || this.confirmVoice) return true;
       try { return JSON.stringify(this.form) !== this.baselineForm; }
       catch { return true; }
     },
@@ -175,6 +185,7 @@ function assetsPage() {
       this.audioFile = null;
       this.autoHint = "";
       this.confirmDescription = false;
+      this.confirmVoice = false;
       this.form = { name: "", description: "", identity_en:"", voice: "", ambience: "" };
       this.draftedFields = {};
       this.baselineForm = JSON.stringify(this.form);
@@ -186,6 +197,7 @@ function assetsPage() {
       this.releaseMedia();
       this.editing = true;
       this.confirmDescription = false;
+      this.confirmVoice = false;
       this.imageFile = null;
       this.audioFile = null;
       this.autoHint = "";
@@ -240,11 +252,13 @@ function assetsPage() {
       audioPreview.stop();
       if (this.audioObjectUrl) URL.revokeObjectURL(this.audioObjectUrl);
       this.audioFile = file;
+      this.confirmVoice = false;
       this.audioObjectUrl = URL.createObjectURL(file);
     },
 
     /* 保存前反悔：文件选择撤掉（U01/U03），原媒体原样保留。 */
     undoAudioPick() {
+      this.confirmVoice = false;
       audioPreview.stop();
       if (this.audioObjectUrl) URL.revokeObjectURL(this.audioObjectUrl);
       this.audioObjectUrl = "";
@@ -334,6 +348,8 @@ function assetsPage() {
       body.append("description", this.form.description || "");
       if (this.kind === "character") {
         body.append("voice", this.form.voice || "");
+        if (this.inferredVoice) body.append("voice_inferred", "yes");
+        if (this.needsVoiceReview && this.confirmVoice) body.append("confirm_voice", "yes");
         if(this.form.identity_en || this.detail.identity_en)
           body.append("identity_en", this.form.identity_en || "");
         if (this.confirmDescription && this.form.name===this.detail.name)

@@ -289,6 +289,72 @@ def test_preview_guards_newly_selected_library_asset(client,application):
     assert save(client,application,d,action="save",changes=delta).status_code==200
 
 
+def test_voice_review_follows_sample_all_the_way_to_prompt(client, application):
+    from conftest import PNG_1x1, WAV_1S
+    from tela_production import compile_application
+    name, key = "voice-test", "voice:character_2"
+    voice = "a distinctive gravelly voice"
+    library.save_character(name, "A lamb.", voice, image_raw=PNG_1x1, audio_raw=WAV_1S)
+    assert not library.get_character(name)["voice_description_pending"]
+    library.save_character(name, audio_raw=WAV_1S[:-2]+bytes([90,12]))
+    library.save_character(name, description="A singing lamb.")
+    assert library.get_character(name)["voice_description_pending"]
+    d = client.get(application).get_json()
+    response = save(client,application,d,action="confirm",changes={
+        key:dict(mode="existing",name=name),"portrait:character_2":dict(mode="existing",name=name)})
+    assert response.status_code==200, response.get_json()
+    d = client.get(application).get_json()
+    binding = next(b for b in d["bindings"] if b["slot_id"]==key)
+    assert binding["unverified"] and "timbre_en" not in binding
+    def compiled():
+        snapshot = client.get(application+"?confirmed=1").get_json()
+        return "\n".join(compile_application(snapshot).plan["shots"][0]["prompt"])
+    assert voice not in compiled() and "<Audio 1>" in compiled()
+    response = client.post("/api/assets/character",data=dict(name=name,confirm_voice="yes"))
+    assert response.status_code==200, response.get_json()
+    assert not library.get_character(name)["voice_description_pending"]
+    assert save(client,application,d,action="confirm").status_code==409
+    d = client.get(application).get_json()
+    assert save(client,application,d,action="confirm").status_code==200
+    assert voice in compiled()
+
+
+def test_sample_manifest_order_and_auto_voice_review(client, monkeypatch, tmp_path):
+    from conftest import PNG_1x1, WAV_1S
+    import hashlib
+    # Use a non-canonical path, as with a Windows short name or junction.
+    monkeypatch.setenv("MIE_ASSET_LIBRARY",str(tmp_path/"sub"/".."/"voices"))
+    name = "multi"
+    clips = sorted([WAV_1S, WAV_1S[:-2]+bytes([42,12])],
+                   key=lambda b:hashlib.sha256(b).digest(),reverse=True)
+    library._library.save_character(library.library_dir(), name, "A lamb.", "young voice",
+        png_bytes_list=[PNG_1x1], wav_bytes_list=clips, voice_inferred=True, **library._library_kwargs())
+    detail = library.get_character(name)
+    assert detail["voice_description_pending"]
+    for i,entry in enumerate(detail["audios"]):
+        assert client.get(entry["url"]).data==clips[i]==library.character_audio_file(name,i).read_bytes()
+    assert len(detail["audios"])==2
+    library.save_character(name,voice="a warm baritone")
+    assert not library.get_character(name)["voice_description_pending"]
+
+
+def test_same_actor_audio_drift_does_not_share_portrait_hash(client,application):
+    from conftest import PNG_1x1, WAV_1S
+    name, sound, image = "same-actor", "voice:character_2", "portrait:character_2"
+    library.save_character(name,"A lamb.","soft voice",image_raw=PNG_1x1,audio_raw=WAV_1S)
+    d = client.get(application).get_json()
+    choice = dict(mode="existing",name=name)
+    before = save(client,application,d,action="save",changes={
+        image:choice,sound:dict(choice,description_en="a quiet low voice")}).get_json()
+    library.save_character(name,audio_raw=WAV_1S[:-2]+bytes([10,12]),confirm_voice=True)
+    after = client.get(application).get_json()
+    assert before["slot_hashes"][image]==after["slot_hashes"][image]
+    assert before["slot_hashes"][sound]!=after["slot_hashes"][sound]
+    binding = next(b for b in after["bindings"] if b["slot_id"]==sound)
+    assert binding["unverified"] and "timbre_en" not in binding
+    assert save(client,application,before,action="confirm").status_code==409
+
+
 def test_mixed_profiles_and_confirmed_figure(client, application):
     from tela_production import compile_application
     d = client.get(application).get_json()

@@ -122,32 +122,18 @@ def _png_data_url(png_bytes: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
 
 
-def _natural_key(name: str):
-    """Sort 02 after 1 the way the core library does (U01: the sample
-    list the page plays has to match the order the engine loads)."""
-    import re
-
-    return [int(part) if part.isdigit() else part.lower()
-            for part in re.split(r"(\d+)", name)]
-
-
-def _audio_files(name: str, kind: str) -> list:
-    root = pathlib.Path(library_dir()) / (kind + "s") / name
-    folder = root / "audio"
-    if not folder.is_dir():
-        folder = root
-    return [p for p in sorted(folder.glob("*"), key=lambda p: _natural_key(p.name))
-            if p.suffix.lower() in (".wav", ".mp3") and p.is_file()]
+def _character_samples(name: str) -> list:
+    return _library.character_audio_paths(library_dir(), name, **_library_kwargs())
 
 
 def character_audio_file(name: str, index: int) -> pathlib.Path:
     """Resolve the selected clip in the same order as the asset preview."""
     if not name or pathlib.Path(name).name != name or name in (".", "..") or type(index) is not int or index < 0:
         raise ValueError("无效的声样引用")
-    return _audio_files(name, "character")[index]
+    return _character_samples(name)[index]
 
 
-def _audio_entries(name: str, kind: str) -> list:
+def _audio_entries(name: str) -> list:
     """The character's audio files as playable entries.
 
     The bytes already come back from the loader, but the page needs a
@@ -158,10 +144,11 @@ def _audio_entries(name: str, kind: str) -> list:
     """
     import urllib.parse
 
-    files = _audio_files(name, kind)
-    base = "/library/%s/%s/audio/" % (kind + "s", urllib.parse.quote(name))
+    files = _character_samples(name)
+    # Craft resolves junctions and Windows short names when locating clips.
+    root = pathlib.Path(library_dir()).resolve()
     return [{"index": number, "ext": p.suffix.lstrip("."),
-             "url": base + urllib.parse.quote(p.name), "file": p.name}
+             "url": "/library/" + urllib.parse.quote(p.relative_to(root).as_posix()), "file": p.name}
             for number, p in enumerate(files, 1)]
 
 
@@ -169,10 +156,11 @@ def get_character(name: str) -> dict:
     """One character's metadata, its portrait and its audio clips."""
     data = _library.load_character(library_dir(), name, **_library_kwargs())
     images = data.get("png_bytes_list") or []
-    audios = _audio_entries(name, "character")
+    audios = _audio_entries(name)
     return {
         "kind": "character",
         "description_pending": bool(data.get("description_pending")),
+        "voice_description_pending": bool(data.get("voice_description_pending")),
         "identity_en": data.get("identity_en", ""),
         "name": data.get("name", name),
         "description": data.get("description", ""),
@@ -256,7 +244,8 @@ def to_wav_bytes(raw: bytes) -> bytes:
 def save_character(name: str, description: str = None, voice: str = None,
                    image_raw: bytes = None, audio_raw: bytes = None,
                    on_exists: str = "upsert", expected_hash: str = None,
-                   confirm_description: bool = False, identity_en: str = None) -> dict:
+                   confirm_description: bool = False, identity_en: str = None,
+                   confirm_voice: bool = False, voice_inferred: bool = False) -> dict:
     """Create or update a character.
 
     ``image_raw`` / ``audio_raw`` of None mean "keep what is on disk", so
@@ -289,6 +278,10 @@ def save_character(name: str, description: str = None, voice: str = None,
         kwargs["confirm_description"] = True
     if identity_en is not None:
         kwargs["identity_en"] = identity_en
+    if confirm_voice:
+        kwargs["confirm_voice"] = True
+    if voice_inferred:
+        kwargs["voice_inferred"] = True
     return _library.save_character(
         library_dir(), name, description, voice,
         png_bytes_list=png_bytes, wav_bytes_list=wav_bytes,

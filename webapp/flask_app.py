@@ -272,6 +272,8 @@ def create_app() -> Flask:
                     identity_en=_field(data, form, "identity_en"),
                     image_raw=image_raw, audio_raw=audio_raw,
                     confirm_description=form.get("confirm_description")=="yes" or data.get("confirm_description") is True,
+                    confirm_voice=form.get("confirm_voice")=="yes" or data.get("confirm_voice") is True,
+                    voice_inferred=form.get("voice_inferred")=="yes" or data.get("voice_inferred") is True,
                     on_exists=on_exists, expected_hash=expected_hash)
             elif kind == "scene":
                 ambience = _field(data, form, "ambience")
@@ -1132,11 +1134,15 @@ def create_app() -> Flask:
 
     @app.route("/library/<path:relpath>")
     def library_file(relpath):
-        """An asset's picture, straight from the library."""
-        root = (config.PLUGIN_ROOT / "asset_library")
+        """Serve only asset media, including clips in a configured library."""
+        root = pathlib.Path(library.library_dir()).resolve()
         target = (root / relpath).resolve()
-        if not comfy.inside_tree(root.resolve(), target):
+        if not comfy.inside_tree(root, target):
             abort(403)
+        if target.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".wav", ".mp3"}:
+            abort(404)
+        if target.relative_to(root).parts[0] not in {"characters", "scenes"}:
+            abort(404)
         if not target.is_file():
             abort(404)
         return send_from_directory(root, relpath)

@@ -76,7 +76,7 @@ def asset_profile(kind, metadata):
         profile = portrait_identity(metadata)
         return {"identity_en": profile} if profile else {}
     value = metadata.get("voice")
-    if kind != "voice" or not isinstance(value, str):
+    if kind != "voice" or metadata.get("voice_description_pending") or not isinstance(value, str):
         return {}
     value = re.split(r"[\n.!?;]", value.strip(), maxsplit=1)[0].strip()
     if len(value)>180 or not re.fullmatch(r"[A-Za-z][A-Za-z0-9,' /-]{2,}", value):

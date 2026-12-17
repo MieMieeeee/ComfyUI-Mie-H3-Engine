@@ -63,8 +63,10 @@ function scriptApplication() {
         const binding = this.data.bindings.find(b=>b.slot_id===key);
         const status = this.changes[key] ? (["inherit","h3"].includes(choice.mode) ? "skipped" : choice.mode==="text" ?
           (choice.description_en?.trim() || /^[A-Za-z]/.test(choice.description||"") ? "ready":"pending") : choice.name||choice.ref?"ready":"pending") : binding?.status || "skipped";
-        return {...s, choice, status, local, unverified:!this.changes[key] && binding?.unverified,
-          detail:this.changes[key] ? "" : binding?.error||binding?.profile_note,
+        const pendingVoice = s.kind==="voice" && choice.name && choice.media_only!=="yes" &&
+          !choice.description && !choice.description_en && this.samples["character/"+choice.name]?.voicePending;
+        return {...s, choice, status, local, unverified:this.changes[key] ? !!pendingVoice : binding?.unverified,
+          detail:this.changes[key] ? (pendingVoice?"音色描述待核对，本次仅用声样。":"") : binding?.error||binding?.profile_note,
           options:s.role_id ? this.data.characters : this.data.environments,
           canGenerate:this.data.presets.includes(s.kind) || this.presets.includes(s.kind),
           highlight:s.strong || !["skipped","ready"].includes(status) || !!this.changes[key]};
@@ -442,7 +444,8 @@ function scriptApplication() {
       try {
         const asset = await api.get("/api/assets/"+kind+"/"+encodeURIComponent(name));
         this.samples[key] = {image:asset.image, audio:asset.audios?.[0]?.url, loaded:true,
-          description:asset.description,voice:asset.voice,ambience:asset.ambience};
+          description:asset.description,voice:asset.voice_description_pending?"":asset.voice,
+          voicePending:asset.voice_description_pending,ambience:asset.ambience};
       } catch(e) { this.error = e.message; delete this.samples[key]; }
     },
     preview(row) {

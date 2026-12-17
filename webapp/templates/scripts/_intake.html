@@ -159,6 +159,7 @@
                       <span>声音说明（角色必填）</span>
                       <input class="input" x-model="intake.assetForm.voice"
                              placeholder="例如：低沉男声">
+                      <small class="muted" x-show="intake.assetForm.voice && intake.assetForm.draftedFields?.voice===intake.assetForm.voice">AI 根据形象建议音色，未分析声样。</small>
                     </label>
                     <label class="field">
                       <span>描述</span>

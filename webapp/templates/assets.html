@@ -68,7 +68,7 @@
         <div class="sample-list" x-show="kind === 'character'">
           <span class="small"><strong>声音样本</strong>
             <span class="muted" x-show="(detail.audios || []).length"
-                  x-text="'（' + (detail.audios || []).length + ' 段；引擎按序号顺序使用）'"></span>
+                  x-text="'（' + (detail.audios || []).length + ' 段，剧本默认用第 1 段）'"></span>
           </span>
           <template x-for="clip in detail.audios || []" :key="clip.url">
             <div class="sample-row">
@@ -110,7 +110,10 @@
           <template x-if="kind === 'character'">
             <dt>音色</dt>
           </template>
-          <dd x-show="kind === 'character'" x-text="detail.voice || '（空）'"></dd>
+          <dd x-show="kind === 'character'">
+            <span x-text="detail.voice || '（空）'"></span>
+            <p class="warn small" x-show="detail.voice_description_pending">音色描述待核对。当前仅使用声样，试听后可在编辑中确认。</p>
+          </dd>
           <template x-if="kind === 'scene'">
             <dt>环境音</dt>
           </template>
@@ -152,7 +155,8 @@
         </div>
         <label class="field" x-show="kind === 'character'">
           <span>音色描述（角色必填）</span>
-          <input class="input" x-model="form.voice" placeholder="例如：young female, soft timbre">
+          <input class="input" x-model="form.voice" @input="confirmVoice=false" placeholder="例如：young female, soft timbre">
+          <small class="muted" x-show="inferredVoice">AI 根据形象建议音色，未分析声样。</small>
         </label>
         <label class="field" x-show="kind === 'scene'">
           <span>环境音（英文）</span>
@@ -184,6 +188,13 @@
             : '音色样本（可选）'"></span>
           <input class="input" type="file" accept="audio/*" @change="pickAudio($event)">
         </label>
+        <div class="field" x-show="needsVoiceReview">
+          <p class="warn small">请试听第 1 段。未确认也可保存，制作时仅使用声样。</p>
+          <button class="btn" type="button" x-show="!audioObjectUrl && detail.audios?.length"
+                  @click="playSample('review-voice', detail.audios[0].url)"
+                  x-text="audioPreviewState.key==='review-voice' && audioPreviewState.playing ? '暂停试听' : '试听第 1 段'"></button>
+          <label><input type="checkbox" x-model="confirmVoice"> 已试听，音色描述与声样一致</label>
+        </div>
         <div class="media-compare" x-show="audioObjectUrl">
           <p class="small" style="margin: 0">
             将替换 <span x-text="detail.audio_count || 0"></span> 段现有样本。

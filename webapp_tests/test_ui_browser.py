@@ -2965,6 +2965,34 @@ def test_a_picked_audio_previews_locally_and_can_be_undone(page):
         has_text="将替换").filter(visible=True).count() == 0
 
 
+def test_asset_voice_sample_review_and_confirmation(page):
+    _api_put_character("换声核对")
+    _open_asset(page, "换声核对")
+    button(page, "✏️ 编辑").click()
+    audio = page.locator("input[type=file][accept='audio/*']")
+    checkbox = page.locator('[x-model="confirmVoice"]')
+    def pick(seconds):
+        audio.set_input_files({"name":"new.wav","mimeType":"audio/wav","buffer":_wav_bytes(seconds)})
+    pick(1.5)
+    checkbox.check()
+    pick(1.6)
+    assert not checkbox.is_checked()
+    page.locator(".media-compare").filter(has_text="将替换").get_by_role("button",name="撤销本次选择").click()
+    checkbox.wait_for(state="hidden")
+    pick(1.7)
+    button(page, "💾 保存").click()
+    note = page.get_by_text("音色描述待核对。",exact=False)
+    note.wait_for(state="visible")
+    button(page, "✏️ 编辑").click()
+    button(page, "试听第 1 段").click()
+    checkbox.check()
+    button(page, "💾 保存").click()
+    checkbox.wait_for(state="hidden")
+    note.wait_for(state="hidden")
+    button(page, "✏️ 编辑").click()
+    assert not checkbox.is_visible()
+
+
 def test_only_picking_media_counts_as_unsaved_work(page):
     """U03: replacing ONLY the audio (no text change) is still unsaved
     work - switching assets asks, refusing keeps both the form and the

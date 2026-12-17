@@ -812,6 +812,7 @@ const scriptsIntakePart = {
       body.append("name", form.name.trim());
       body.append("description", description);
       if (form.kind === "character") body.append("voice", form.voice);
+      if (form.voice && form.draftedFields?.voice===form.voice) body.append("voice_inferred","yes");
       if (form.kind === "character" && form.identity_en) body.append("identity_en",form.identity_en);
       // “另存”按创建走（F06）：同名是 409 决策，不是静默覆盖。
       if (!overwrite) body.append("on_exists", "create");

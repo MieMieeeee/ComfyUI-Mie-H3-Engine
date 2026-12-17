@@ -327,6 +327,11 @@ def _profile(slot, choice, item, meta):
     if choice.get("media_only") == "yes":
         item["media_only"] = True
         return
+    if (kind == "voice" and meta.get("voice_description_pending")
+            and not any(choice.get(k) for k in ("description", "description_en"))):
+        item["unverified"] = True
+        item["profile_note"] = "音色描述待核对。本次仅用声样，可在角色库试听后确认。"
+        return
     if (kind == "portrait" and meta.get("description_pending")
             and not any(choice.get(k) for k in ("description", "description_en"))):
         item["unverified"] = True
@@ -414,7 +419,8 @@ def _media_mark(item, cache):
     src = item.get("source")
     if not src:
         return None
-    key = digest(src)
+    # The same character and index can refer to both a portrait and a voice.
+    key = (item["kind"], digest(src))
     if key not in cache:
         if item["kind"] == "voice":
             path = (application_media.media_path(src["ref"], True) if "ref" in src
