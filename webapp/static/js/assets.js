@@ -10,11 +10,12 @@
 
 // Both asset entry points edit the same English card. Re-check the draft
 // after the request so a late response cannot overwrite an author's edit.
-async function draftIdentityFromText(form, current) {
-  const description=form.description, previous=form.identity_en;
-  const result=await api.post("/api/application-description",{kind:"portrait",description});
-  if(!current() || form.description!==description || form.identity_en!==previous)return false;
-  form.identity_en=result.description_en;
+async function draftIdentityFromText(form, current, kind="portrait") {
+  const key=kind==="scene"?"environment_en":"identity_en";
+  const description=form.description, previous=form[key];
+  const result=await api.post("/api/application-description",{kind,description});
+  if(!current() || form.description!==description || form[key]!==previous)return false;
+  form[key]=result.description_en;
   return true;
 }
 
@@ -40,7 +41,7 @@ function assetsPage() {
     selected: "",
     detail: {},
     editing: false,
-    form: { name: "", description: "", identity_en:"", voice: "", ambience: "" },
+    form: { name: "", description: "", identity_en:"", environment_en:"", voice: "", ambience: "" },
     imageFile: null,
     draftedFields: {},
     confirmDescription: false,
@@ -186,7 +187,7 @@ function assetsPage() {
       this.autoHint = "";
       this.confirmDescription = false;
       this.confirmVoice = false;
-      this.form = { name: "", description: "", identity_en:"", voice: "", ambience: "" };
+      this.form = { name: "", description: "", identity_en:"", environment_en:"", voice: "", ambience: "" };
       this.draftedFields = {};
       this.baselineForm = JSON.stringify(this.form);
       this.message = "";
@@ -206,6 +207,7 @@ function assetsPage() {
         name: this.detail.name || "",
         description: this.detail.description || "",
         identity_en: this.detail.identity_en || "",
+        environment_en: this.detail.environment_en || "",
         voice: this.detail.voice || "",
         ambience: this.detail.ambience || "",
       };
@@ -301,6 +303,18 @@ function assetsPage() {
       finally{this.autoBusy=false}
     },
 
+    async draftEnvironment() {
+      if(this.autoBusy)return;
+      const form=this.form, photo=this.imageFile;
+      this.autoBusy=true;
+      try {
+        if(!await draftIdentityFromText(form,()=>form===this.form && photo===this.imageFile,"scene"))return;
+        this.draftedFields.environment_en=form.environment_en;
+        this.confirmDescription=false;
+        this.message="已根据文字起草英文布景，请对照场景图核对。";
+      }catch(e){this.message=e.message}
+      finally{this.autoBusy=false}
+    },
     async autoFill() {
       if (this.autoBusy) return;
       this.autoBusy = true;
@@ -356,6 +370,9 @@ function assetsPage() {
           body.append("confirm_description", "yes");
       } else {
         body.append("ambience", this.form.ambience || "");
+        body.append("environment_en", this.form.environment_en || "");
+        if (this.confirmDescription && this.form.name===this.detail.name)
+          body.append("confirm_description","yes");
       }
       if (this.imageFile) body.append("image", this.imageFile);
       if (this.audioFile) body.append("audio", this.audioFile);

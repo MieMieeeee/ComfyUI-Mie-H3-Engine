@@ -75,6 +75,19 @@ def input_image(item):
     return shot_visuals.import_image(stream)
 
 
+def _blocking(slot, act, names, cast, choice):
+    """Use the opening cast only. The author's additions belong to this layout."""
+    lines = []
+    for rid in cast:
+        position = act["blocking"].get(rid) or act.get("blocking_en", {}).get(rid, "")
+        position = re.sub(r"<?Character\s+(\d+)>?", lambda m:names.get("character_"+m[1], m[0]), position)
+        extra = choice.get("placement_"+rid, "") if slot["kind"]=="composition" else ""
+        detail = "，".join(filter(None,(position,extra)))
+        if detail:
+            lines.append(names[rid]+"："+detail)
+    return "。".join(lines)
+
+
 def _prepare(slot, draft, choice, items):
     # Browser data is always literal input. It cannot set a graph, node or filename.
     from webapp.services import application_presets
@@ -100,14 +113,15 @@ def _prepare(slot, draft, choice, items):
             descriptions.append(f"{who}的造型参考，取其中一个{actor or '角色'}扮演{who}，"
                                 "保持该角色的服装款式、颜色、图案和配饰，按指定站位调整姿态")
         elif item["kind"] == "scene":
-            descriptions.append("场地布景参考，可调整镜头角度和空间，为人物留出位置")
+            descriptions.append("场地布景参考，保持空间结构、陈设位置、材质和灯光，按景别取景，角色自然融入原有空间")
         else:
             descriptions.append("构图参考，保持人物身份、相对大小和站位")
     if choice.get("base_ref"):
         base = choice["base_ref"]
         if not media_path(base, False).is_file():
             raise ValueError("参考图已丢失，请重新选择")
-        descriptions.insert(0, "待修改的原图，保留未提及的画面细节和构图，按修改要求调整")
+        descriptions.insert(0, ("本幕构图底图，保持原机位、人物相对大小与站位，按修改要求局部调整"
+                               if slot["kind"]=="composition" else "待修改的原图，保留未提及的画面细节和构图，按修改要求调整"))
         refs.insert(0, dict(source=dict(kind="input_image",ref=base),preprocess={}))
     spec = (json.loads(_preset(slot["kind"]).read_text(encoding="utf-8"))
             if custom else application_presets.defaults(slot["kind"], descriptions))
@@ -129,10 +143,10 @@ def _prepare(slot, draft, choice, items):
         if slot["kind"] == "portrait":
             context.append("单个角色正面全身定妆照，背景简洁，面部清晰，身体完整，单一视角，无文字")
         elif slot["kind"] == "scene":
-            context.append("无人空景，平视广角，留出前景和人物活动的地面，单幅无文字")
+            context.append("空置布景的环境摄影，平视广角，前景地面开阔，单幅无文字")
         elif slot["kind"] in ("composition", "first_frame", "last_frame"):
             cast = [role_names[r] for r in cast_ids]
-            context.append("一张横向全景剧照，所有角色处在同一个连贯空间内，视线自然，画面无文字")
+            context.append("一张横向剧照，所有角色处在同一个连贯空间内，视线自然，画面无文字")
             if cast:
                 context.append(f"共{len(cast)}个角色，各出现一次，清晰可见，互不遮挡："+"、".join(cast))
             else:
@@ -151,6 +165,14 @@ def _prepare(slot, draft, choice, items):
             context.append(labels[key]+" "+desc)
     if slot["kind"] in ("composition","first_frame","last_frame"):
         from tela_production.reference_prompt import effective_identity
+        if len(cast_ids)>1:
+            context.append("站位中的画面左右以观众视角为准，人物之间的前后关系按场景纵深安排，各自保持指定体型和身高比例")
+        act = draft["acts"][slot["acts"][0]-1]
+        shot = next(s for s in board["shots"] if s["id"] == act["shot_ids"][0])
+        framing = next((c["framing"] for c in shot.get("camera_cuts", [])
+                        if c["before_event"]==act["event_ids"][0]), board.get("camera",{}).get("framing"))
+        context.append({"medium_shot":"中景","wide_shot":"全景","close_up":"近景",
+                        "medium_close_up":"中近景","two_shot":"双人景" if len(cast_ids)==2 else None}.get(framing))
         for rid in cast_ids:
             portrait = "portrait:"+rid
             text, _ = effective_identity(board, rid, items.get(portrait), layout)
@@ -164,13 +186,12 @@ def _prepare(slot, draft, choice, items):
             if picked.get("status")!="ready":
                 context.append(scene["name"]+" "+scene["description"])
         if slot["kind"] in ("composition", "first_frame", "last_frame"):
-            context.append("，".join(role_names[k]+pos for k,pos in act["blocking"].items()
-                                     if k in cast_ids))
+            context.append(_blocking(slot, act, role_names, cast_ids, choice))
     if slot["kind"] in ("first_frame", "last_frame"):
         shot = next(s for s in board["shots"] if s["id"] == slot["shot_id"])
         context.append("描绘开场状态" if slot["kind"] == "first_frame" else "描绘动作完成后的状态")
         for event in shot["events"]:
-            if slot["kind"]=="first_frame" or event["type"] in ("enter","exit") or event["character"] not in cast_ids:
+            if slot["kind"]=="first_frame" or event["type"]=="exit" or event["character"] not in cast_ids:
                 continue
             stage = board.get("thought_staging", {}).get(event["id"], {})
             if stage.get("performance"):
@@ -178,7 +199,11 @@ def _prepare(slot, draft, choice, items):
             if event["type"] != "dialogue":
                 who = board.get("action_participants", {}).get(event["id"], [event["character"]])
                 context.append("、".join(role_names[r] for r in who)+" "+event["text"])
-    put(spec["prompt"], "。".join(dict.fromkeys(filter(None, [spec.get("prefix"),slot["label"], *context, choice.get("prompt")]))))
+    if slot["kind"]=="scene":
+        context.extend([choice.get("prompt"),"纯环境空镜，画面只展示空间、陈设和光影，前后景全部空置"])
+    else:
+        context.append(choice.get("prompt"))
+    put(spec["prompt"], "。".join(dict.fromkeys(filter(None, [spec.get("prefix"),slot["label"], *context]))))
     if "seed" in spec:
         put(spec["seed"], secrets.randbits(48))
     if len(refs) != len(spec.get("images", [])):
@@ -261,7 +286,9 @@ def _generate(draft, slots, items, explicit):
         choice = choices[key]
         try:
             prompt_id = comfy.submit(graph)["prompt_id"]
-            for field in ("ref","error","dependencies","word_dependencies","accepted"):
+            if items[key]["kind"]=="composition" and choice.get("ref"):
+                choice.setdefault("previous_layout", dict(choice))
+            for field in ("ref","error","dependencies","word_dependencies","visual_inputs","accepted"):
                 choice.pop(field, None)
             for field in list(choice):
                 if field.startswith(("figure_", "appearance_")) or field in ("profile_media","_attach_description"):
@@ -286,6 +313,12 @@ def advance(draft, action, target):
             _generate(draft, slots, items, bool(target))
             continue
         selected = [(draft["choices"].get(s["slot_id"], {}), items[s["slot_id"]]) for s in slots]
+        if action=="restore_layout":
+            if (not target or len(slots)!=1 or slots[0]["kind"]!="composition"
+                    or not selected[0][0].get("previous_layout") or selected[0][0].get("job")):
+                raise ValueError("没有可恢复的旧构图，或重画尚未结束")
+            draft["choices"][target] = selected[0][0]["previous_layout"]
+            continue
         if action == "approve":
             if not target or not all(c.get("ref") and b["status"] in ("stale", "review", "ready")
                                      for c, b in selected) or all(b["status"] == "ready" for _, b in selected):
@@ -293,6 +326,8 @@ def advance(draft, action, target):
             for choice, _ in selected:
                 choice.pop("dependencies", None)
                 choice.pop("word_dependencies", None)
+                choice.pop("visual_inputs", None)
+                choice.pop("previous_layout", None)
                 choice["accepted"] = True
             continue
         for choice, item in selected:

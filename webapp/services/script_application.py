@@ -206,6 +206,7 @@ def requirements(board, scenes, acts):
                 ["scene:"+sid] + ["portrait:"+r for r in cast])
             slot = slots[-1]
             slot["opening"] = {r:_position_hint(visits[0], r) for r in cast}
+            slot["blocking"] = {r:visits[0]["blocking"].get(r, "") for r in cast}
             if len(groups)>1:
                 slot["scoped"] = True
                 slot["label"] += " · 第" + "、".join(map(str, slot["acts"])) + "幕"
@@ -324,6 +325,10 @@ def _profile(slot, choice, item, meta):
         return
     if kind not in _PROFILE:
         return
+    if kind=="scene":
+        ambient = choice.get("ambience_en", meta.get("ambience") or "")
+        if ambient:
+            item["ambience_en"] = _english(ambient)
     if choice.get("media_only") == "yes":
         item["media_only"] = True
         return
@@ -332,10 +337,11 @@ def _profile(slot, choice, item, meta):
         item["unverified"] = True
         item["profile_note"] = "音色描述待核对。本次仅用声样，可在角色库试听后确认。"
         return
-    if (kind == "portrait" and meta.get("description_pending")
+    if (kind in ("portrait","scene") and meta.get("description_pending")
             and not any(choice.get(k) for k in ("description", "description_en"))):
         item["unverified"] = True
-        item["profile_note"] = "角色库肖像已更换，原描述待核对。本次仅用图片。"
+        item["profile_note"] = ("场景图已更换，旧布景描述待核对。本次仅用图片。" if kind=="scene"
+                                else "角色库肖像已更换，原描述待核对。本次仅用图片。")
         return
     from tela_production.reference_prompt import asset_profile
     field = _PROFILE[kind]
@@ -347,7 +353,9 @@ def _profile(slot, choice, item, meta):
         if value:
             item[field] = value
     elif kind == "scene":
-        if raw and raw.isascii():
+        if meta.get("environment_en"):
+            item[field] = _english(meta["environment_en"])
+        elif raw and raw.isascii():
             try:
                 item[field] = _english(raw)
             except ValueError:
@@ -361,10 +369,6 @@ def _profile(slot, choice, item, meta):
             "library" if meta and "description_en" not in choice and "description" not in choice else "manual")
         if kind=="portrait" and item["desc_source"]=="library" and meta.get("identity_en"):
             item["desc_source"] = "identity"
-    if kind=="scene":
-        ambient = choice.get("ambience_en", meta.get("ambience") or "")
-        if ambient:
-            item["ambience_en"] = _english(ambient)
 
 
 def _binding(slot, choice):
@@ -435,10 +439,42 @@ def _media_mark(item, cache):
     return digest([cache[key], item.get("preprocess")])
 
 
+def _review_dependencies(draft, slot, choice, item, deps, words, bindings, labels):
+    key = slot["slot_id"]
+    old_media = choice.setdefault("dependencies", deps)
+    old_words = choice.setdefault("word_dependencies", words)
+    layout = slot["kind"] == "composition"
+    if layout:
+        visual = {dep:bindings[dep].get("identity_en") or bindings[dep].get("environment_en") or ""
+                  for dep in deps}
+        before = choice.setdefault("visual_inputs", visual if old_words==words else {})
+    # Keep polling even if a portrait changed while the GPU was working.
+    if choice.get("job") or item["status"]=="failed":
+        return
+    changed = []
+    for dep in dict.fromkeys([*deps, *old_media, *old_words]):
+        image = old_media.get(dep)!=deps.get(dep)
+        text = old_words.get(dep)!=words.get(dep)
+        if not image and not text:
+            continue
+        if not layout and not image:
+            item["profile_note"] = "参考描述已更新，可保留当前图或按新描述重做。"
+            continue
+        label = labels.get(dep, dep)
+        changed.append(label)
+        if layout:
+            draft["layout_changes"].setdefault(key, []).append(dict(
+                label=label, image=image, text=text, before=before.get(dep), after=visual.get(dep)))
+    if changed:
+        draft["dependency_changes"][key] = changed
+        item["status"] = "stale"
+
+
 def _fill(draft, choices, times):
     errors, bindings, fingerprints = [], {}, {}
     labels = {s["slot_id"]:s["label"] for s in draft["slots"]}
     draft["dependency_changes"] = {}
+    draft["layout_changes"] = {}
     media, descriptions, cache = {}, {}, {}
     for slot in draft["slots"]:
         key = slot["slot_id"]
@@ -467,15 +503,11 @@ def _fill(draft, choices, times):
         deps = {dep:media[dep] for dep in slot["depends_on"]}
         words = {dep:descriptions[dep] for dep in slot["depends_on"]}
         if choice.get("ref") or choice.get("job"):
-            if choice.setdefault("dependencies", deps) != deps:
-                item["status"] = "stale"
-                draft["dependency_changes"][key] = [
-                    labels.get(dep, dep) for dep in dict.fromkeys([*deps, *choice["dependencies"]])
-                    if choice["dependencies"].get(dep) != deps.get(dep)]
-            elif choice.setdefault("word_dependencies", words) != words:
-                item["profile_note"] = "参考描述已更新，可保留当前图或按新描述重做。"
+            _review_dependencies(draft, slot, choice, item, deps, words, bindings, labels)
         media[key] = digest([mark, deps])
-        descriptions[key] = digest([[item.get(k) for k in (*_PROFILE.values(),"ambience_en","figures","figure_appearances")], words])
+        # Keep the legacy digest shape without letting room tone invalidate pictures.
+        visual = [item.get(k) for k in _PROFILE.values()]
+        descriptions[key] = digest([[*visual, None, item.get("figures"), item.get("figure_appearances")], words])
         fingerprints[key] = digest([item, media[key], descriptions[key]])
         if item["status"] not in ("ready", "skipped"):
             errors.append(slot["label"]+" · "+item.get("error", {
@@ -521,7 +553,7 @@ def _change(previous, new):
             selection["_attach_description"] = True
     same_media = all(previous.get(k,"")==selection.get(k,"") for k in ("name","ref","region"))
     if same_media and selection.get("ref"):
-        for k in ("dependencies","word_dependencies"):
+        for k in ("dependencies","word_dependencies","visual_inputs"):
             if k in previous:
                 selection[k] = previous[k]
     if (not same_media and not selection.get("name") and (previous.get("name") or previous.get("ref")) and
@@ -553,10 +585,12 @@ def _selection_change(previous, new):
         raise ValueError("未知资产选择方式")
     prompt = new.get("prompt", "")
     base = new.get("base_ref", "")
+    placements = {k:v.strip() for k,v in new.items() if k.startswith("placement_") and v.strip()}
     if (previous.get("mode") == mode and previous.get("prompt") == prompt
-            and previous.get("base_ref", "") == base):
-        return previous
-    return dict(mode=mode, prompt=prompt, **({"base_ref":base} if base else {}))
+            and previous.get("base_ref", "") == base
+            and placements == {k:v for k,v in previous.items() if k.startswith("placement_")}):
+        return dict(previous)
+    return dict(mode=mode, prompt=prompt, **placements, **({"base_ref":base} if base else {}))
 
 
 def _direct_acts(acts, cuts, seeds):
@@ -669,8 +703,9 @@ def application(name, title, request=None):
             changes = request.get("changes", {})
             # Compare the saved selections against disk before applying local edits.
             # Also require the hash on older clients if they use library assets.
-            check = request.get("action") == "confirm" and (
-                "expected_input_hash" in request or any(c.get("name") for c in choices.values()))
+            check = (request.get("action") == "confirm" and (
+                "expected_input_hash" in request or any(c.get("name") for c in choices.values()))) or (
+                request.get("action") == "approve" and "expected_input_hash" in request)
             if check and changes:
                 base = copy.deepcopy(draft)
                 _resolve(base, copy.deepcopy(choices), times, cuts, seeds)
@@ -684,6 +719,13 @@ def application(name, title, request=None):
                     choices.pop(key, None)
                 else:
                     changed = _change(choices.get(key, {}), value)
+                    if slots[key]["kind"]=="composition" and changed["mode"] in ("interactive","auto"):
+                        prior = choices.get(key, {})
+                        if not changed.get("ref"):
+                            if prior.get("previous_layout"):
+                                changed["previous_layout"] = prior["previous_layout"]
+                            elif prior.get("ref"):
+                                changed["previous_layout"] = prior
                     if changed.get("base_ref"):
                         if slots[key]["kind"] == "voice" or not application_media.media_path(changed["base_ref"], False).is_file():
                             raise ValueError("请提供有效的参考图")
@@ -703,7 +745,11 @@ def application(name, title, request=None):
                 if not item or item["kind"] == "voice" or not item.get("source"):
                     raise ValueError("请先选择或生成一张图片")
                 return {"ref":application_media.input_image(item)}
-            if action in ("generate", "poll", "approve"):
+            if action in ("generate", "poll", "approve","restore_layout"):
+                if action=="approve" and changes and request.get("slot_id") in slots:
+                    slot=slots[request["slot_id"]]
+                    if slot["kind"]=="composition" and set(changes).intersection(slot["depends_on"]):
+                        raise Conflict("上游素材有未保存的调整，请先保存方案，再核对构图。")
                 application_media.advance(draft, action, request.get("slot_id"))
                 _fill(draft, choices, times)
             elif action in ("inspect", "confirm"):

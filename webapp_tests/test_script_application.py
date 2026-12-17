@@ -401,17 +401,112 @@ def test_confirmed_group_identity_never_assumes_species(client,application,appea
         assert appearance in p
 
 
-def test_description_edit_reuses_layout_but_changes_confirmation(client, application):
+def test_scene_replacement_suppresses_old_words_in_picture_and_video(client,application,tela_images):
+    from webapp.services import application_media as media, shot_visuals
+    from tela_production import compile_application
+    name, key = "backdrop", "scene:bakery"
+    blue, red = [shot_visuals.image_path(upload(client,color)).read_bytes() for color in ("blue","red")]
+    text = "A blue room with a brass chandelier."
+    def apply():
+        d = client.get(application).get_json()
+        result = save(client,application,d,action="confirm",changes={key:dict(mode="existing",name=name)})
+        assert result.status_code==200, result.get_json()
+        draft=result.get_json()
+        layout=next(s for s in draft["slots"] if s["slot_id"]=="composition:bakery")
+        graph,_=media._prepare(layout,draft,{}, {b["slot_id"]:b for b in draft["bindings"]})
+        shot=compile_application(client.get(application+"?confirmed=1").get_json()).plan["shots"][0]
+        return graph["1"]["inputs"]["prompt"], " ".join(shot["prompt"])
+    first=library.save_scene(name,"吊灯",image_raw=blue,environment_en=text)
+    assert all(text in p for p in apply())
+    changed=library.save_scene(name,"新场景",image_raw=red,expected_hash=first["content_hash"])
+    assert changed["description_pending"]
+    library.save_scene(name,"新场景",ambience="A quiet hum.",expected_hash=changed["content_hash"])
+    assert library.get_scene(name)["description_pending"]
+    picture,video=apply()
+    assert "chandelier" not in picture+video and "A quiet hum" in video
+    library.save_scene(name,"新场景",image_raw=blue)
+    assert all(text in p for p in apply())
+    library.save_scene(name,"新场景",image_raw=red)
+    r=client.post("/api/assets/scene",data=dict(name=name,description="新场景",confirm_description="yes"))
+    assert r.status_code==200
+    assert all(text in p for p in apply())
+    library.save_scene(name,"新的文字",image_raw=blue,environment_en="A sunny garden")
+    assert all("sunny garden" in p for p in apply())
+
+
+def test_scene_legacy_and_no_implicit_confirmation(client):
+    from webapp.services import shot_visuals
+    raw=lambda c: shot_visuals.image_path(upload(client,c)).read_bytes()
+    name="legacy"
+    text="A blue room"
+    library.save_scene(name,text,image_raw=raw("blue"))
+    file=Path(library.library_dir())/"scenes"/name/"scene.json"
+    payload=json.loads(file.read_text("utf8"))
+    payload.pop("described_image")
+    file.write_text(json.dumps(payload),"utf8")
+    assert not library.get_scene(name)["description_pending"]
+    library.save_scene(name,text,image_raw=raw("red"))
+    assert library.get_asset_meta(name,"scene")["description_pending"]
+    with pytest.raises(ValueError):
+        library.save_scene(name,text,environment_en="<Subject 2> says")
+
+
+def test_description_edit_requires_layout_review_before_reuse(client, application):
     original = client.get(application).get_json()
     portrait = dict(mode="existing", ref=upload(client), description_en="a blond kitten")
     choices = {"portrait:character_1":portrait, "composition:bakery":dict(mode="existing",ref=upload(client,"red"))}
     d = save(client, application, original, action="confirm", changes=choices).get_json()
-    updated = save(client, application, d, action="confirm", changes={
+    updated = save(client, application, d, action="save", changes={
         "portrait:character_1":dict(portrait, description_en="a golden kitten")}).get_json()
-    assert updated["confirmed"] and d["input_hash"]!=updated["input_hash"]
+    assert not updated["confirmed"] and d["input_hash"]!=updated["input_hash"]
     layout = next(b for b in updated["bindings"] if b["slot_id"]=="composition:bakery")
-    assert layout["status"]=="ready" and "保留当前图" in layout["profile_note"]
+    delta=updated["layout_changes"]["composition:bakery"][0]
+    assert layout["status"]=="stale" and not delta["image"]
+    assert delta["before"]=="a blond kitten" and delta["after"]=="a golden kitten"
+    assert save(client,application,updated,action="confirm").status_code==400
+    kept=save(client,application,updated,action="approve",slot_id="composition:bakery").get_json()
+    assert not kept["layout_changes"]
+    assert save(client,application,kept,action="confirm").status_code==200
     assert client.get(application).get_json()["confirmed"]
+
+
+def test_layout_ignores_sound_edits_and_checks_last_seen_card(client,application):
+    from webapp.services import shot_visuals
+    raw=shot_visuals.image_path(upload(client,"red")).read_bytes()
+    name,key="room","composition:bakery"
+    library.save_scene(name,"布景",ambience="Quiet.",image_raw=raw,environment_en="Red tiles")
+    choices={"scene:bakery":dict(mode="existing",name=name),key:dict(mode="existing",ref=upload(client))}
+    d=save(client,application,client.get(application).get_json(),changes=choices).get_json()
+    library.save_scene(name,"布景",ambience="Busy.")
+    assert not client.get(application).get_json()["layout_changes"]
+    library.save_scene(name,"布景",environment_en="Blue tiles")
+    d=client.get(application).get_json()
+    assert d["layout_changes"][key][0]["before"]=="Red tiles"
+    library.save_scene(name,"布景",environment_en="Glass tiles")
+    assert save(client,application,d,action="approve",slot_id=key,
+                expected_input_hash=d["input_hash"],expected_slot_hashes=d["slot_hashes"]).status_code==409
+
+
+def test_layout_candidate_can_restore_original_and_poll_after_change(client,application,tela_images,monkeypatch):
+    from PIL import Image
+    calls=[]
+    monkeypatch.setattr(comfy,"submit",lambda graph:calls.append(graph) or {"prompt_id":"abc"})
+    output=config.COMFYUI_ROOT/"output"
+    output.mkdir(parents=True,exist_ok=True)
+    Image.new("RGB",(32,32),"red").save(output/"test.png")
+    monkeypatch.setattr(comfy,"history",lambda _:{"outputs":{"2":{"images":[{"type":"output","filename":"test.png"}]}}})
+    ref,key=upload(client),"composition:bakery"
+    actor="portrait:character_1"
+    initial=client.get(application).get_json()
+    d=save(client,application,initial,changes={key:dict(mode="existing",ref=ref)}).get_json()
+    c=dict(mode="interactive",placement_character_1="画面左边，身高相近")
+    d=save(client,application,d,action="generate",slot_id=key,changes={key:c}).get_json()
+    assert "画面左边，身高相近" in calls[0]["1"]["inputs"]["prompt"]
+    assert d["choices"][key]["previous_layout"]["ref"]==ref
+    d=save(client,application,d,action="poll",changes={actor:dict(mode="text",description_en="a kitten")}).get_json()
+    assert d["choices"][key]["ref"]!=ref and key in d["layout_changes"]
+    d=save(client,application,d,action="restore_layout",slot_id=key).get_json()
+    assert d["choices"][key]["ref"]==ref and key in d["layout_changes"]
 
 
 def test_layout_opening_roster_and_expansion(pie):

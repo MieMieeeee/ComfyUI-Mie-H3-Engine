@@ -280,6 +280,8 @@ def create_app() -> Flask:
                 result = library.save_scene(
                     name, description, ambience=ambience,
                     image_raw=image_raw, on_exists=on_exists,
+                    environment_en=_field(data, form, "environment_en"),
+                    confirm_description=form.get("confirm_description")=="yes" or data.get("confirm_description") is True,
                     expected_hash=expected_hash)
             else:
                 abort(404)

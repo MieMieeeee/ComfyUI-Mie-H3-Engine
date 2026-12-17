@@ -101,7 +101,7 @@
 
         <dl class="meta-list">
           <dt>描述</dt><dd><span x-text="detail.description || '（空）'"></span>
-            <small class="warn" x-show="detail.description_pending">肖像已更换，旧描述暂不参与制作。可在编辑中核对或重写。</small>
+            <small class="warn" x-show="detail.description_pending" x-text="kind==='scene'?'场景图已更换，旧布景描述待核对。制作时仅使用图片，环境音单独保留。':'肖像已更换，旧描述暂不参与制作。可在编辑中核对或重写。'"></small>
           </dd>
           <template x-if="kind==='character' && detail.identity_en">
             <dt>英文外貌短描述</dt>
@@ -114,6 +114,8 @@
             <span x-text="detail.voice || '（空）'"></span>
             <p class="warn small" x-show="detail.voice_description_pending">音色描述待核对。当前仅使用声样，试听后可在编辑中确认。</p>
           </dd>
+          <dt x-show="kind==='scene' && detail.environment_en">英文布景</dt>
+          <dd x-show="kind==='scene' && detail.environment_en" x-text="detail.environment_en"></dd>
           <template x-if="kind === 'scene'">
             <dt>环境音</dt>
           </template>
@@ -135,7 +137,7 @@
         </label>
         <label class="field">
           <span>描述</span>
-          <textarea class="input" rows="3" x-model="form.description"></textarea>
+          <textarea class="input" rows="3" x-model="form.description" @input="confirmDescription=false"></textarea>
         </label>
         <label x-show="kind==='character' && detail && (imageFile || detail.description_pending) && form.name===detail.name && (form.description===detail.description || (form.identity_en && form.identity_en===detail.identity_en))">
           <input type="checkbox" x-model="confirmDescription"> 已对照当前肖像，继续使用原描述。未勾选时仅使用肖像。
@@ -158,6 +160,18 @@
           <input class="input" x-model="form.voice" @input="confirmVoice=false" placeholder="例如：young female, soft timbre">
           <small class="muted" x-show="inferredVoice">AI 根据形象建议音色，未分析声样。</small>
         </label>
+        <div x-show="kind==='scene'">
+          <label class="field">
+            <span>英文布景短描述（可选）</span>
+            <textarea class="input" rows="3" maxlength="420" x-model="form.environment_en" @input="confirmDescription=false"
+              placeholder="只描述空间、布景、材质和光线。人物站位在应用剧本时设置。"></textarea>
+          </label>
+          <button class="btn" type="button" :disabled="autoBusy || !form.description.trim()" @click="draftEnvironment()">从描述生成英文布景</button>
+          <p class="muted small">构图和视频优先使用英文布景。留空时尝试沿用简短英文描述。</p>
+          <label class="warn small" x-show="(imageFile || detail.description_pending) && form.name===detail.name && (form.environment_en ? form.environment_en===detail.environment_en : form.description===detail.description)">
+            <input type="checkbox" x-model="confirmDescription"> 已对照当前场景图，继续使用原布景描述。未勾选时仅使用图片。
+          </label>
+        </div>
         <label class="field" x-show="kind === 'scene'">
           <span>环境音（英文）</span>
           <input class="input" x-model="form.ambience" placeholder="例如：Quiet room tone">

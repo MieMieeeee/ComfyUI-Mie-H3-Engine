@@ -55,8 +55,23 @@
             <button class="ap-link" x-show="row.choice.base_ref" :disabled="card.status==='generating'" @click="setReference(row,'',row.choice.prompt||'')">移除参考图</button>
           </div>
         </div></template>
+        <small class="muted" x-show="row.kind==='scene'">空景只写空间、陈设和光线。例如写“左侧留出空地”，人物请在构图中安排。</small>
+        <template x-if="row.kind==='composition'">
+          <details class="ap-profile">
+            <summary x-text="'开场站位与大小 · '+layoutUse(row)"></summary>
+            <small>按观众看到的画面补充左右、朝向和身高比例。留空沿用剧本。</small>
+            <template x-for="rid in Object.keys(row.opening)" :key="rid">
+              <label class="field">
+                <span x-text="roleName(rid)+' · '+(row.blocking[rid]||row.opening[rid]||'未指定站位')"></span>
+                <input class="input" :aria-label="roleName(rid)+'的构图补充'" placeholder="例如画面左侧，面向右，身高与同伴相近"
+                  :disabled="card.status==='generating'" :value="row.choice['placement_'+rid]||''"
+                  @input="layoutInput(row,{['placement_'+rid]:$event.target.value})">
+              </label>
+            </template>
+          </details>
+        </template>
         <textarea class="input" rows="2" :placeholder="row.choice.base_ref?'写下要改的部分，例如把窗帘改为蓝色，保留其他细节':row.role_id?partName(row)+'生成要求':'补充生成要求，如调整站位、表情或灯光…'"
-          :aria-label="row.label+'的生成要求'" :value="row.choice.prompt||''" :disabled="card.status==='generating'" @input="edit(row,{prompt:$event.target.value})"></textarea>
+          :aria-label="row.label+'的生成要求'" :value="row.choice.prompt||''" :disabled="card.status==='generating'" @input="row.kind==='composition'?layoutInput(row,{prompt:$event.target.value}):edit(row,{prompt:$event.target.value})"></textarea>
       </div></template>
       <template x-if="hasImageEditor(row) && preview(row)">
         <button class="ap-link" :disabled="card.status==='generating'" @click="usePicture(row)">用这张图修改</button>
@@ -75,6 +90,14 @@
           </small>
         </div>
       </template>
+      <template x-if="row.kind==='composition' && row.choice.previous_layout?.ref">
+        <div class="ap-line">
+          <button class="ap-image" @click="large=preview({choice:row.choice.previous_layout});$refs.light.showModal()">
+            <img :src="preview({choice:row.choice.previous_layout})" alt="重画前的构图">
+          </button>
+          <button class="ap-link" :disabled="busy || card.status==='generating'" @click="send('restore_layout',row.slot_id)">恢复重画前的构图</button>
+        </div>
+      </template>
       <template x-if="row.kind==='composition' && preview(row)">
         <div class="ap-layout-check">
           <small :class="row.status==='stale'?'err':'muted'" x-text="layoutReview(row)"></small>
@@ -85,8 +108,15 @@
               </button>
             </template>
           </div>
-          <button class="ap-link" x-show="row.choice.mode==='existing' && row.canGenerate"
-            @click="edit(row,{mode:'interactive',prompt:''})">按当前选角准备新构图</button>
+          <template x-for="change in data.layout_changes?.[row.slot_id]||[]" :key="change.label">
+            <div>
+              <strong x-text="change.label+' · '+(change.image?'参考图变更':'描述变更')+' · '+layoutUse(row)"></strong>
+              <small x-show="change.text" x-text="'原描述　'+(change.before??'旧方案未记录')"></small>
+              <small x-show="change.text" x-text="'现描述　'+(change.after||'仅图片或剧本默认')"></small>
+            </div>
+          </template>
+          <button class="ap-link" x-show="row.canGenerate" :disabled="busy || card.status==='generating'"
+            @click="redraw(row)">按最新选角和布景重画</button>
         </div>
       </template>
       <template x-if="row.choice.mode==='existing' && row.kind==='portrait' && (row.choice.name||row.choice.ref)">
@@ -146,7 +176,8 @@
       <small class="muted" x-show="card.missing" x-text="'未检测到'+card.missing+'工作流，可选已有或自由生成'"></small>
     </div>
   </template>
-  <button class="btn primary" x-show="card.canApprove" @click="send('approve',card.slot_id)">确认使用</button>
+  <button class="btn primary" x-show="card.canApprove" @click="send('approve',card.slot_id)"
+    x-text="card.status==='stale' && card.kind==='composition'?'已核对，保留这张构图':'确认使用'"></button>
 </div>
 {% endmacro %}
 {% block content %}
@@ -269,7 +300,7 @@
           <template x-for="card in sceneCards" :key="card.slot_id">
             <article class="apply-slot ap-design">
               <div><strong x-text="card.kind==='scene'?'环境底图':'构图与站位'"></strong>
-                <small x-text="'第 '+card.acts.join('、')+' 幕共用'"></small>
+                <small x-text="layoutUse(card)"></small>
                 <small x-text="card.kind==='scene'?'已有场景可直接复用，也可以只用剧本里的场景描述。':'用演员和布景生成一张参考图，固定人物位置和相对大小。'"></small>
               </div>{{ editor() }}
             </article>

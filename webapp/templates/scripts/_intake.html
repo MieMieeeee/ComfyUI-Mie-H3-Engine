@@ -177,6 +177,14 @@
                       <p class="warn small" x-show="portraitSideNote(intake.assetForm.identity_en)"
                          x-text="portraitSideNote(intake.assetForm.identity_en)"></p>
                     </div>
+                    <div x-show="intake.assetForm.kind === 'scene'">
+                      <label class="field">
+                        <span>英文布景短描述（可选）</span>
+                        <input class="input" maxlength="420" x-model="intake.assetForm.environment_en" placeholder="空间、布景、材质和光线">
+                      </label>
+                      <button class="btn" type="button" @click="intakeDraftIdentity()"
+                              :disabled="intake.assetForm.drafting || !intake.assetForm.description.trim()">从描述生成英文布景</button>
+                    </div>
                     <p class="err small" x-show="intake.assetForm.error"
                        x-text="intake.assetForm.error"></p>
                     <!-- 同名资产（F06）：先看现有的是什么，改名或明确覆盖 -->

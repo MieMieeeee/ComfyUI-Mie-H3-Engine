@@ -614,7 +614,7 @@ const scriptsIntakePart = {
     const s = this.intake;
     if (!s || !s.image) return;
     s.assetForm = {
-      kind: "character", name: "", target: "", description: "", identity_en:"", voice: "",
+      kind: "character", name: "", target: "", description: "", identity_en:"", environment_en:"", voice: "",
       draftedFields:{},
       busy: false, error: "", saved: null, drafting: false,
       exists: null,           /* 同名的现有资产（F06），等作者决定 */
@@ -747,10 +747,12 @@ const scriptsIntakePart = {
     if(!form || form.drafting)return;
     form.drafting=true;
     form.error="";
-    const image=form.croppedBlob;
+    const image=form.croppedBlob, kind=form.kind;
+    const key=kind==="scene"?"environment_en":"identity_en";
     try {
-      if(await draftIdentityFromText(form,()=>form===this.intake?.assetForm && image===form.croppedBlob))
-        form.draftedFields.identity_en=form.identity_en;
+      if(await draftIdentityFromText(form,()=>form===this.intake?.assetForm && kind===form.kind && image===form.croppedBlob,
+                                     kind==="scene"?"scene":"portrait"))
+        form.draftedFields[key]=form[key];
     }
     catch(e){form.error=e.message}
     finally {form.drafting=false}
@@ -814,6 +816,7 @@ const scriptsIntakePart = {
       if (form.kind === "character") body.append("voice", form.voice);
       if (form.voice && form.draftedFields?.voice===form.voice) body.append("voice_inferred","yes");
       if (form.kind === "character" && form.identity_en) body.append("identity_en",form.identity_en);
+      if (form.kind === "scene" && form.environment_en) body.append("environment_en",form.environment_en);
       // “另存”按创建走（F06）：同名是 409 决策，不是静默覆盖。
       if (!overwrite) body.append("on_exists", "create");
       if (image) body.append("image", image,

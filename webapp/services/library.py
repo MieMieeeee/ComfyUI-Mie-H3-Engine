@@ -180,6 +180,8 @@ def get_scene(name: str) -> dict:
     images = data.get("png_bytes_list") or []
     return {
         "kind": "scene",
+        "environment_en": data.get("environment_en", ""),
+        "description_pending": bool(data.get("description_pending")),
         "name": data.get("name", name),
         "description": data.get("description", ""),
         "ambience": data.get("ambience", ""),
@@ -318,7 +320,7 @@ def _refuse_existing(kind: str, name: str) -> None:
 
 def save_scene(name: str, description: str, ambience: str = None,
                image_raw: bytes = None, on_exists: str = "upsert",
-               expected_hash: str = None) -> dict:
+               expected_hash: str = None, environment_en=None, confirm_description=False) -> dict:
     """Create or update a scene.
 
     ``ambience`` of None keeps the stored value; an empty string clears
@@ -334,7 +336,8 @@ def save_scene(name: str, description: str, ambience: str = None,
         png_bytes = [to_png_bytes(image_raw)]
     return _library.save_scene(
         library_dir(), name, description, png_bytes_list=png_bytes,
-        ambience=ambience, expected_hash=expected_hash, **_library_kwargs())
+        ambience=ambience, expected_hash=expected_hash, environment_en=environment_en,
+        confirm_description=confirm_description, **_library_kwargs())
 
 
 AssetConflictError = _library.AssetConflictError

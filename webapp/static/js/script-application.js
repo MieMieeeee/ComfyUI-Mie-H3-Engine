@@ -63,10 +63,11 @@ function scriptApplication() {
         const binding = this.data.bindings.find(b=>b.slot_id===key);
         const status = this.changes[key] ? (["inherit","h3"].includes(choice.mode) ? "skipped" : choice.mode==="text" ?
           (choice.description_en?.trim() || /^[A-Za-z]/.test(choice.description||"") ? "ready":"pending") : choice.name||choice.ref?"ready":"pending") : binding?.status || "skipped";
-        const pendingVoice = s.kind==="voice" && choice.name && choice.media_only!=="yes" &&
-          !choice.description && !choice.description_en && this.samples["character/"+choice.name]?.voicePending;
-        return {...s, choice, status, local, unverified:this.changes[key] ? !!pendingVoice : binding?.unverified,
-          detail:this.changes[key] ? (pendingVoice?"音色描述待核对，本次仅用声样。":"") : binding?.error||binding?.profile_note,
+        const asset=this.samples[(s.role_id?"character/":"scene/")+choice.name];
+        const pending = choice.name && choice.media_only!=="yes" && !choice.description && !choice.description_en &&
+          (s.kind==="voice" ? asset?.voicePending : asset?.imagePending);
+        return {...s, choice, status, local, unverified:this.changes[key] ? !!pending : binding?.unverified,
+          detail:this.changes[key] ? (pending?(s.kind==="voice"?"音色描述待核对，本次仅用声样。":"图片描述待核对，本次仅用图片。"):"") : binding?.error||binding?.profile_note,
           options:s.role_id ? this.data.characters : this.data.environments,
           canGenerate:this.data.presets.includes(s.kind) || this.presets.includes(s.kind),
           highlight:s.strong || !["skipped","ready"].includes(status) || !!this.changes[key]};
@@ -248,6 +249,7 @@ function scriptApplication() {
       if(row.choice[key]!==undefined)return row.choice[key];
       if(key==="description")return (row.kind==="voice"?entry?.voice:entry?.description)||"";
       if(key==="ambience_en")return entry?.ambience||"";
+      if(row.kind==="scene" && key==="description_en" && entry?.environment && !entry.imagePending && row.choice.description===undefined)return entry.environment;
       const b=this.data.bindings.find(b=>b.slot_id===row.slot_id);
       if(key==="description_en" && b?.source?.name && b.source.name===row.choice.name && row.choice.description===undefined)
         return b.identity_en||b.timbre_en||b.environment_en||"";
@@ -279,6 +281,14 @@ function scriptApplication() {
       return row.depends_on.filter(key=>key.startsWith("portrait:"))
         .map(key=>this.slotRow(key)).filter(p=>p && this.preview(p));
     },
+    layoutUse(row) {
+      const acts=row.kind==="composition" && !row.shot_id ? row.acts.filter(n=>{
+        const key="layout:"+this.data.acts[n-1].shot_ids[0];
+        const local=this.changes[key]||this.data.choices[key];
+        return !local || local.mode==="inherit";
+      }) : row.acts;
+      return acts.length ? "第 "+acts.join("、")+" 幕" : "各幕已单独设置";
+    },
     layoutReview(row) {
       const deps=row.choice.dependencies||{};
       if(row.status==="stale"){
@@ -290,6 +300,21 @@ function scriptApplication() {
       if(row.choice.mode==="existing" || !Object.keys(deps).length)
         return "已有构图可能来自其他选角，请逐一核对人物、衣着与站位。";
       return "请对照本次选角，核对衣着、相对大小与站位。";
+    },
+    layoutInput(row, patch={}) {
+      const current=this.slotRow(row.slot_id).choice;
+      const next={mode:"interactive",prompt:current.prompt||""};
+      if(current.base_ref)next.base_ref=current.base_ref;
+      for(const id of Object.keys(row.opening||{})){
+        const key="placement_"+id;
+        if(current[key])next[key]=current[key];
+      }
+      this.edit(row,{...next,...patch});
+    },
+    redraw(row) {
+      // Use current upstream references and keep the old picture for comparison only.
+      this.layoutInput(row,{base_ref:""});
+      return this.send("generate",row.slot_id);
     },
     get missingVisuals() {
       if(!this.data)return [];
@@ -410,6 +435,7 @@ function scriptApplication() {
     },
     setReference(row,ref,prompt="") {
       if(row.role_id)this.separate[row.role_id]=true;
+      if(row.kind==="composition")return this.layoutInput(row,{prompt,base_ref:ref});
       this.edit(row,{mode:"interactive",prompt,base_ref:ref});
     },
     async usePicture(row) {
@@ -444,7 +470,8 @@ function scriptApplication() {
       try {
         const asset = await api.get("/api/assets/"+kind+"/"+encodeURIComponent(name));
         this.samples[key] = {image:asset.image, audio:asset.audios?.[0]?.url, loaded:true,
-          description:asset.description,voice:asset.voice_description_pending?"":asset.voice,
+          description:asset.description_pending?"":asset.description,voice:asset.voice_description_pending?"":asset.voice,
+          imagePending:asset.description_pending,environment:asset.environment_en,
           voicePending:asset.voice_description_pending,ambience:asset.ambience};
       } catch(e) { this.error = e.message; delete this.samples[key]; }
     },
@@ -510,7 +537,7 @@ function scriptApplication() {
     },
     body(action,slot_id) {
       return {board_hash:this.data.board_hash, revision:this.data.revision, changes:this.changes,
-        ...(action==="confirm"?{expected_input_hash:this.data.input_hash,expected_slot_hashes:this.data.slot_hashes,
+        ...(["confirm","approve"].includes(action)?{expected_input_hash:this.data.input_hash,expected_slot_hashes:this.data.slot_hashes,
           reviewed_input_hash:this.identityPreview?.key===this.identityKey?this.identityPreview.input_hash:undefined}:{}),
         times:this.times,cuts:this.cuts,seeds:this.seeds,action,slot_id};
     },

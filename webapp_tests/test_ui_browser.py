@@ -327,6 +327,42 @@ def test_a_character_can_be_created_edited_and_deleted(page):
     assert api_get("/api/assets")["characters"] == []
 
 
+def test_scene_card_review_after_replacing_image(page):
+    page.set_default_timeout(7000)
+    errors=[]
+    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    page.route("**/api/application-description",lambda r:r.fulfill(json={"description_en":"A glass counter."}))
+    page.goto(BASE + "/assets", wait_until="networkidle")
+    page.get_by_role("button", name="场景").click()
+    button(page, "＋ 新建").click()
+    page.locator('[x-model="form.name"]').fill("场景换图")
+    page.locator('[x-model="form.description"]').fill("玻璃柜台")
+    def picture(size):
+        page.locator("input[type=file]").first.set_input_files(
+            {"name":"room.png","mimeType":"image/png","buffer":png_bytes(size,size)})
+    picture(5)
+    button(page,"从描述生成英文布景").click()
+    page.wait_for_function("() => document.querySelector('[x-model=\"form.environment_en\"]').value.length>0")
+    button(page,"💾 保存").click()
+    page.get_by_text("A glass counter.",exact=True).first.wait_for()
+    button(page,"✏️ 编辑").click()
+    picture(7)
+    box=page.get_by_role("checkbox",name="已对照当前场景图",exact=False)
+    box.check()
+    picture(8)
+    assert not box.is_checked()
+    button(page,"💾 保存").click()
+    note=page.get_by_text("场景图已更换",exact=False)
+    note.wait_for(state="visible")
+    button(page,"✏️ 编辑").click()
+    box.check()
+    button(page,"💾 保存").click()
+    button(page,"✏️ 编辑").wait_for()
+    note.wait_for(state="hidden")
+    assert page.request.post(BASE+"/api/assets/scene/"+urllib.parse.quote("场景换图")+"/delete").ok
+    assert not errors
+
+
 def test_a_scene_can_be_created_edited_and_deleted(page):
     page.goto(BASE + "/assets", wait_until="networkidle")
     page.wait_for_timeout(700)
@@ -1410,6 +1446,17 @@ def test_application_checks_layout_and_voice_against_cast(page):
     assert page.get_by_alt_text("待修改的参考图").get_attribute("src").endswith(
         page.locator(".ap-layout-check").first.locator("..").locator("img").first.get_attribute("src").split("/")[-1])
     page.get_by_label("本幕独立构图的处理方式",exact=True).select_option("inherit")
+    page.get_by_alt_text("沿用的场景构图").wait_for()
+    page.locator("select[aria-label$='构图与站位的处理方式']").first.select_option("interactive")
+    page.get_by_text("开场站位与大小",exact=False).first.click()
+    page.get_by_label("甲的构图补充",exact=True).first.fill("左侧，面向右")
+    page.locator("textarea[aria-label$='构图与站位的生成要求']").first.fill("暖色布景")
+    with page.expect_response(lambda r:"/api/script-applications/" in r.url and r.request.method=="POST") as saved:
+        button(page,"保存方案").click()
+    updated=saved.value.json()["choices"]
+    layout=next(v for k,v in updated.items() if k.startswith("composition:"))
+    assert layout["placement_character_1"]=="左侧，面向右" and layout["prompt"]=="暖色布景"
+    button(page,"恢复重画前的构图").click()
     page.get_by_alt_text("沿用的场景构图").wait_for()
     assert not errors
 
