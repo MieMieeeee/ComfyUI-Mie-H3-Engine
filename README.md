@@ -1,3 +1,18 @@
+## H3 短剧工作台 · 0.7.3+mie.2 测试版
+
+1. 在启动器中选定 ComfyUI 环境，进入 **H3 短剧工作台**。首次使用点 **下载 H3 引擎**，已有安装点 **更新引擎**。
+2. 如果显示 **安装依赖**，点它并等待安装完成。升级用户请确认该环境的 Python 已安装 `comfyui-mie-craft>=0.2.6`。旧启动器可能只检查能否导入包，跳过版本检查。
+3. 待当前任务结束，重启 ComfyUI 和工作台，在大语言模型设置里配置服务。用图片起草需要所选服务支持识图。
+4. 生成构图和渲染视频还需要另行安装或更新 [Mie-Tela](https://github.com/MieMieeeee/ComfyUI-Mie-Tela)，并准备对应的模型。可以先测试剧本起草与改稿。
+
+如果更新后仍使用旧依赖，在整合包根目录打开 PowerShell，使用该环境的 Python 补装。以下命令适用于标准便携版目录结构。
+
+```powershell
+& .\python_embeded\python.exe -m pip install -r .\ComfyUI\custom_nodes\ComfyUI-Mie-H3-Engine\requirements.txt
+```
+
+多轮转述请核对发言人，硬切请核对新幕第一条动作，提交前检查时长和素材提醒。详见[流程验收标准](docs/WORKFLOW_ACCEPTANCE.md)。
+
 > ## ⚠️ 这是 Mie 的分叉（fork），不是上游发行版
 >
 > **上游**：`ethanfel/ComfyUI-MiniMaxH3-Context-Loop`（GPL-3.0，作者 `NikoDemon80` / `Ethanfel`）。

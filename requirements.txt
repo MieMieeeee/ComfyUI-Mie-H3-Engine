@@ -34,4 +34,4 @@ flask>=3.0
 soundfile>=0.12
 aiohttp>=3.9
 comfyui-mie-llm>=0.2.0
-comfyui-mie-prompt>=0.2.0
+comfyui-mie-prompt>=0.2.2

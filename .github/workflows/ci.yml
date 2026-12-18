@@ -71,7 +71,7 @@ jobs:
           # the engine registers nothing and the node cannot recognise the
           # app it started - both look like "the web app did not answer".
           python -m pip install psutil aiohttp
-          python -m pip install "comfyui-mie-llm>=0.2.0" "comfyui-mie-prompt>=0.2.0" "comfyui-mie-craft>=0.2.0"
+          python -m pip install "comfyui-mie-llm>=0.2.0" "comfyui-mie-prompt>=0.2.2" "comfyui-mie-craft>=0.2.6"
           # The browser tests drive the pages: they are the only ones
           # that can see what a person sees. Two bugs got past the API
           # tests and were caught here - a confirmation box inside the

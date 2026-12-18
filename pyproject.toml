@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "comfyui-mie-h3-engine"
 description = "Mie's fork of the MiniMax H3 Context Loop — the H3 long-video generation engine for the short-drama platform: recursive, checkpointed MiniMax H3 scene loops plus native-first AV target masking for inpainting, motion/audio continuity, audiovisual review, resume, and final assembly for ComfyUI."
-version = "0.7.3+mie.1"
+version = "0.7.3+mie.2"
 license = "GPL-3.0"
 license-files = ["LICENSE"]
 readme = "README.md"
@@ -16,7 +16,7 @@ dependencies = [
     # llm packages. They have to be installed into ComfyUI's own python,
     # not just the system one.
     "comfyui-mie-llm>=0.2.0",
-    "comfyui-mie-prompt>=0.2.0",
+    "comfyui-mie-prompt>=0.2.2",
     "comfyui-mie-craft>=0.2.6",
 ]
 authors = [
