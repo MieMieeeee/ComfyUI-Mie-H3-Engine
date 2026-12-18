@@ -15,6 +15,8 @@ _PLAN = """你为已经确认的剧本做局部修改。只返回 JSON 差异，
  "visits":[{"start":1,"name":"客厅","en":"living room","blocking":{"人名":"沙发上"},"framing":"medium_shot"}]}
 edits 中每个受影响的旧编号限一项，未改的事件省略。before、after 是插入的事件数组。改某一条原话或动作只给 text。删除用 remove:true。
 例如把某句提问前的原动作换成新动作，引用该动作自己的编号，只给 {"edits":[{"event":5,"text":"新动作"}]}。禁止再插入旧动作或在对白前重复动作。
+当观众需要看清台词所指或要处置的道具时，先让它清楚入画。上一拍已建立且仍可见时直接沿用，避免和另一件手持物混淆。画外提及无需展示。边说边操作只写一次，放在本人对白的 during。可用切镜省略不重要的换手、找物过程，保留关键因果。
+换地点或改动作时，核对本幕的中英文站位和动作所需的场景条件，不照搬上幕姿势。
 一段内同一个人持续拿着同一件道具，首次写明即可，不要每句前重复拿起。
 未明确要求改词，原对白逐字保留，不能在插入动作里重述。多人同步表演只用一条 action，actors 为人名数组。新增对白用 dialogue。同步语气和表情在该条 edits 内写 delivery 或 during，例如 {"event":3,"delivery":{"text":"放轻音量","en":"softly"},"during":{"text":"微笑","en":"smiling"}}，清除某项用 null。只在前后独立动作时用 before 和 after。
 framing 表示该事件前切换景别，限 two_shot、medium_shot、medium_close_up、close_up、wide_shot。移除镜头切换用 null。

@@ -205,11 +205,16 @@ class FirstPass:
         return {"required": {"plan_json": ("STRING", {"multiline": True}), "model": (MODEL,),
                 **settings(False)}, "optional": {"asset_collection": ("MIE_TELA_ASSET_COLLECTION_V1",),
                 "options": (OPTIONS,),
+                "require_origin": ("BOOLEAN", {"default": False}),
                 "use_frame_locks": ("BOOLEAN", {"default": True})}}
 
     def run(self, plan_json, model, asset_collection=None, options=None,
-            use_frame_locks=True, **config):
+            use_frame_locks=True, require_origin=False, **config):
+        from .preflight import check_origin
         plan = json.loads(plan_json)
+        if not check_origin(plan, asset_collection, require_origin) and asset_collection is not None:
+            import logging
+            logging.getLogger(__name__).warning("旧版手工素材集合，计划来源未校验")
         check_runtime(plan, config)
         if not use_frame_locks and any(s.get("frame_locks") for s in plan["shots"]):
             raise ValueError("当前方案包含首尾帧，请启用 use_frame_locks 或取消绑定。")
@@ -224,11 +229,13 @@ class SecondPass(FirstPass):
     def INPUT_TYPES(cls):
         return {"required": {"take_id": ("STRING", {"default": ""}), "model": (MODEL,),
                 "upscale_model": ("LATENT_UPSCALE_MODEL",), **settings(True)},
-                "optional": {"options": (OPTIONS,)}}
+                "optional": {"options": (OPTIONS,), "expected_plan_sha256": ("STRING", {"default": ""})}}
 
-    def run(self, take_id, model, upscale_model, options=None, **config):
+    def run(self, take_id, model, upscale_model, options=None, expected_plan_sha256="", **config):
         items = takes.read(take_id)
         shots = [item["record"]["shot"] for item in items]
+        if expected_plan_sha256 and takes.digest({"shots": shots}) != expected_plan_sha256:
+            raise ValueError("一采存档内的分幕计划与确认版本不一致，请重新选择预览。")
         check_runtime({"shots": shots}, config)
         for item in items:
             if item["record"]["stage"] != "first":

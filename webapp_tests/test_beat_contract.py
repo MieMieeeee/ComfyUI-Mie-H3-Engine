@@ -176,7 +176,8 @@ def test_preflight_rejects_stale_renderer(monkeypatch):
         nodes.update({n["class_type"]:{} for n in json.loads(path.read_text("utf8")).values()})
     with pytest.raises(ValueError, match="重启"):
         application_render.graph_for(content, "probe", nodes)
-    nodes["MieH3TelaScriptApplication"]["description"] = "net_v1"
+    nodes["MieH3TelaScriptApplication"]["description"] = "net_v1 h3_origin_v1"
+    nodes["MieH3SegmentFirstPass"]["input"] = {"optional":{"require_origin":["BOOLEAN"]}}
     graph = application_render.graph_for(content, "probe", nodes)
     assert json.loads(graph["50"]["inputs"]["plan_json"]) == compile_application(content,base_seed=192614).plan
 

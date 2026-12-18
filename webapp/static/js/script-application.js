@@ -4,6 +4,39 @@ function scriptApplication() {
     names: [], name: "", title: "方案 1", data: null, changes: {}, times: {}, samples: {},
     busy: false, notice: "", error: "", timer: null, batch: false, audit: [], auditBindings: [],
     identityPreview:null, identityTimer:null, identityError:"",
+    checkedPlan:null, checkTimer:null, imageReviews:{}, reviewingImage:"",
+    visualSource(task){
+      const b=this.auditBindings.find(b=>b.kind===task.kind && b.asset_id===task.asset_id);
+      if(!b?.source)return "";
+      return this.preview({kind:task.kind,choice:b.source});
+    },
+    async checkImage(task){
+      if(this.reviewingImage)return;
+      const key=this.planKey;
+      this.error="";
+      this.reviewingImage=task.key;
+      try {
+        const row=await api.post(this.endpoint,{...this.body("check_image"),image_key:task.key});
+        if(key===this.planKey)this.imageReviews[task.key]=row;
+      } catch(e){if(key===this.planKey)this.error=e.message}
+      finally {this.reviewingImage=""}
+    },
+    get planKey(){return JSON.stringify([this.identityKey,this.times,this.seeds,this.cuts])},
+    get preflight(){return this.checkedPlan?.key===this.planKey ? this.checkedPlan.report : null},
+    scheduleCheck(key){
+      clearTimeout(this.checkTimer);
+      if(!this.data||this.preflight||this.unfinished.length)return;
+      this.checkTimer=setTimeout(async()=>{
+        if(this.planKey!==key || this.busy)return;
+        try {
+          const r=await api.post(this.endpoint,this.body("inspect"));
+          if(this.planKey===key){
+            this.auditBindings=r.bindings;
+            this.checkedPlan={key,report:r.preflight};
+          }
+        } catch { /* The explicit inspection reports incomplete selections. */ }
+      },450);
+    },
     identitySources:{manual:"本方案填写",vision:"识图",translation:"翻译",library:"角色库 · 从原描述提取",identity:"角色库 · 英文短描述",
       script:"剧本默认",figure:"构图定位",media:"仅用图片",image:"肖像未附文字",
       unverified:"描述待核对",free:"H3 自由生成",pending:"素材待准备"},
@@ -18,7 +51,8 @@ function scriptApplication() {
       return "/api/script-applications/" + encodeURIComponent(this.name) + "?title=" + encodeURIComponent(this.title);
     },
     get edited() {
-      return !!Object.keys(this.changes).length || ["times","cuts","seeds"].some(k =>
+      return JSON.stringify(this.imageReviews)!==JSON.stringify(this.data?.image_reviews || {}) ||
+        !!Object.keys(this.changes).length || ["times","cuts","seeds"].some(k =>
         JSON.stringify(this[k]) !== JSON.stringify(this.data?.[k] || {}));
     },
     get cut() { return this.cuts[this.act?.id] || {transition:"hard_cut"}; },
@@ -380,6 +414,8 @@ function scriptApplication() {
       for (const act of data.acts) {
         if (act.needs_duration && act.duration_seconds != null) this.times[act.id] = act.duration_seconds;
       }
+      this.checkedPlan={key:this.planKey,report:data.preflight};
+      this.imageReviews={...data.image_reviews};
       clearTimeout(this.timer);
       if (data.bindings.some(b => b.status === "generating")) {
         this.schedulePoll();
@@ -525,9 +561,10 @@ function scriptApplication() {
       this.error = "";
       this.audit = [];
       try {
-        const key=this.identityKey;
+        const key=this.identityKey, planKey=this.planKey;
         const result = await api.post(this.endpoint,this.body("inspect"));
-        if(this.identityKey!==key)return;
+        if(this.planKey!==planKey)return;
+        this.checkedPlan={key:planKey,report:result.preflight};
         this.identityPreview={identities:result.identities,input_hash:result.input_hash,key};
         this.auditBindings = result.bindings;
         this.audit = result.audit;
@@ -539,14 +576,32 @@ function scriptApplication() {
       return {board_hash:this.data.board_hash, revision:this.data.revision, changes:this.changes,
         ...(["confirm","approve"].includes(action)?{expected_input_hash:this.data.input_hash,expected_slot_hashes:this.data.slot_hashes,
           reviewed_input_hash:this.identityPreview?.key===this.identityKey?this.identityPreview.input_hash:undefined}:{}),
-        times:this.times,cuts:this.cuts,seeds:this.seeds,action,slot_id};
+        times:this.times,cuts:this.cuts,seeds:this.seeds,action,slot_id,image_reviews:this.imageReviews};
     },
     async send(action, slot_id) {
       this.error = this.notice = "";
       this.busy = true;
       if (action === "generate") this.batch = !slot_id;
       try {
-        const data = await api.post(this.endpoint,this.body(action,slot_id));
+        const body=this.body(action,slot_id);
+        if(action==="confirm"){
+          if(!this.preflight){
+            const key=this.planKey;
+            const result=await api.post(this.endpoint,{...body,action:"inspect"});
+            if(this.planKey!==key)return;
+            this.auditBindings=result.bindings;
+            this.checkedPlan={key,report:result.preflight};
+            const warnings=report=>(report?.checks||[]).filter(r=>r.code!=="entry");
+            const latest=warnings(result.preflight);
+            if(latest.length && JSON.stringify(latest)!==JSON.stringify(warnings(this.data.preflight))){
+              this.notice="请核对最新的制作提醒，再确认继续。";
+              this.$nextTick(()=>this.$refs.audit?.scrollIntoView({block:"nearest"}));
+              return;
+            }
+          }
+          body.reviewed_plan=this.preflight.review_id;
+        }
+        const data = await api.post(this.endpoint,body);
         this.adopt(data);
         const active=data.bindings.filter(b=>b.status==="generating").length;
         this.notice = active ? "正在准备 "+active+" 项素材…" : data.confirmed ? "方案已确认" : "方案已保存";
@@ -563,6 +618,7 @@ function scriptApplication() {
     get running() {return ["queued","running"].includes(this.job?.status)},
     get canRefine(){
       return !this.edited && this.job?.status==="success" && this.job.params?.quality==="preview" &&
+        !!this.data?.preflight && this.job.params.plan_sha256===this.data.preflight.plan_sha256 &&
         this.job.params.application_revision===this.data?.revision && this.job.params.input_hash===this.data?.input_hash &&
         !!(this.job.params.first_take || this.job.texts?.["53"]);
     },
@@ -577,7 +633,8 @@ function scriptApplication() {
       this.busy=true;this.notice="正在向 ComfyUI 提交制作任务…";
       try {
         const url=this.endpoint.replace("?","/render?");
-        this.job=await api.post(url,{board_hash:saved.board_hash,revision:saved.revision,input_hash:saved.input_hash,quality,preview_job});
+        this.job=await api.post(url,{board_hash:saved.board_hash,revision:saved.revision,input_hash:saved.input_hash,
+          plan_sha256:saved.preflight.plan_sha256,quality,preview_job});
         try {localStorage.setItem(this.endpoint,this.job.job_id)} catch { /* Tracking still works in this tab. */ }
         this.$nextTick(()=>this.$refs.result?.scrollIntoView({block:"nearest"}));
         this.notice="";this.watch(this.job.job_id,this.endpoint);

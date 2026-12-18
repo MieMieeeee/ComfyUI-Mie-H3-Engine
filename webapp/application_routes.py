@@ -90,6 +90,11 @@ def application(name):
     if request.method == "POST" and not isinstance(data, dict):
         return jsonify(error="需要制作方案"), 400
     try:
+        if data and data.get("action") == "check_image":
+            from webapp.services.scene_review import check
+            snapshot = service.application(name, request.args.get("title","方案 1").strip(),
+                                           dict(data, action="inspect"))
+            return jsonify(check(snapshot, data.get("image_key")))
         draft = service.application(name, request.args.get("title", "方案 1").strip(), data)
         if request.method == "GET" and request.args.get("confirmed") == "1":
             if not draft["confirmed"]:
@@ -100,8 +105,9 @@ def application(name):
                     from tela_production import compile_application
                 except ImportError:
                     return jsonify(error="本机尚未安装 Production 编译模块，已确认的方案仍可下载"), 503
-                result = compile_application(snapshot)
-                return jsonify(audit=result.audit)
+                from tela_production.preflight import WEB_SEED
+                result = compile_application(snapshot, base_seed=WEB_SEED)
+                return jsonify(audit=result.audit, preflight=draft["preflight"])
             return jsonify(snapshot)
         return jsonify(draft)
     except service.Conflict as exc:

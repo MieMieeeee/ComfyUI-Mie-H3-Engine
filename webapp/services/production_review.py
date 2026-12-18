@@ -6,6 +6,7 @@ import re
 
 from mie_craft.script import contract
 from tela_production.application import timing_for_act
+from tela_production.preflight import estimate
 
 # These depend on a particular render plan. The shared V2 warnings assume
 # that every shot after the first consumes a history prefix.
@@ -15,43 +16,7 @@ _PLAN_TAGS = (
     "text-only crowds", "shouting delivery", "long same-speaker burst",
 )
 _TIGHT = "speech and action budget too tight for a slow delivery"
-# Only an adjacent delivery cue by the speaker can share the line's time.
-# Keep independent movement, explicit pauses, entrances and exits as beats.
-_DIRECTION = re.compile(
-    r"(?:以|用|故意|特意|刻意|改用|压低|提高|放慢|加快|不|直接|继续|保持|带着)*"
-    r"(?:[\u3400-\u9fff]{0,5}的)?(?:语气|语调|语速|口吻|音量|嗓音|声音|声线|方言|普通话|口音|轻声|低声|大声|小声)"
-    r"(?:继续|平静|温和|缓慢|激动|冷淡|轻柔|冷静|急促|地|着|说话|说|问|回答|回应|追问|发问|反问|解释|道)*[。！]?"
-    r"|speaks? (?:softly|quietly|in a .+? tone)\.?", re.I)
-_MOVEMENT = re.compile(
-    r"停顿|沉默|等待|等了|顿了|片刻|几秒|秒钟|随后|接着|然后|之后|先|再|"
-    r"走|跑|转身|转头|抬|放下|拿起|递|伸手|起身|坐下|跳|开门|关门|"
-    r"\b(?:pause|wait|then|walk|turn|stand|raise|pick up)\w*\b", re.I)
-_POSE = re.compile(r"(?:(?:面向|对着|看着|望着|面对|盯着)[^，。！？、,]{1,12}[，,]?)?"
-                   r"(?:神情|神色|表情|神态|面色|一脸|面带)[^，。！？、,]{1,8}[。！]?")
 _REACTION = re.compile(r"不解|疑惑|惊讶|愣住|错愕|困惑|诧异|茫然|反应|puzzled|confused|surprised", re.I)
-
-
-def _with_line(events, i):
-    event = events[i]
-    if event["type"] != "action" or i+1 >= len(events):
-        return False
-    following = events[i+1]
-    if following["type"] != "dialogue" or following["character"] != event["character"]:
-        return False
-    text = event["text"].strip()
-    if _MOVEMENT.search(text):
-        return False
-    return bool(_POSE.fullmatch(text) or _DIRECTION.fullmatch(text))
-
-
-def estimate(shot, participants=None, asset=None):
-    if asset and asset.get("timing_mode") == "net_v1":
-        return contract.estimate_shot_seconds(shot, rate=5.5, beat_seconds=1.2, travel_seconds=2, asset=asset)
-    events = shot["events"]
-    serial = [e for i, e in enumerate(events)
-              if len((participants or {}).get(e["id"], ())) > 1 or not _with_line(events, i)]
-    return contract.estimate_shot_seconds(dict(shot, events=serial), rate=5.5,
-                                          beat_seconds=1.2, travel_seconds=2.0)
 
 
 def _plan_warning(text):

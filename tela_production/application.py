@@ -118,6 +118,8 @@ def _bindings(items, roles, scenes, shots):
         if kind == "video" and (source.get("include_audio") or options.get("include_audio")):
             raise ValueError(f"{slot}: video {asset} with original audio is unsupported")
         entry = copy.deepcopy({"source": source, "preprocess": options})
+        if "media_sha256" in b:
+            entry["media_sha256"] = b["media_sha256"]
         if assets[media].setdefault(asset, entry) != entry:
             raise ValueError(f"{slot}: conflicting source or preprocess for {media}.{asset}")
         slots[key] = asset

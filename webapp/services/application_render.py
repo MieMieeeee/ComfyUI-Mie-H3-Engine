@@ -7,14 +7,18 @@ from webapp import config
 from webapp.services import comfy, library, progress, runner, runname, history
 from webapp.services import script_application as applications
 from tela_production import compile_application, validate_for_segments
+from tela_production.preflight import WEB_SEED, assess
 
 
-def graph_for(document, name, info, seed=192614, *, quality="preview", take_id=None):
+def graph_for(document, name, info, seed=WEB_SEED, *, quality="preview", take_id=None, accepted_review=None):
     if not info:
         raise ValueError("未连接 ComfyUI。请启动服务并检查工作台连接地址。")
     if quality not in ("preview", "standard") or (take_id and quality != "standard"):
         raise ValueError("请选择快速预览或标准成片")
     result = compile_application(document, base_seed=seed)
+    report = assess(document, result.plan)
+    if accepted_review is not None and report["review_id"] != accepted_review:
+        raise applications.Conflict("计划或预检结果已变化，请重新确认。")
     validate_for_segments(result.plan, info)
     def template(stage):
         path = config.REPO_ROOT / "examples" / f"tela_segment_{stage}.api.json"
@@ -44,6 +48,10 @@ def graph_for(document, name, info, seed=192614, *, quality="preview", take_id=N
     missing = needed - info.keys()
     if missing:
         raise ValueError("缺少节点，请更新 H3 Engine 后重启 ComfyUI · " + "、".join(sorted(missing)))
+    if take_id:
+        if "expected_plan_sha256" not in info["MieH3SegmentSecondPass"].get("input", {}).get("optional", {}):
+            raise ValueError("独立二采需要校验一采存档，请更新 H3 Engine 并重启 ComfyUI。")
+        graph["50"]["inputs"]["expected_plan_sha256"] = report["plan_sha256"]
     ports = info.get("MieH3SegmentFirstPass", {}).get("input", {}).get("optional", {})
     if "continuation_model" in ports and any(
             a["transition"] not in ("start", "hard_cut") or "seed" in a for a in document["acts"]):
@@ -63,6 +71,11 @@ def graph_for(document, name, info, seed=192614, *, quality="preview", take_id=N
             if "use_frame_locks" not in ports:
                 raise ValueError("当前 ComfyUI 尚未加载首尾帧支持。请更新 H3 Engine 并重启 ComfyUI，或取消首尾帧。")
             graph["50"]["inputs"]["use_frame_locks"] = True
+        if "h3_origin_v1" not in capabilities or "require_origin" not in ports:
+            raise ValueError("当前 ComfyUI 不支持计划与素材同源校验，请更新 H3 Engine 并重启 ComfyUI。")
+        if any("media_sha256" in b for b in document["bindings"]) and "media_hash_v1" not in capabilities:
+            raise ValueError("ComfyUI 尚未支持素材内容校验，请更新 H3 Engine 并重启 ComfyUI。")
+        graph["50"]["inputs"]["require_origin"] = True
         graph["42"]["inputs"].update(application_json=json.dumps(document,ensure_ascii=False),
                                      base_seed=seed, library_dir=str(library.library_dir()))
         # Use exactly the locally reviewed production plan even across plugin updates.
@@ -77,6 +90,8 @@ def submit(name, title, data):
         if not draft["confirmed"] or any(data.get(k)!=draft[k] for k in ("revision","board_hash","input_hash")):
             raise applications.Conflict("剧本、素材或方案已变动，请刷新后核对。")
         document = applications.handoff(draft)
+        if data.get("plan_sha256", draft["preflight"]["plan_sha256"]) != draft["preflight"]["plan_sha256"]:
+            raise applications.Conflict("已确认的计划发生变化，请重新检查。")
         attempt = runner.next_attempt(name)
         effective = runner._effective_run_name(name, "", attempt)
         runner._refuse_a_duplicate(effective, name)
@@ -94,7 +109,11 @@ def submit(name, title, data):
             take_id = params.get("first_take") or source.get("texts", {}).get("53")
             if not take_id:
                 raise ValueError("没有可用的一采存档，请重新制作。")
-        graph = graph_for(document, effective, info, quality=quality, take_id=take_id)
+        report = draft["preflight"]
+        if take_id and params.get("plan_sha256") != report["plan_sha256"]:
+            raise applications.Conflict("一采计划已变化，无法直接复用。")
+        graph = graph_for(document, effective, info, quality=quality, take_id=take_id,
+                          accepted_review=report["review_id"])
         client = "mie-web-"+uuid.uuid4().hex[:12]
         history.claim_attempt(name, attempt)
         result = comfy.submit(graph, client_id=client)
@@ -108,6 +127,9 @@ def submit(name, title, data):
                                   height=1088 if quality=="standard" else 544, steps=6,
                                   refine_steps=3 if quality=="standard" else 0, quality=quality,
                                   preview_job=data.get("preview_job"), input_hash=draft["input_hash"], application_title=title,
+                                  plan_sha256=report["plan_sha256"], preflight=report,
+                                  accepted_review=report["review_id"],
+                                  image_reviews=draft.get("image_reviews", {}),
                                   application_revision=draft["revision"],backend="segment-v1"))
         runner._remember(record)
         progress.register(record["job_id"],client,run_name=effective,script=name,title=record["title"],

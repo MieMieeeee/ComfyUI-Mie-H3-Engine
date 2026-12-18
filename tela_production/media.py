@@ -77,6 +77,11 @@ def _video(data, options):
     return torch.from_numpy(np.stack(frames)).float().div_(255)
 
 
+def media_hash(data, options):
+    from .takes import digest
+    return digest([hashlib.sha256(data).hexdigest(), options])
+
+
 def asset_collection(production, library_dir, input_dir, decode_audio, *, fingerprint=False):
     """Load once per (type, ID). The plan, source bytes and selected crops form cache identity."""
     import json
@@ -90,6 +95,8 @@ def asset_collection(production, library_dir, input_dir, decode_audio, *, finger
         for key, entry in entries.items():
             try:
                 data = _source(entry, kind, library_dir, input_dir, cache)
+                if "media_sha256" in entry and media_hash(data, entry["preprocess"]) != entry["media_sha256"]:
+                    raise ValueError("执行端素材或裁切与确认时不一致，请核对原文件后重新确认")
                 if fingerprint:
                     digest.update(hashlib.sha256(data).digest())
                     continue

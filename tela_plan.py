@@ -150,7 +150,7 @@ class MieH3TelaScriptApplication:
     RETURN_NAMES = ("plan_json", "asset_collection")
     DESCRIPTION = (
         f"Compile a confirmed mie.h3.script-application.v1{_beat_capability()} and load its selected media. "
-        "Connect both outputs to Tela Loop First Pass. Use Ref2VA for bound assets."
+        "Connect both outputs to Segment First Pass. Use Ref2VA for bound assets. h3_origin_v1 media_hash_v1"
     )
 
     @classmethod
@@ -176,5 +176,12 @@ class MieH3TelaScriptApplication:
         return cls._prepare(application_json, base_seed, library_dir, True)[1]
 
     def build(self, application_json, base_seed, library_dir=""):
+        import logging
+        from .tela_production.preflight import assess, origin
         production, media = self._prepare(application_json, base_seed, library_dir, False)
+        media["h3_origin"] = origin(production.plan)
+        report = assess(json.loads(application_json), production.plan)
+        for risk in report["checks"]:
+            level = logging.INFO if risk["code"] == "entry" else logging.WARNING
+            logging.getLogger(__name__).log(level, "H3 第 %s 幕 · %s", risk["act"], risk["message"])
         return json.dumps(production.plan, ensure_ascii=False, indent=2), media

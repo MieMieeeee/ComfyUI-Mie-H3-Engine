@@ -421,7 +421,49 @@
           </details>
         </div>
       </section>
-      <div x-ref="audit">
+      <div x-ref="audit" x-effect="scheduleCheck(planKey)">
+        <template x-if="preflight"><section class="ap-check" aria-live="polite">
+          <h3 x-text="'制作预检 · '+preflight.delivered_frames+' 帧 · '+(preflight.delivered_frames/24).toFixed(2)+' 秒'"></h3>
+          <small class="muted" x-show="preflight.target_seconds && Math.abs(preflight.target_seconds*24-preflight.delivered_frames)>=0.5"
+                 x-text="'剧本目标 '+Number(preflight.target_seconds).toFixed(2)+' 秒，制作时长按本次各幕交付帧数计算。'"></small>
+          <template x-for="(risk,j) in preflight.checks.filter(r=>r.code!=='entry')" :key="j">
+            <p><button type="button" class="ap-link" :aria-label="'定位制作提醒 '+risk.act" @click="chooseAct(risk.act-1);timelineOpen=true" x-text="'第 '+risk.act+' 幕'"></button>
+              <span x-text="risk.message"></span></p>
+          </template>
+          <small class="muted" x-show="preflight.checks.some(r=>r.code!=='entry')">可按原方案继续。确认后将记录本版的提醒及选择。</small>
+          <details x-show="preflight.checks.some(r=>r.code==='entry')">
+            <summary>需要拍清入场过程时（可选）</summary>
+            <template x-for="(tip,k) in preflight.checks.filter(r=>r.code==='entry')" :key="k">
+              <p x-text="'第 '+tip.act+' 幕 · '+tip.message"></p>
+            </template>
+          </details>
+          <details x-show="preflight.visuals.length">
+            <summary>核对动作与场景图片（可选）</summary>
+            <p class="muted">核对道具、出口和开合状态。点击识图会把这张图和动作发给当前大模型。也可以直接选择人工核对结果。</p>
+            <template x-for="task in preflight.visuals" :key="task.key">
+              <div class="ap-design">
+                <div>
+                  <strong x-text="'第 '+task.act+' 幕 · '+({scene:'空景',composition:'构图',first_frame:'首帧',last_frame:'尾帧'})[task.kind]"></strong>
+                  <template x-if="visualSource(task)"><button type="button" class="ap-link" @click="large=visualSource(task);$refs.light.showModal()">
+                    <img loading="lazy" width="140" :src="visualSource(task)" alt="放大查看参考图">
+                  </button></template>
+                </div>
+                <div>
+                  <p x-text="task.actions"></p>
+                  <select class="input" :aria-label="'画面核对结果 '+task.act" :value="imageReviews[task.key]?.state||'unchecked'"
+                    @change="imageReviews[task.key]={state:$event.target.value,note:'人工核对'}">
+                    <option value="unchecked">未核对</option><option value="supported">已支持</option>
+                    <option value="conflict">明确冲突</option><option value="unclear">看不清</option>
+                  </select>
+                  <button type="button" class="btn" :disabled="!!reviewingImage" @click="checkImage(task)"
+                    x-text="reviewingImage===task.key?'核对中…':imageReviews[task.key]?.note?'重新识图':'识图核对'"></button>
+                  <p x-text="imageReviews[task.key]?.note"></p>
+                  <small x-show="['conflict','unclear'].includes(imageReviews[task.key]?.state)">可更换参考图、修改动作或接受当前风险。</small>
+                </div>
+              </div>
+            </template>
+          </details>
+        </section></template>
         <template x-if="audit.length"><section class="ap-check">
           <h3>逐幕用料</h3>
           <template x-for="(part,i) in audit" :key="part.act_id">

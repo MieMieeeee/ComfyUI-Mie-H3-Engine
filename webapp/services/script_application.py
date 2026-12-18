@@ -12,6 +12,7 @@ from mie_craft.script.contract import _replay_visibility, validate_v2
 from webapp import config
 from webapp.services import library, shot_visuals
 from webapp.services.jsonfile import write_json
+from tela_production.preflight import WEB_SEED, assess
 
 SCHEMA = "mie.h3.script-application.v1"
 _LOCK = threading.RLock()
@@ -419,6 +420,7 @@ def _binding(slot, choice):
 
 
 def _media_mark(item, cache):
+    from tela_production.takes import digest as canonical_digest
     from webapp.services import application_media
     src = item.get("source")
     if not src:
@@ -436,6 +438,7 @@ def _media_mark(item, cache):
                 cache[key] = h.hexdigest()
         else:
             cache[key] = hashlib.sha256(application_media._image_bytes(src)).hexdigest()
+    item["media_sha256"] = canonical_digest([cache[key], item.get("preprocess", {})])
     return digest([cache[key], item.get("preprocess")])
 
 
@@ -671,6 +674,18 @@ def _check_inputs(base, request):
     raise Conflict("素材或描述已更新"+detail+"。请保存当前改动，核对本次角色外貌后再制作。")
 
 
+def _preview_plan(draft):
+    """Incomplete edits may be saved. Only inspect and confirm require a valid plan."""
+    if draft["errors"] or "preflight" in draft or "preflight_error" in draft:
+        return
+    from tela_production import compile_application
+    try:
+        document = handoff(draft)
+        draft["preflight"] = assess(document, compile_application(document, base_seed=WEB_SEED).plan)
+    except ValueError as exc:
+        draft["preflight_error"] = str(exc)
+
+
 def application(name, title, request=None):
     """Save deltas against an immutable script version. Never trust client job/result fields."""
     from webapp.services import application_media
@@ -679,6 +694,8 @@ def application(name, title, request=None):
     path = _path(draft["board_hash"], title)
     with _LOCK:
         saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        from webapp.services.scene_review import selections
+        reviews = saved.get("image_reviews", {})
         # Cuts, overrides and seeds in previous projects are keyed by act number.
         # Never reassign one of those numbers to a different group on reopen.
         legacy_groups = bool(saved) and "sampling_groups" not in saved
@@ -757,7 +774,10 @@ def application(name, title, request=None):
                     raise ValueError("、".join(draft["errors"]))
                 from tela_production import compile_application
                 try:
-                    draft["audit"] = compile_application(handoff(draft)).audit
+                    document = handoff(draft)
+                    result = compile_application(document, base_seed=WEB_SEED)
+                    draft["audit"] = result.audit
+                    draft["preflight"] = assess(document, result.plan)
                 except ValueError as exc:
                     for i, act in enumerate(draft["acts"], 1):
                         if str(exc).startswith(act["shot_ids"][0]+".context_length:"):
@@ -769,11 +789,18 @@ def application(name, title, request=None):
                                              "可补角色图、场景图或构图，或将音色改为仅用文字或自由生成。") from exc
                     raise
                 if action == "inspect":
-                    return dict(audit=draft["audit"], bindings=draft["bindings"],
+                    return dict(audit=draft["audit"], bindings=draft["bindings"], preflight=draft["preflight"],
                                 identities=_identities(draft), input_hash=draft["input_hash"])
+                if request.get("reviewed_plan", draft["preflight"]["review_id"]) != draft["preflight"]["review_id"]:
+                    raise Conflict("预检后计划或风险已变化，请重新核对。")
             elif action != "save":
                 raise ValueError("未知操作")
             saved = dict(title=title, choices=choices, times=times)
+            reviews = request.get("image_reviews", reviews)
+            _preview_plan(draft)
+            reviews = selections(draft.get("preflight", {}), reviews)
+            if reviews:
+                saved["image_reviews"] = reviews
             if not legacy_groups:
                 saved["sampling_groups"] = groups
             if cuts:
@@ -783,14 +810,19 @@ def application(name, title, request=None):
             if action == "confirm":
                 saved["confirmed"] = handoff(draft)
                 saved["input_hash"] = draft["input_hash"]
+                saved["accepted_review"] = draft["preflight"]["review_id"]
             write_json(path, saved)
             revision = digest(saved)
         titles = sorted({json.loads(p.read_text(encoding="utf-8"))["title"] for p in path.parent.glob("*.json")})
         from webapp.services.production_review import application_notes, profile_gaps
+        _preview_plan(draft)
         return dict(draft, title=title, titles=titles, review_notes=application_notes(draft),
+                    image_reviews=selections(draft.get("preflight", {}), reviews),
                     identities=_identities(draft),
                     profile_gaps=profile_gaps(draft),
-                    revision=revision, confirmed=saved.get("confirmed") == handoff(draft)
+                    revision=revision, confirmed=bool(draft.get("preflight"))
+                    and saved.get("accepted_review") == draft["preflight"]["review_id"]
+                    and saved.get("confirmed") == handoff(draft)
                     and saved.get("input_hash", draft["input_hash"]) == draft["input_hash"]
                     if not draft["errors"] else False,
                     presets=application_media.available(), characters=library.list_characters(), environments=library.list_scenes())

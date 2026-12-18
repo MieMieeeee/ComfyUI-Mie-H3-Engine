@@ -825,6 +825,10 @@ def test_single_submit_graph_preserves_plan_and_checks_runtime(client, applicati
     with pytest.raises(ValueError, match="重启 ComfyUI"):
         application_render.graph_for(document,"demo",info)
     info["MieH3SegmentFirstPass"]["input"]["optional"]["use_frame_locks"] = ["BOOLEAN"]
+    with pytest.raises(ValueError, match="同源"):
+        application_render.graph_for(document,"demo",info)
+    info["MieH3SegmentFirstPass"]["input"]["optional"]["require_origin"] = ["BOOLEAN"]
+    info["MieH3TelaScriptApplication"]["description"] = "h3_origin_v1 media_hash_v1"
     graph = application_render.graph_for(document,"demo",info)
     assert graph["50"]["inputs"]["use_frame_locks"] is True
     assert json.loads(graph["42"]["inputs"]["application_json"]) == document
@@ -865,6 +869,7 @@ def test_refine_only_after_job_reload_and_reject_changed_plan(client, applicatio
     state=save(client,application,base,action="confirm",cuts=cuts).get_json()
     body={k:state[k] for k in ("revision","board_hash","input_hash")}
     preview=dict(job_id="preview",script="pie",status="running",params=dict(backend="segment-v1",quality="preview",
+                 plan_sha256=state["preflight"]["plan_sha256"],
                  application_title="方案 1", application_revision=state["revision"],input_hash=state["input_hash"]))
     monkeypatch.setattr(comfy,"history",lambda _:{"outputs":{"53":{"text":["a"*64]}}})
     runner._apply_status(preview)
@@ -874,6 +879,7 @@ def test_refine_only_after_job_reload_and_reject_changed_plan(client, applicatio
     monkeypatch.setattr(ar,"validate_for_segments",lambda *_:None)
     second=json.loads((config.REPO_ROOT/"examples/tela_segment_second.api.json").read_text("utf8"))
     info={node["class_type"]:{} for node in second.values()}
+    info["MieH3SegmentSecondPass"]={"input":{"optional":{"expected_plan_sha256":["STRING"]}}}
     info["MiniMaxH3LatentUpscaleWithModel"]={}
     monkeypatch.setattr(comfy,"object_info",lambda:info)
     submitted=[]
@@ -887,6 +893,7 @@ def test_refine_only_after_job_reload_and_reject_changed_plan(client, applicatio
     response=client.post(application+"/render",json=request)
     assert response.status_code==200, response.get_json()
     assert submitted[0]["50"]["inputs"]["take_id"]=="a"*64
+    assert submitted[0]["50"]["inputs"]["expected_plan_sha256"]==state["preflight"]["plan_sha256"]
     assert not any(n["class_type"]=="MieH3SegmentFirstPass" for n in submitted[0].values())
     slim["params"]["input_hash"]="stale"
     assert client.post(application+"/render",json=request).status_code==409

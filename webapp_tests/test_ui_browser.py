@@ -1463,8 +1463,14 @@ def test_application_checks_layout_and_voice_against_cast(page):
     assert not errors
     page.get_by_text("已有构图可能来自其他选角",exact=False).wait_for()
     page.locator(".ap-mini",has_text="甲").first.wait_for()
+    page.get_by_text("核对动作与场景图片（可选）",exact=True).click()
+    choice=page.get_by_label("画面核对结果 1",exact=True)
+    choice.select_option("unclear")
+    page.get_by_text("人工核对",exact=True).wait_for()
     with page.expect_response(lambda r:"/api/script-applications/" in r.url and r.request.method=="POST") as saved:
         button(page,"保存方案").click()
+    assert list(saved.value.json()["image_reviews"].values())[0]["state"] == "unclear"
+    assert choice.input_value()=="unclear"
     choices=saved.value.json()["choices"]
     assert choices["voice:character_1"]["media_only"]=="yes"
     assert "media_only" not in choices["portrait:character_1"]
@@ -1533,7 +1539,8 @@ def test_application_cuts_retake_and_refine_saved_preview(page):
     def status(route):
         req = sent[-1]
         route.fulfill(json={"job_id":"cut-"+str(len(sent)),"status":"success","texts":{"53":"a"*64},
-            "params":{"quality":req["quality"],"application_revision":req["revision"],"input_hash":req["input_hash"]}})
+            "params":{"quality":req["quality"],"application_revision":req["revision"],"input_hash":req["input_hash"],
+                      "plan_sha256":req["plan_sha256"]}})
     page.route("**/api/script-applications/*/render?*", submit)
     page.route("**/api/render/cut-*", status)
     page.goto(BASE+"/apply?mode=fine&script="+urllib.parse.quote(asset["name"]))
@@ -1562,6 +1569,7 @@ def test_application_cuts_retake_and_refine_saved_preview(page):
     button(page,"第 2 幕 · 声音续接").click()
     button(page,"换种子重做本幕").click()
     assert "第 2 至 4 幕" in page.locator(".ap-continuity").inner_text()
+    page.locator(".ap-check h3").filter(has_text="制作预检").wait_for()
     button(page,"确认并开始制作").click()
     page.get_by_text("一采完成", exact=True).wait_for()
     page.reload(wait_until="networkidle")
