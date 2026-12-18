@@ -171,10 +171,16 @@ def test_the_pages_manage_the_assets_while_the_node_holds_it_up(temp_plugin_root
 
                 page.get_by_role("button", name="＋ 新建").click()
                 page.wait_for_timeout(400)
-                fields = page.locator(".card .field .input").filter(visible=True)
-                fields.nth(0).fill("E2E角色")
-                fields.nth(1).fill("第一版")
-                fields.nth(2).fill("young female")
+                page.get_by_placeholder("角色或场景的名字").fill("E2E角色")
+                description = page.locator('[x-model="form.description"]')
+                description.fill("第一版")
+                identity = page.locator('[x-model="form.identity_en"]')
+                oversized = "a red fox " * 42 + "with a pearl bracelet on her left forepaw"
+                identity.fill(oversized)
+                assert identity.input_value() == oversized
+                page.get_by_text("请缩短英文外貌", exact=False).wait_for()
+                identity.fill("")
+                page.locator('[x-model="form.voice"]').fill("young female")
                 page.locator("input[type=file]").first.set_input_files(
                     {"name": "p.png", "mimeType": "image/png",
                      "buffer": _png_bytes()})
@@ -193,7 +199,7 @@ def test_the_pages_manage_the_assets_while_the_node_holds_it_up(temp_plugin_root
                 page.get_by_role("button", name="✏️ 编辑").click()
                 page.wait_for_timeout(400)
                 fields = page.locator(".card .field .input").filter(visible=True)
-                fields.nth(1).fill("第二版")
+                description.fill("第二版")
                 page.get_by_role("button", name="💾 保存").click()
                 page.wait_for_timeout(1500)
                 data = json.loads(urllib.request.urlopen(

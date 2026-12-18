@@ -79,6 +79,17 @@ class SegmentTests(unittest.TestCase):
                             pcm=audio["waveform"])
                 takes.check(entry["record"], data, audio["sample_rate"])
 
+    def test_contiguous_take_reuses_decoded_frames(self):
+        items = [item(shot(1,209)), item(shot(2,260,39)), item(shot(3,226,22))]
+        vae = FakeVAE()
+        decoded = torch.zeros((1, 634, 1, 1, 3))
+        with patch.object(vae, "decode", return_value=decoded) as decode:
+            images, audio = assemble(items, vae)
+        decode.assert_called_once()
+        self.assertEqual(images.shape, (634, 1, 1, 3))
+        self.assertEqual(images.data_ptr(), decoded.data_ptr())
+        self.assertEqual(audio["waveform"].shape[-1], round(634 * 32000 / 24))
+
     def test_mixed_350_and_lossless_pcm(self):
         items = [item(shot(1,124)), item(shot(2,107)), item(shot(3,141,22))]
         version = takes.complete(items)

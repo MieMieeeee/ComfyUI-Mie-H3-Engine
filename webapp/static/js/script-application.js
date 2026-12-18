@@ -596,6 +596,8 @@ function scriptApplication() {
       this.jobTimer=setTimeout(()=>this.watch(id,key),3500);
     },
     get videoUrl(){
+      // The output scan can find an MP4 while SaveVideo is still muxing it.
+      if(this.job?.status!=="success")return "";
       const path=this.job?.deliverable?.relpath;
       return path ? "/media/"+path.split("/").map(encodeURIComponent).join("/") : "";
     },

@@ -337,6 +337,13 @@ def test_scene_card_review_after_replacing_image(page):
     button(page, "＋ 新建").click()
     page.locator('[x-model="form.name"]').fill("场景换图")
     page.locator('[x-model="form.description"]').fill("玻璃柜台")
+    environment = page.locator('[x-model="form.environment_en"]')
+    long_scene = "A glass counter. " * 26 + "Warm ceiling lights."
+    environment.fill(long_scene)
+    assert environment.input_value() == long_scene
+    page.get_by_text("请缩短英文布景", exact=False).wait_for()
+    environment.fill("")
+    page.get_by_text("请缩短英文布景", exact=False).wait_for(state="hidden")
     def picture(size):
         page.locator("input[type=file]").first.set_input_files(
             {"name":"room.png","mimeType":"image/png","buffer":png_bytes(size,size)})
@@ -1378,6 +1385,20 @@ def test_application_legacy_voice_quickfill_preserves_optional_portrait(page):
     assert not errors
 
 
+def test_storyboard_total_counts_history_only_for_legacy_raw_timings(page):
+    page.goto(BASE+"/scripts", wait_until="networkidle")
+    board = dict(continuation_overlap_frames=22,
+                 shots=[dict(id=str(i), duration_seconds=frames / 24,
+                             connection={"mode": "hard_cut"})
+                        for i, frames in enumerate([141, 175, 124, 124, 124])])
+    preview = "board => storyboardPreview(board).total"
+    assert page.evaluate(preview, board) == pytest.approx(600 / 24)
+    board["timing_mode"] = "net_v1"
+    assert page.evaluate(preview, board) == pytest.approx(688 / 24)
+    board["shots"][2]["connection"] = {"mode": "audio_only", "context_length": 39}
+    assert page.evaluate(preview, board) == pytest.approx(688 / 24)
+
+
 def test_application_text_without_assets_reopens(page):
     asset = _stub_asset("文字音色独立于参考")
     asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
@@ -1389,7 +1410,13 @@ def test_application_text_without_assets_reopens(page):
     page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]),wait_until="networkidle")
     button(page,"精细制作").click()
     page.get_by_label("甲的处理方式",exact=True).select_option("text")
-    page.get_by_label("甲 · 形象的英文描述",exact=True).fill("a red fox")
+    description = page.get_by_label("甲 · 形象的英文描述",exact=True)
+    oversized = "a red fox " * 42 + "with a pearl bracelet on her left forepaw"
+    description.fill(oversized)
+    assert description.input_value() == oversized
+    page.get_by_text("请缩短英文描述", exact=False).first.wait_for()
+    description.fill("a red fox")
+    page.get_by_text("请缩短英文描述", exact=False).first.wait_for(state="hidden")
     page.get_by_label("甲 · 音色的英文描述",exact=True).fill("a gentle voice")
     page.locator(".ap-identities summary").click()
     page.locator(".ap-identities").get_by_text("a red fox",exact=True).wait_for()
@@ -1564,11 +1591,18 @@ def test_application_quick_render_starts_from_unbound_script(page):
         sent.append(route.request.post_data_json)
         route.fulfill(json={"job_id":"preview-check","status":"queued","title":"一键制作验收"})
     page.route("**/api/script-applications/*/render?*", submit)
-    page.route("**/api/render/preview-check",lambda r:r.fulfill(json={
-        "job_id":"preview-check","status":"success","title":"一键制作验收"}))
+    # SaveVideo creates the MP4 before it finishes writing the container.
+    status = {"job_id": "preview-check", "status": "running", "title": "一键制作验收",
+              "deliverable": {"relpath": "h3_chains/preview-check/final/movie.mp4"}}
+    page.route("**/api/render/preview-check", lambda r: r.fulfill(json=status))
     page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]))
     page.get_by_role("button",name="直接开始制作").click()
-    page.locator(".ap-job").get_by_text("一采完成").wait_for(timeout=5000)
+    panel = page.locator(".ap-job")
+    panel.get_by_text("正在渲染一采", exact=True).wait_for(timeout=5000)
+    assert panel.locator("video").count() == 0
+    status["status"] = "success"
+    panel.get_by_text("一采完成").wait_for(timeout=7000)
+    playwright_api.expect(panel.locator("video")).to_have_attribute("src", "/media/" + status["deliverable"]["relpath"])
     assert len(sent)==1 and all(sent[0][k] for k in ("revision","board_hash","input_hash"))
     snapshot = page.request.get(BASE+"/api/script-applications/"+urllib.parse.quote(asset["name"])+"?confirmed=1")
     assert snapshot.ok and all(row["status"]=="skipped" for row in snapshot.json()["bindings"])
@@ -3208,9 +3242,8 @@ def test_asset_new_character_card_survives_only_for_same_picture(page):
     image = page.locator("input[type=file]").first
     image.set_input_files({"name":"a.png","mimeType":"image/png","buffer":png_bytes()})
     button(page, "✨ AI 补全").click()
-    page.wait_for_function("() => document.querySelector('textarea[maxlength]').value.length>0")
     identity = page.locator('[x-model="form.identity_en"]')
-    assert identity.input_value()==card
+    playwright_api.expect(identity).to_have_value(card)
     identity.fill("Cream bows adorn both ears, an ivory pearl bracelet circles one wrist.")
     page.get_by_text("配饰未标明左右",exact=False).wait_for(state="visible")
     identity.fill("Two pearl bracelets circle the right foreleg and left wrist.")
@@ -3223,7 +3256,7 @@ def test_asset_new_character_card_survives_only_for_same_picture(page):
     page.route("**/api/application-description",lambda route: route.fulfill(json={"description_en":card}))
     page.locator('[x-model="form.description"]').fill("小猫自身的左前爪腕部戴一串白色珍珠。")
     button(page, "从描述生成英文外貌").click()
-    page.wait_for_function("() => document.querySelector('textarea[maxlength]').value.length>0")
+    playwright_api.expect(identity).to_have_value(card)
     identity.fill(card+" and a pink bow")
     button(page, "💾 保存").click()
     page.get_by_text("已保存",exact=False).first.wait_for(state="visible",timeout=8000)

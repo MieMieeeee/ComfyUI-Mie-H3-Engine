@@ -59,7 +59,7 @@
         <template x-if="row.kind==='composition'">
           <details class="ap-profile">
             <summary x-text="'开场站位与大小 · '+layoutUse(row)"></summary>
-            <small>按观众看到的画面补充左右、朝向和身高比例。留空沿用剧本。</small>
+            <small>有肖像时自动按图取造型。每人只需补充画面左右、朝向和相对大小，留空沿用剧本站位。用角色名称指代同伴，图片编号由系统分配。</small>
             <template x-for="rid in Object.keys(row.opening)" :key="rid">
               <label class="field">
                 <span x-text="roleName(rid)+' · '+(row.blocking[rid]||row.opening[rid]||'未指定站位')"></span>
@@ -70,7 +70,7 @@
             </template>
           </details>
         </template>
-        <textarea class="input" rows="2" :placeholder="row.choice.base_ref?'写下要改的部分，例如把窗帘改为蓝色，保留其他细节':row.role_id?partName(row)+'生成要求':'补充生成要求，如调整站位、表情或灯光…'"
+        <textarea class="input" rows="2" :placeholder="row.choice.base_ref?'写下要改的部分，例如把窗帘改为蓝色，保留其他细节':row.kind==='composition'?'补充场景关系和要保留的物件，例如柜台外两位顾客、柜台内一位店员，保留玻璃展柜和红豆派':row.role_id?partName(row)+'生成要求':'补充生成要求，如调整站位、表情或灯光…'"
           :aria-label="row.label+'的生成要求'" :value="row.choice.prompt||''" :disabled="card.status==='generating'" @input="row.kind==='composition'?layoutInput(row,{prompt:$event.target.value}):edit(row,{prompt:$event.target.value})"></textarea>
       </div></template>
       <template x-if="hasImageEditor(row) && preview(row)">
@@ -140,8 +140,11 @@
               <button class="ap-link" x-show="row.kind!=='voice' && row.choice.mode!=='text'" :disabled="busy"
                 @click="suggestProfile(row,true)">发送图片给已配置模型识别</button>
             </div>
-            <textarea rows="2" maxlength="420" :aria-label="row.label+'的英文描述'" placeholder="供 H3 使用的英文描述，填写后优先采用"
+            <textarea rows="2" :aria-label="row.label+'的英文描述'" placeholder="供 H3 使用的英文描述，填写后优先采用，限 420 字符"
+              :aria-invalid="(profile(row,'description_en')||'').trim().length>420"
               :value="profile(row,'description_en')" @input="describePart(row,{description_en:$event.target.value,desc_source:'manual'})"></textarea>
+            <small role="alert" x-show="(profile(row,'description_en')||'').trim().length>420"
+              x-text="'已超出 '+((profile(row,'description_en')||'').trim().length-420)+' 个字符，请缩短英文描述至 420 字符以内再保存。'"></small>
             <input class="input" x-show="row.kind==='scene'" placeholder="环境音描述（英文，可选）" :value="profile(row,'ambience_en')"
               @input="describePart(row,{ambience_en:$event.target.value})">
             <small x-show="row.kind==='voice' && row.choice.mode==='text'">文字控制声音特征，不保证复现指定声线。</small>

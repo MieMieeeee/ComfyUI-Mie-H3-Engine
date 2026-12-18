@@ -145,12 +145,13 @@
         <div x-show="kind==='character'">
           <label class="field">
             <span>英文外貌短描述（可选）</span>
-            <textarea class="input" rows="3" maxlength="420" x-model="form.identity_en"
+            <textarea class="input" rows="3" x-model="form.identity_en" :aria-invalid="form.identity_en.trim().length>420"
               placeholder="留空时从英文描述提取。中文描述可点下方按钮生成。"></textarea>
           </label>
           <button class="btn" type="button" :disabled="autoBusy || !form.description.trim()"
             @click="draftIdentity()">从描述生成英文外貌</button>
           <small class="muted" x-text="form.identity_en.length+' / 420'"></small>
+          <p class="warn small" role="alert" x-show="form.identity_en.trim().length>420">请缩短英文外貌至 420 字符以内再保存。</p>
           <p class="warn small" x-show="portraitSideNote(form.identity_en)" x-text="portraitSideNote(form.identity_en)"></p>
           <p class="muted small">构图、首尾帧和视频共用。只写可见特征，单侧配饰按角色自身左右描述。</p>
           <p class="warn small" x-show="detail && detail.identity_en && form.identity_en===detail.identity_en && form.description!==detail.description">详细描述已修改，制作仍优先用这里的英文外貌。请核对后保存。</p>
@@ -163,10 +164,11 @@
         <div x-show="kind==='scene'">
           <label class="field">
             <span>英文布景短描述（可选）</span>
-            <textarea class="input" rows="3" maxlength="420" x-model="form.environment_en" @input="confirmDescription=false"
+            <textarea class="input" rows="3" x-model="form.environment_en" :aria-invalid="form.environment_en.trim().length>420" @input="confirmDescription=false"
               placeholder="只描述空间、布景、材质和光线。人物站位在应用剧本时设置。"></textarea>
           </label>
           <button class="btn" type="button" :disabled="autoBusy || !form.description.trim()" @click="draftEnvironment()">从描述生成英文布景</button>
+          <p class="warn small" role="alert" x-show="form.environment_en.trim().length>420">请缩短英文布景至 420 字符以内再保存。</p>
           <p class="muted small">构图和视频优先使用英文布景。留空时尝试沿用简短英文描述。</p>
           <label class="warn small" x-show="(imageFile || detail.description_pending) && form.name===detail.name && (form.environment_en ? form.environment_en===detail.environment_en : form.description===detail.description)">
             <input type="checkbox" x-model="confirmDescription"> 已对照当前场景图，继续使用原布景描述。未勾选时仅使用图片。

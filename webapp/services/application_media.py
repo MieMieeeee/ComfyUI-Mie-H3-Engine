@@ -75,17 +75,85 @@ def input_image(item):
     return shot_visuals.import_image(stream)
 
 
+def _position(slot, act, names, rid, choice):
+    position = act["blocking"].get(rid) or act.get("blocking_en", {}).get(rid, "")
+    position = re.sub(r"<?Character\s+(\d+)>?", lambda m:names.get("character_"+m[1], m[0]), position)
+    extra = choice.get("placement_"+rid, "") if slot["kind"]=="composition" else ""
+    return "，".join(filter(None, (position, extra)))
+
+
 def _blocking(slot, act, names, cast, choice):
     """Use the opening cast only. The author's additions belong to this layout."""
     lines = []
     for rid in cast:
-        position = act["blocking"].get(rid) or act.get("blocking_en", {}).get(rid, "")
-        position = re.sub(r"<?Character\s+(\d+)>?", lambda m:names.get("character_"+m[1], m[0]), position)
-        extra = choice.get("placement_"+rid, "") if slot["kind"]=="composition" else ""
-        detail = "，".join(filter(None,(position,extra)))
+        detail = _position(slot, act, names, rid, choice)
         if detail:
             lines.append(names[rid]+"："+detail)
     return "。".join(lines)
+
+
+def _framing(board, act, count):
+    shot = next(s for s in board["shots"] if s["id"] == act["shot_ids"][0])
+    framing = next((c["framing"] for c in shot.get("camera_cuts", [])
+                    if c["before_event"] == act["event_ids"][0]), board.get("camera", {}).get("framing"))
+    return {"medium_shot":"中景", "wide_shot":"全景", "close_up":"近景",
+            "medium_close_up":"中近景", "two_shot":"双人景" if count == 2 else None}.get(framing)
+
+
+def _layout_camera(board, act, count, directions):
+    """Supply only missing camera cues. A source scene can already specify e.g. CCTV."""
+    first_person = board.get("camera", {}).get("perspective") == "first_person"
+    angle = "主观视角" if first_person else "平视"
+    framing = _framing(board, act, count)
+    if re.search(r"平视|俯[拍视]|仰[拍视]|[高低](?:位|角度)|监控|鸟瞰|顶拍|航拍|主观视角|第一人称"
+                 r"|\b(?:cctv|surveillance|overhead|aerial|eye[- ]level|(?:high|low)[- ]angle|pov)\b",
+                 directions, re.I):
+        angle = ""
+    if re.search(r"大?远景|全景|中景|中近景|近景|特写|双人景"
+                 r"|\b(?:(?:wide|medium|long|full|two)[- ]shot|close[- ]?up)\b", directions, re.I):
+        framing = ""
+    return angle + (framing or "")
+
+
+def _composition_prompt(slot, draft, choice, items, cast, names, refs, captions):
+    """One opening layout per group. Keep each actor next to its actual picture number."""
+    from tela_production.reference_prompt import effective_identity
+    board = draft["script"]
+    act = draft["acts"][slot["acts"][0]-1]
+    scene = next(s for s in draft["scenes"] if s["id"] == act["scene_id"])
+    backdrop = items.get("scene:"+scene["id"], {})
+    parts, portraits = [], {}
+    for item, caption in zip(refs, captions, strict=True):
+        if item.get("kind") == "portrait":
+            portraits[item["role_id"]] = caption
+        else:
+            parts.append(caption)
+    if backdrop.get("status") == "ready":
+        parts.append(backdrop.get("environment_en"))
+    else:
+        parts.extend([scene["name"], scene["description"]])
+    parts.append(board.get("look"))
+    directions = " ".join(filter(None, [*parts, choice.get("prompt")]))
+    parts.append(_layout_camera(board, act, len(cast), directions))
+    if not choice.get("base_ref"):
+        parts.append(choice.get("prompt"))
+    for rid in cast:
+        line = [portraits.get(rid, names[rid])]
+        if rid not in portraits:
+            identity, _ = effective_identity(board, rid, items.get("portrait:"+rid), None)
+            line.append(identity)
+        line.append(_position(slot, act, names, rid, choice))
+        parts.append("，".join(filter(None, line)))
+    if not cast:
+        parts.append("空景，无人物")
+    elif len(cast) == 1:
+        parts.append("仅此角色单独入镜")
+    else:
+        parts.append(f"{len(cast)}位角色各出现一次，面部清晰分开")
+    if choice.get("base_ref"):
+        parts.append(choice.get("prompt"))
+    lines = (part.strip() for part in parts if part and part.strip())
+    return "".join(p if p.endswith(("。","！","？","!","?",".")) else p+"。" for p in lines)
 
 
 def _prepare(slot, draft, choice, items):
@@ -104,14 +172,20 @@ def _prepare(slot, draft, choice, items):
     refs = [items[k] for k in keys if items[k].get("source")]
     labels = {s["slot_id"]:s["label"] for s in draft["slots"]}
     custom = slot["kind"] in available()
+    board = draft["script"]
+    role_names = {r["id"]:r["name"] for r in board["roles"]}
     descriptions = []
     for item in refs:
         key = item["slot_id"]
-        if item["kind"] == "portrait":
+        if item["kind"] == "portrait" and slot["kind"] == "composition":
+            descriptions.append(role_names[item["role_id"]])
+        elif item["kind"] == "portrait":
             who = labels[key].removesuffix(" · 形象")
             actor = item["source"].get("name", "")
             descriptions.append(f"{who}的造型参考，取其中一个{actor or '角色'}扮演{who}，"
                                 "保持该角色的服装款式、颜色、图案和配饰，按指定站位调整姿态")
+        elif item["kind"] == "scene" and slot["kind"] == "composition":
+            descriptions.append("场地布景")
         elif item["kind"] == "scene":
             descriptions.append("场地布景参考，保持空间结构、陈设位置、材质和灯光，按景别取景，角色自然融入原有空间")
         else:
@@ -120,31 +194,24 @@ def _prepare(slot, draft, choice, items):
         base = choice["base_ref"]
         if not media_path(base, False).is_file():
             raise ValueError("参考图已丢失，请重新选择")
-        descriptions.insert(0, ("本幕构图底图，保持原机位、人物相对大小与站位，按修改要求局部调整"
+        descriptions.insert(0, ("构图底图，保持机位、站位和相对大小，仅修改指定部分"
                                if slot["kind"]=="composition" else "待修改的原图，保留未提及的画面细节和构图，按修改要求调整"))
         refs.insert(0, dict(source=dict(kind="input_image",ref=base),preprocess={}))
     spec = (json.loads(_preset(slot["kind"]).read_text(encoding="utf-8"))
             if custom else application_presets.defaults(slot["kind"], descriptions))
     if not spec:
         raise ValueError("尚未配置此类素材的生成工作流，可选择已有素材或交给 H3")
-    graph = spec["graph"]
+    if slot["kind"] == "composition" and not custom:
+        prompt = _composition_prompt(slot, draft, choice, items, cast_ids, role_names, refs, spec["captions"])
+        return _fill_graph(spec, refs, prompt)
 
-    def put(target, value):
-        node, field = target
-        inputs = graph[str(node)]["inputs"]
-        if field not in inputs:
-            raise ValueError("生成预设的输入字段不存在")
-        inputs[field] = value
-
-    board = draft["script"]
-    role_names = {r["id"]:r["name"] for r in board["roles"]}
     context = []
     if not custom:
         if slot["kind"] == "portrait":
             context.append("单个角色正面全身定妆照，背景简洁，面部清晰，身体完整，单一视角，无文字")
         elif slot["kind"] == "scene":
             context.append("空置布景的环境摄影，平视广角，前景地面开阔，单幅无文字")
-        elif slot["kind"] in ("composition", "first_frame", "last_frame"):
+        elif slot["kind"] in ("first_frame", "last_frame"):
             cast = [role_names[r] for r in cast_ids]
             context.append("一张横向剧照，所有角色处在同一个连贯空间内，视线自然，画面无文字")
             if cast:
@@ -168,12 +235,11 @@ def _prepare(slot, draft, choice, items):
         if len(cast_ids)>1:
             context.append("站位中的画面左右以观众视角为准，人物之间的前后关系按场景纵深安排，各自保持指定体型和身高比例")
         act = draft["acts"][slot["acts"][0]-1]
-        shot = next(s for s in board["shots"] if s["id"] == act["shot_ids"][0])
-        framing = next((c["framing"] for c in shot.get("camera_cuts", [])
-                        if c["before_event"]==act["event_ids"][0]), board.get("camera",{}).get("framing"))
-        context.append({"medium_shot":"中景","wide_shot":"全景","close_up":"近景",
-                        "medium_close_up":"中近景","two_shot":"双人景" if len(cast_ids)==2 else None}.get(framing))
+        context.append(_framing(board, act, len(cast_ids)))
+        pictured = {r["role_id"] for r in refs if r.get("kind")=="portrait"} if slot["kind"]=="composition" else set()
         for rid in cast_ids:
+            if rid in pictured:
+                continue
             portrait = "portrait:"+rid
             text, _ = effective_identity(board, rid, items.get(portrait), layout)
             if text:
@@ -203,7 +269,21 @@ def _prepare(slot, draft, choice, items):
         context.extend([choice.get("prompt"),"纯环境空镜，画面只展示空间、陈设和光影，前后景全部空置"])
     else:
         context.append(choice.get("prompt"))
-    put(spec["prompt"], "。".join(dict.fromkeys(filter(None, [spec.get("prefix"),slot["label"], *context]))))
+    prompt = "。".join(dict.fromkeys(filter(None, [spec.get("prefix"),slot["label"], *context])))
+    return _fill_graph(spec, refs, prompt)
+
+
+def _fill_graph(spec, refs, prompt):
+    graph = spec["graph"]
+
+    def put(target, value):
+        node, field = target
+        inputs = graph[str(node)]["inputs"]
+        if field not in inputs:
+            raise ValueError("生成预设的输入字段不存在")
+        inputs[field] = value
+
+    put(spec["prompt"], prompt)
     if "seed" in spec:
         put(spec["seed"], secrets.randbits(48))
     if len(refs) != len(spec.get("images", [])):

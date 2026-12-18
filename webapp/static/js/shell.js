@@ -478,6 +478,7 @@ function storyboardPreview(board) {
     }
   });
   const rawSeconds = shots.reduce((sum, shot) => sum + shot.seconds, 0);
-  const overlap = (board?.continuation_overlap_frames ?? 22) / 24;
+  // net_v1 shot durations already exclude the history at each cut.
+  const overlap = board?.timing_mode === "net_v1" ? 0 : (board?.continuation_overlap_frames ?? 22) / 24;
   return { shots, total: Math.max(0, rawSeconds - overlap * Math.max(0, shots.length - 1)) };
 }

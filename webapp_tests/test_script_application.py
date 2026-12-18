@@ -619,7 +619,7 @@ def test_portrait_draft_uses_positive_wearer_relative_details(monkeypatch, image
     assert result["identity_en"] == "a kitten with a pearl bracelet on her own left forepaw"
 
 
-def test_new_asset_card_reused_for_images_and_every_shot(client, application, tela_images):
+def test_portrait_supplies_layout_identity_but_video_keeps_card(client, application, tela_images):
     from webapp.services import application_media, shot_visuals
     from tela_production import compile_application
     card="a calico kitten wearing white pearls on her own left forepaw"
@@ -635,7 +635,9 @@ def test_new_asset_card_reused_for_images_and_every_shot(client, application, te
     d=save(client,application,d,changes={key:dict(mode="existing",name="kitten")},action="confirm").get_json()
     layout=next(s for s in d["slots"] if s["slot_id"]=="composition:bakery")
     graph,_=application_media._prepare(layout,d,{}, {b["slot_id"]:b for b in d["bindings"]})
-    assert card in graph["1"]["inputs"]["prompt"]
+    prompt = graph["1"]["inputs"]["prompt"]
+    assert card not in prompt and "kitten" not in prompt and "服装款式" not in prompt
+    assert "<Picture 1> 是"+d["script"]["roles"][0]["name"] in prompt
     shots=compile_application(client.get(application+"?confirmed=1").get_json()).plan["shots"]
     assert len(shots)==5 and all(card in "\n".join(s["prompt"]) for s in shots)
     library.save_character("kitten",image_raw=shot_visuals.image_path(upload(client,"blue")).read_bytes())
@@ -646,6 +648,63 @@ def test_new_asset_card_reused_for_images_and_every_shot(client, application, te
     assert current()["unverified"] and "identity_en" not in current()
     library.save_character("kitten",confirm_description=True)
     assert current()["identity_en"]==card
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_composition_picture_positions_and_text_only_cast(client, application, tela_images, pie, edit):
+    from webapp.services import application_media
+    draft = app.describe(pie["script"])
+    scene, portrait, base = [upload(client,c) for c in ("blue","red","green")]
+    app._fill(draft, {
+        "scene:bakery": app._change({},dict(mode="existing",ref=scene)),
+        "portrait:character_1": app._change({},dict(mode="existing",ref=portrait,description_en="a white kitten")),
+        "portrait:character_2": app._change({},dict(mode="text",description_en="a striped lamb")),
+    }, {})
+    layout = next(s for s in draft["slots"] if s["slot_id"]=="composition:bakery")
+    choice = dict(placement_character_1="画面正中朝右",prompt="保留暖色吊灯")
+    if edit:
+        choice["base_ref"] = base
+    graph,_ = application_media._prepare(layout,draft,choice,{b["slot_id"]:b for b in draft["bindings"]})
+    prompt = graph["1"]["inputs"]["prompt"]
+    title = f"<Picture {3 if edit else 2}> 是"+draft["script"]["roles"][0]["name"]
+    assert title in prompt and "画面正中朝右" in prompt.split(title)[1].split("<Picture")[0]
+    assert prompt.count("画面正中朝右")==1 and "保留暖色吊灯" in prompt
+    assert "a white kitten" not in prompt and "a striped lamb" in prompt
+    assert "构图与站位" not in prompt and prompt.count("3位角色各出现一次")==1
+    if edit:
+        assert prompt.startswith("<Picture 1> 是构图底图") and prompt.endswith("保留暖色吊灯。")
+    else:
+        assert prompt.startswith("<Picture 1> 是场地布景")
+        assert prompt.index("保留暖色吊灯") < prompt.index(title)
+    assert [n["inputs"]["image"] for n in graph.values() if n["class_type"]=="LoadImage"] == (
+        ([base] if edit else []) + [scene,portrait])
+
+
+def test_composition_uses_actual_opening_cast_and_scene_camera(client, application, tela_images, pie):
+    from webapp.services import application_media
+    d = app.describe(pie["script"])
+    slot = next(s for s in d["slots"] if s["slot_id"]=="composition:bakery")
+    act = d["acts"][0]
+    scene = next(s for s in d["scenes"] if s["id"]==act["scene_id"])
+    scene.update(name="早餐摊", description="Fixed high-angle oblique CCTV wide shot.")
+    d["script"]["camera"].update(framing="medium_shot", perspective="observer")
+    d["script"]["roles"][0]["name"]="摊主"
+    act["blocking"]={"character_1":"摊内炉边，面向左侧"}
+    app._fill(d,{"portrait:character_1":dict(mode="existing",ref=upload(client))},{})
+    items = {b["slot_id"]:b for b in d["bindings"]}
+    def prompt(**kw):
+        g,_ = application_media._prepare(slot,d,kw,items)
+        return g["1"]["inputs"]["prompt"]
+    slot["opening"]={"character_1":""}
+    p = prompt()
+    assert "CCTV wide shot." in p and "平视" not in p and "中景" not in p and ".。" not in p
+    assert "<Picture 1> 是摊主，摊内炉边" in p and "单独入镜" in p and "柜台" not in p
+    scene["description"]="清晨的街口"
+    assert "平视中景" in prompt()
+    assert "平视" not in prompt(prompt="顶拍全景") and "中景" not in prompt(prompt="顶拍全景")
+    slot["opening"]={}
+    p = prompt()
+    assert "空景" in p and "摊主" not in p and "<Picture" not in p
 
 
 def test_portrait_side_advice_and_layout_prompt(client, application, tela_images):
@@ -1061,3 +1120,25 @@ def test_generation_lifecycle(client, application, monkeypatch, mode):
     assert next(b for b in updated["bindings"] if b["slot_id"]==key)["identity_en"]=="a blue cat"
     assert len(calls) == 1
     assert library.list_characters() == []
+
+
+def test_layout_edit_text_only_middle_role_does_not_consume_picture(client, application, tela_images, pie):
+    from webapp.services import application_media
+    draft = app.describe(pie["script"])
+    base, left, right = [upload(client, color) for color in ("green", "red", "blue")]
+    app._fill(draft, {
+        "portrait:character_1": dict(mode="existing", ref=left),
+        "portrait:character_2": dict(mode="text", description_en="a cream lamb"),
+        "portrait:character_3": dict(mode="existing", ref=right),
+    }, {})
+    slot = next(s for s in draft["slots"] if s["slot_id"] == "composition:bakery")
+    choices = dict(base_ref=base, placement_character_1="左侧靠近镜头", placement_character_3="右侧远离镜头")
+    items = {b["slot_id"]: b for b in draft["bindings"]}
+    graph, _ = application_media._prepare(slot, draft, choices, items)
+    text = graph["1"]["inputs"]["prompt"]
+    names = {r["id"]: r["name"] for r in draft["script"]["roles"]}
+    assert "左侧靠近镜头" in text.split("<Picture 2> 是" + names["character_1"])[1].split("。")[0]
+    assert names["character_2"] + "，a cream lamb" in text
+    assert "右侧远离镜头" in text.split("<Picture 3> 是" + names["character_3"])[1].split("。")[0]
+    assert "<Picture 4>" not in text
+    assert [n["inputs"]["image"] for n in graph.values() if n["class_type"] == "LoadImage"] == [base, left, right]

@@ -65,8 +65,9 @@ def image(info, kind, labels):
         graph[key] = _node("LoadImage", image="")
         inputs[f"reference_images.ref_image_{i}"] = [key, 0]
         targets.append([key, "image"])
+    captions = [f"<Picture {i+1}> 是{label}" for i,label in enumerate(labels)]
     return dict(graph=graph, prompt=["1","prompt"], seed=["1","seed"], images=targets, output="2",
-                prefix="。".join(f"<Picture {i+1}> 是{label}" for i,label in enumerate(labels)))
+                captions=captions, prefix="。".join(captions))
 
 
 def voice(info):

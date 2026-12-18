@@ -52,6 +52,11 @@ def assemble(items, vae):
             images = images.flatten(0, 1)
         if images.ndim != 4 or len(images) != cursor - start + skip:
             raise ValueError(f"{first['id']}: VAE output disagrees with the production timeline")
+        # A single continuous run already is the final timeline. Copying it
+        # again costs another ~15 GiB for 634 frames of float32 1080p RGB.
+        if len(run) == len(items) and not skip and not blend:
+            output = images.cpu()
+            break
         if output is None:
             output = images.new_empty((total, *images.shape[1:]), device="cpu")
         if output.shape[1:] != images.shape[1:]:
