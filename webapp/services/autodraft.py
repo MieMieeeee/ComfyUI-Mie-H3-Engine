@@ -221,6 +221,10 @@ class _StoryboardConnector:
             rules = self.planner_rules + (_CAST_DEFAULTS if new_board else "")
             if new_board:
                 self.defaults = {}
+                if request.get("mode") == "script" and not request.get("asset_header", {}).get("character_designs"):
+                    rules += "\n未指定原稿外貌，默认外貌只写在 casting_defaults。不要另外生成 character_designs 和 execution.character_designs。"
+                if request.get("mode") == "script" and not request.get("asset_header", {}).get("scene"):
+                    rules += "\n未指定默认布景，不要输出 scene 和 execution.scene。地点按 confirmed_event_locations 保存，execution.setting 只翻译必须保留的空间关系。"
             groups = request.get("confirmed_action_participants") or {}
             plural = request.get("required_plural_direction_starts") or {}
             for eid, actors in groups.items():
@@ -243,6 +247,26 @@ class _StoryboardConnector:
                 raw = json.dumps(draft, ensure_ascii=False)
             if draft.get("version") != 2:
                 return raw
+            header = request.get("asset_header", {}) if new_board else {}
+            mirror = draft.get("execution", {})
+            # A planner may duplicate optional cast defaults as Chinese in the
+            # English mirror. Only discard unsolicited pairs on locked drafts.
+            if (new_board and request["mode"] == "script" and not header.get("character_designs")
+                    and isinstance(mirror, dict) and isinstance(mirror.get("character_designs"), dict)):
+                for rid, value in list(mirror["character_designs"].items()):
+                    if isinstance(value, str) and re.search(r"[\u3400-\u9fff]", value):
+                        mirror["character_designs"].pop(rid)
+                        if isinstance(draft.get("character_designs"), dict):
+                            draft["character_designs"].pop(rid, None)
+                        raw = json.dumps(draft, ensure_ascii=False)
+            if (header.get("setting") and not header.get("scene") and isinstance(mirror, dict)
+                    and draft.get("setting") == header["setting"] and draft.get("scene")
+                    and mirror.get("scene") and mirror["scene"] == mirror.get("setting")
+                    and draft["scene"] in draft["setting"]):
+                # The generated optional default is already fully represented
+                # in both languages by the locked staging. Never drop user input.
+                draft.pop("scene")
+                mirror.pop("scene")
             source = contract.parse_script(draft["source_script"], draft["roles"], draft["language"])
             events = [event for shot in draft["shots"] for event in shot["events"]]
             if len(events) != len(source):

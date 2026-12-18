@@ -1866,6 +1866,8 @@ def test_semantic_review_director_preview_is_optional_and_scoped(page):
     def review(route):
         data = route.request.post_data_json
         route.fulfill(json=dict(stage="camera", target=data["target"], plan=plan,
+                                timing=[dict(seconds=8.71,estimated_seconds=4.3,slow_seconds=5.9,
+                                             beats=[dict(seconds=4.3,pause=0)], note="请回听末句。")],
                                 checks=[dict(shot=1, location="第 1 幕第 2 条", event=2,
                                              note="表情不清", status="issue", fix="切近景")]))
 
@@ -1876,6 +1878,7 @@ def test_semantic_review_director_preview_is_optional_and_scoped(page):
     button(page, "生成剧情").click()
     button(page, "确认剧情，自动分镜").click()
     button(page, "预览拍法建议").wait_for()
+    assert "慢速 5.90 秒" in page.locator(".author-review").inner_text()
     assert len(captured) == 1
     button(page, "修改这一镜").click()
     button(page, "请助手审稿").click()
@@ -3774,3 +3777,23 @@ def test_the_top_stop_button_asks_when_it_cannot_choose(queued_page, fake_comfy)
     assert fake_comfy.posts("/queue") == []
     assert fake_comfy.global_interrupts == 0
     assert "个任务在跑" in message(queued_page), message(queued_page)
+
+def test_review_speech_turns_are_editable_before_storyboard(page):
+    errors=[]
+    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    lines=[dict(speaker='甲',text='早啊。'),dict(speaker='乙',text='早！')]
+    outline=dict(language='zh',setting='',roles=[{'name':'甲'},{'name':'乙'}],
+                 events=[dict(type='dialogue',actor=r['speaker'],text=r['text']) for r in lines])
+    reply=dict(reply='互相问好',outline=outline,material=dict(lines=lines,mentioned=['小鸟'],question='',resolved=True))
+    page.route("**/api/scripts/chat",lambda r:r.fulfill(json=reply))
+    page.route("**/api/scripts/review",lambda r:r.fulfill(json=dict(stage='story',checks=[],speech=[])))
+    page.goto(BASE+'/scripts?chat=1',wait_until='networkidle')
+    box=page.get_by_label('给剧本助手留言')
+    box.fill('甲：早啊。乙：早！')
+    button(page,'生成剧情').click()
+    page.get_by_text('原文发言核对',exact=False).first.click(timeout=2400)
+    assert '小鸟' in page.locator('.speech-review').inner_text()
+    page.get_by_label('第 2 句发言人').fill('店长')
+    button(page,'写入修改意见').click()
+    assert '店长' in box.input_value() and '早！' in box.input_value()
+    assert not errors

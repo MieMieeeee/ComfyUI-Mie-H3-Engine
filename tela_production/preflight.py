@@ -34,15 +34,67 @@ def _with_line(events, i):
     return bool(_POSE.fullmatch(text) or _DIRECTION.fullmatch(text))
 
 
-def estimate(shot, participants=None, asset=None):
+def estimate(shot, participants=None, asset=None, *, rate=5.5):
     from mie_craft.script import contract
     if asset and asset.get("timing_mode") == "net_v1":
-        return contract.estimate_shot_seconds(shot, rate=5.5, beat_seconds=1.2, travel_seconds=2, asset=asset)
+        return contract.estimate_shot_seconds(shot, rate=rate, beat_seconds=1.2, travel_seconds=2, asset=asset)
     events = shot["events"]
     serial = [e for i, e in enumerate(events)
               if len((participants or {}).get(e["id"], ())) > 1 or not _with_line(events, i)]
-    return contract.estimate_shot_seconds(dict(shot, events=serial), rate=5.5,
+    return contract.estimate_shot_seconds(dict(shot, events=serial), rate=rate,
                                           beat_seconds=1.2, travel_seconds=2.0)
+
+
+def _groups(board, shot):
+    events = shot["events"]
+    if board.get("timing_mode") == "net_v1":
+        from mie_craft.script.beats import groups
+        yield from groups(events, board.get("event_beats", {}))
+        return
+    # Preserve the legacy exception for a delivery cue adjacent to its line.
+    participants = board.get("action_participants", {})
+    pending = []
+    for i, event in enumerate(events):
+        pending.append(event)
+        if len(participants.get(event["id"], ())) <= 1 and _with_line(events, i):
+            continue
+        yield None, pending
+        pending = []
+
+
+def pacing(board, shots, seconds):
+    """Estimates for the director, never timestamps or sampling instructions."""
+    beats = []
+    total = slow = 0.
+    participants = board.get("action_participants")
+    lines = 0
+    tail = 0.
+    for shot in shots:
+        for key, items in _groups(board, shot):
+            part = dict(shot, events=items)
+            duration = estimate(part, participants, board)
+            total += duration
+            slow += estimate(part, participants, board, rate=4.)
+            has_line = any(e["type"] == "dialogue" for e in items)
+            lines += int(has_line)
+            if has_line:
+                tail = 0.
+            elif lines and any(e["type"] == "action" for e in items):
+                tail += duration
+            beats.append(dict(event_ids=[e["id"] for e in items], seconds=round(duration, 3),
+                              pause=board.get("beat_pauses", {}).get(key, 0)))
+    note = ""
+    spacious = lines >= 2 and seconds - slow > max(2., .20 * slow)
+    if total > seconds + 1e-9:
+        note = "按常规语速可能容纳不下。"
+    elif lines and seconds - total < .5:
+        note = "余量偏小，请回听末句。"
+    elif spacious:
+        note = f"比慢速估算多 {seconds-slow:.2f} 秒，留意句间空档。刻意留白可保留。"
+    if tail:
+        note += f"请核对末拍动作是否演完，末句后的动作预计需 {tail:.2f} 秒。"
+    return dict(seconds=round(seconds, 3), estimated_seconds=round(total, 3),
+                slow_seconds=round(slow, 3), tail_seconds=round(tail, 3), beats=beats, note=note, spacious=spacious)
 
 
 
@@ -136,8 +188,9 @@ def assess(document, plan):
         frames = shot["length"] - shot["context_length"]
         seconds = frames / 24
         need = sum(estimate(s, board.get("action_participants"), board) for s in parts)
+        budget = pacing(board, parts, seconds)
         rows.append(dict(id=shot["id"], seed=shot["seed"], frames=frames,
-                         raw_frames=shot["length"], estimated_seconds=round(need, 3)))
+                         raw_frames=shot["length"], **budget))
 
         def flag(code, message, event_ids=None):
             checks.append(dict(act=i, code=code, message=message,
@@ -160,6 +213,8 @@ def assess(document, plan):
             travel = [e["id"] for s in parts for e in s["events"] if e["type"] in ("enter","exit")]
             flag("budget", f"交付 {seconds:.2f} 秒，台词和动作预计需要 {need:.2f} 秒。"
                  + ("请优先留足关键对白和反应，视剧情需要安排进出场。" if travel else "请核对语速和表演节奏。"), travel)
+        elif budget["spacious"]:
+            flag("spacing", budget["note"])
     report = dict(plan_sha256=digest(plan), delivered_frames=sum(r["frames"] for r in rows),
                   target_seconds=board.get("target_duration_seconds"), acts=rows, checks=checks, visuals=visuals)
     report["review_id"] = digest([report, document.get("bindings", [])])

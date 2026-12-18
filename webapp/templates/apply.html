@@ -424,6 +424,13 @@
       <div x-ref="audit" x-effect="scheduleCheck(planKey)">
         <template x-if="preflight"><section class="ap-check" aria-live="polite">
           <h3 x-text="'制作预检 · '+preflight.delivered_frames+' 帧 · '+(preflight.delivered_frames/24).toFixed(2)+' 秒'"></h3>
+          <template x-for="(t, ti) in (preflight.acts || [])" :key="ti">
+              <details class="small" x-show="t.beats">
+                <summary x-text="'第 '+(ti+1)+' 幕 · '+t.seconds?.toFixed(2)+' 秒　常规估算 '+t.estimated_seconds.toFixed(2)+' 秒 · 慢速 '+t.slow_seconds?.toFixed(2)+' 秒'"></summary>
+                <p x-text="(t.beats||[]).map((b,i)=>'第 '+(i+1)+' 拍 '+b.seconds.toFixed(2)+' 秒'+(b.pause?'（含停顿 '+b.pause+' 秒）':'')).join('　')"></p>
+                <p x-show="!t.spacious" x-text="t.note"></p><small>仅供安排表演节奏，实际时长以预览为准。</small>
+              </details>
+            </template>
           <small class="muted" x-show="preflight.target_seconds && Math.abs(preflight.target_seconds*24-preflight.delivered_frames)>=0.5"
                  x-text="'剧本目标 '+Number(preflight.target_seconds).toFixed(2)+' 秒，制作时长按本次各幕交付帧数计算。'"></small>
           <template x-for="(risk,j) in preflight.checks.filter(r=>r.code!=='entry')" :key="j">

@@ -4,6 +4,7 @@ import re
 
 from webapp.services.autodraft import _json_object
 from webapp.services import performance as acting
+from webapp.services.material import confirm_cast, read as read_speech, verify_mentions, verify_turns
 from webapp.services.intake import _QUOTATION, _first_person, check_image_data_url
 
 
@@ -13,6 +14,7 @@ _IMAGE_TEXT = """只识读这张素材图，不写剧本。返回 {"image_text":
 
 
 _CAST = """先为短剧选定人物，尚不编写动作、对白或梗概。返回 JSON：
+先区分实际参与者、逐轮发言、转述提示和仅提及的人物或道具。“素材理解”若 resolved 为真，按 lines 中已消解的说话人称呼分配角色。mentioned 中只被提及的人或物不得列入场景、英文布景或站位。不要演出对话中回顾的往事，不得让场景提前揭底或与反转矛盾。若有归属疑问先作可供作者调整的草稿。
 {"roles":[{"name":"固定称呼","presence":"on_screen","initially_visible":true}],"setting":"简短场景","image_text":"本轮图片中的剧情原文","language":"zh","relationships":"原文的起因、谁想做什么、是否真的做了；最后谁回应谁以及回应了哪句先前的话"}
 按出场顺序列出全部实际出场或发声的人物，包括沉默者。旁人的倒影、照片、被提到的人不单列。
 按作者选定的演绎方案设计，演法本身不要写成剧情。至少一名 on_screen 人物实际出镜。提问者可以直接面对镜头说话。
@@ -319,6 +321,20 @@ class _SceneCastError(ValueError):
 def _stage(roles, events, scenes=None, *, encode_arrivals=False):
     if scenes:
         _check_locations(events, scenes)
+        if encode_arrivals:
+            # A cast proposal can put someone in the opening tableau even
+            # though their first explicit event is entering this location.
+            opening = scenes[0]
+            visited = set()
+            by_name = {s["name"]:s for s in scenes}
+            for e in events:
+                if e.get("location"):
+                    opening = by_name[e["location"]["name"]]
+                name, actor = opening["name"], e["actor"]
+                if e["type"] == "enter" and (name, actor) not in visited and actor in opening["blocking"]:
+                    opening["blocking"].pop(actor)
+                    opening.get("blocking_en", {}).pop(actor, None)
+                visited.update((name, person) for person in _participants(e))
         declarations = {s["name"]: s["blocking"] for s in scenes}
         states = {}
         current = scenes[0]["name"]
@@ -544,11 +560,23 @@ def _insertions_after_dialogue(text, events):
     return inserts
 
 
-def _copy_positions(source, target):
+def _copy_positions(source, target, roles=()):
     values = source.get("blocking_en")
     if isinstance(values, dict) and values.keys() == target["blocking"].keys() and all(
             isinstance(v, str) and v.strip() and len(v) <= 240 and v.isascii() for v in values.values()):
         target["blocking_en"] = dict(values)
+        # A local two-person scene can use e.g. global roles 1 and 5.
+        # Correct only an explicit, unique facing target in both languages.
+        numbers = {r["name"]: i for i, r in enumerate(roles, 1)}
+        for actor, english in values.items():
+            facing = re.findall(r"(?:^|[，,；;、\s])面向\s*([^，,；;。]+)", target["blocking"][actor])
+            if len(facing) != 1 or facing[0].strip() == actor:
+                continue
+            other = facing[0].strip()
+            if other not in values or other not in numbers or len(re.findall(r"\bCharacter \d+", english)) != 1:
+                continue
+            target["blocking_en"][actor] = re.sub(
+                r"(\bfacing <?Character )\d+\b", lambda m: m[1] + str(numbers[other]), english, flags=re.I)
 
 
 def _blocking(value, roles):
@@ -566,7 +594,7 @@ def _blocking(value, roles):
     return {who: pos.strip() for who, pos in value.items()}
 
 
-def _declarations(rows, roles, *, cast_response=False):
+def _declarations(rows, roles, *, cast_response=False, stage="declaration"):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
         raise ValueError("scenes 需要按首次出现顺序列出现实场景，每处一次。")
     scenes = []
@@ -584,9 +612,9 @@ def _declarations(rows, roles, *, cast_response=False):
                 continue
             raise ValueError("同一地点只声明一次。")
         names.add(name)
-        scenes.append(dict(name=name, en=_english_location(row.get("en")),
+        scenes.append(dict(name=name, en=_english_location(row.get("en"), stage=stage),
                            blocking=_blocking(row.get("blocking"), roles)))
-        _copy_positions(row, scenes[-1])
+        _copy_positions(row, scenes[-1], roles)
     if not scenes:
         raise ValueError("scenes 须声明至少一个现实地点，幻想由之后的步骤声明。")
     return scenes
@@ -624,7 +652,30 @@ def _imagined_declaration(row):
                           str(row.get("name", "")) + " " + str(row.get("en", "")), re.I))
 
 
-def _english_location(value):
+def _location_failure(reason, stage, length):
+    """Bounded local diagnostics, without material, prompts or raw replies."""
+    import logging
+    import sqlite3
+    from contextlib import closing
+    from webapp import config
+    try:
+        root = config.SETTINGS_FILE.parent
+        root.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(root / "story-diagnostics.sqlite3", timeout=.3)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS location_failures ("
+                       "id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP, "
+                       "reason TEXT, stage TEXT, length INTEGER)")
+            db.execute("INSERT INTO location_failures(reason,stage,length) VALUES (?,?,?)",
+                       (reason, stage, length))
+            db.execute("DELETE FROM location_failures WHERE id <= (SELECT MAX(id)-500 FROM location_failures)")
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning("Cannot store location diagnostic (%s, %s)", stage, reason)
+
+
+def _english_location(value, *, stage="validation"):
+    if isinstance(value, str):
+        value = re.sub(" +", " ", value.strip().translate(str.maketrans(
+            "，。；：（）‘’“”–—　", ",.;:()''\"\"-- ")))
     # A slightly long scene description can keep its camera cues without a
     # lossy translation round trip. Never truncate the tail of the shot.
     if isinstance(value, str) and len(value.strip()) > 120:
@@ -632,9 +683,33 @@ def _english_location(value):
         value = re.sub(r"\b(?:the|a|an) (?=[a-zA-Z])", "", value, flags=re.I)
         if len(value) > 120:
             value = re.sub(r"([,;]) +", r"\1", value)
-    if not isinstance(value, str) or not 0 < len(value.strip()) <= 120 or not value.isascii():
-        raise ValueError("en 需要 1 至 120 个 ASCII 字符的英文地点名。")
-    return value.strip()
+    if not isinstance(value, str) or not value:
+        reason, message = "missing", "缺少英文地点名"
+    elif not value.isascii():
+        reason, message = "non_ascii", "含有非 ASCII 字符"
+    elif not value.isprintable():
+        reason, message = "control", "含有换行或控制字符"
+    elif len(value) > 120:
+        reason, message = "length", "压缩后仍超过 120 个字符"
+    else:
+        return value
+    _location_failure(reason, stage, len(value) if isinstance(value, str) else 0)
+    raise ValueError(f"英文地点 en {message}，请保留关键场景条件并改为 1 至 120 个可打印 ASCII 字符。")
+
+
+def _position_patch(scenes, proposed, roles):
+    """Position-only responses cannot replace an already validated environment."""
+    if not isinstance(proposed, list) or len(proposed) != len(scenes):
+        raise ValueError("修正站位时须保留已有地点及顺序。")
+    corrected = []
+    for old, row in zip(scenes, proposed):
+        if not isinstance(row, dict) or row.get("name", old["name"] if len(scenes)==1 else None) != old["name"]:
+            raise ValueError("修正站位时须保留已有地点及顺序。")
+        changed = dict(row, name=old["name"], en=old["en"])
+        if changed.get("blocking") == old["blocking"] and "blocking_en" in old:
+            changed.setdefault("blocking_en", old["blocking_en"])
+        corrected.append(changed)
+    return _declarations(corrected, roles, stage="position")
 
 
 def _complete_declarations(connector, proposed, roles, context):
@@ -654,13 +729,14 @@ def _complete_declarations(connector, proposed, roles, context):
     scenes, missing = {}, {}
     for name, row in by_name.items():
         scene = scenes[name] = {"name": name}
-        for key, validate in (("en", _english_location), ("blocking", lambda value: _blocking(value, roles))):
+        for key, validate in (("en", lambda value: _english_location(value, stage="draft")),
+                              ("blocking", lambda value: _blocking(value, roles))):
             try:
                 scene[key] = validate(row.get(key))
             except ValueError as exc:
                 missing.setdefault(name, {})[key] = {"原值": row.get(key), "问题": str(exc)}
         if "blocking" in scene:
-            _copy_positions(row, scene)
+            _copy_positions(row, scene, roles)
     if not missing:
         return list(scenes.values())
 
@@ -673,10 +749,23 @@ def _complete_declarations(connector, proposed, roles, context):
             if "en" in patch and isinstance(patch["en"], str):
                 original = str(missing[name]["en"]["原值"])
                 for cue in (r"cctv|surveillance", r"high[ -]angle|overhead", r"wide shot|wide view",
-                            r"fixed|locked", r"close[ -]up"):
-                    if re.search(cue, original, re.I) and not re.search(cue, patch["en"], re.I):
-                        raise ValueError(f"{name} 缩写地点时丢失机位或构图要求，请保留 {cue}。")
-        return _declarations([{**row, **patches.get(name, {})} for name, row in scenes.items()], roles)
+                            r"fixed|locked(?:-off)?|static camera", r"close[ -]up"):
+                    pattern = re.compile(r"\b(?:" + cue + r")\b", re.I)
+                    match = pattern.search(original)
+                    if match and not pattern.search(patch["en"]):
+                        # Restore an unambiguous camera cue only. "blocked" is
+                        # not "locked", and a fixed appliance is not a camera.
+                        word = match[0]
+                        if word.lower() in ("fixed", "locked", "locked-off"):
+                            if not re.search(r"\b(?:fixed|locked(?:-off)?)\s+(?:camera|shot|view|angle|frame|wide|medium|CCTV)|\bcamera\s+(?:fixed|locked)\b", original, re.I):
+                                continue
+                            word = "fixed camera"
+                        if not patch["en"].strip() or re.search(
+                                r"\b(?:pan|panning|moving camera|tracking shot|dolly|zoom|handheld)\b",
+                                patch["en"], re.I):
+                            raise ValueError(f"{name} 缩写地点时请保留 {word}，勿改变机位。")
+                        patch["en"] = patch["en"].strip().rstrip(".,;") + ", " + word
+        return _declarations([{**row, **patches.get(name, {})} for name, row in scenes.items()], roles, stage="repair")
 
     return _ask(connector, '只补齐或修正“待修字段”。按地点名称返回 JSON，例如 {"fields":{"旧地点名":{"en":"New English translation"}}}。'
                 "已有正确的字段全部保留。en 压缩至 120 个 ASCII 字符内，保留时间、地点、道具、机位和构图，不要只写地点名。blocking 只写首拍确实在场的人及站位。",
@@ -914,10 +1003,28 @@ def write(connector, turns, image=None):
         context["本轮图片文字"] = source
     mode, questions, pause = ("auto", [], False) if previous else acting.prepare(turns[0], context, source)
     narrator_scenes = _only_narrator_in(turns[-1]["content"])
+    reading = {}
+    if not previous and not narrator_scenes:
+        def ask_speech(instruction, data, parse):
+            return _ask(connector, instruction, json.dumps(data, ensure_ascii=False), parse)
+        reading = read_speech(source or context["素材"], mode,
+                              (turns[0]["content"] if source or turns[0].get("image_text") else "")
+                              + context.get("补充演法", ""), ask_speech)
+        if reading:
+            context["素材理解"] = reading
 
     def read_cast(data):
         roles, origins = _cast(data, previous.get("roles", []))
         acting.check_cast(roles, mode)
+        if reading.get("resolved"):
+            missing = {r["speaker"] for r in reading["lines"]} - {r["name"] for r in roles}
+            if missing:
+                raise ValueError("人物表请沿用发言人称呼：" + "、".join(sorted(missing)))
+            visible = [data.get("setting"), *(r["name"] for r in roles)]
+            for place in data.get("scenes") or []:
+                if isinstance(place, dict) and isinstance(place.get("blocking"), dict):
+                    visible.extend(place["blocking"].values())
+            verify_mentions(reading, [s for s in visible if isinstance(s,str)], [])
         setting, language = data.get("setting", ""), data.get("language", "zh")
         if not isinstance(setting, str) or len(setting) > 1000 or language not in ("en", "zh"):
             raise ValueError("人物表的开场地点或语言格式错误。")
@@ -1087,6 +1194,8 @@ def write(connector, turns, image=None):
         if not previous:
             preserve = re.search(r"逐字|原样|不改|保留原|原话", turns[0]["content"] + context.get("补充演法", ""))
             acting.check_events(events, roles, mode, questions, pause, preserve=bool(preserve))
+            verify_turns(reading, events)
+            verify_mentions(reading, [], events)
         _check_narration(events, scenes, roles, narrator_scenes)
         _check_required_performance(events, scenes, performance, locked_sequence=bool(narrator_scenes))
         spoken = {line_key(e["actor"], e["text"]) for e in events if e["type"] == "dialogue"}
@@ -1106,9 +1215,7 @@ def write(connector, turns, image=None):
             if events[0]["type"] != "action" or opening[1].strip() not in first_action:
                 raise ValueError("第一行明确写了正在发生的动作，请将其作为第一条 action 归给做该动作的人物：" + opening[0].strip())
         def read_positions(answer):
-            corrected = _declarations(answer.get("scenes"), roles)
-            if [p["name"] for p in corrected] != [p["name"] for p in scenes]:
-                raise ValueError("修正站位时须保留已有地点及顺序。")
+            corrected = _position_patch(scenes, answer.get("scenes"), roles)
             return corrected, _stage(roles, events, corrected)
 
         try:
@@ -1124,10 +1231,11 @@ def write(connector, turns, image=None):
             # adapts the story, the accepted event list is the basis for revisions.
             audit = {**context, "场景声明": scenes, "草拟事件": events}
             def read_review(answer):
-                positions = read_positions(answer) if image and "scenes" in answer else (scenes, staged)
+                positions = read_positions(answer) if image and answer.get("scenes") else (scenes, staged)
                 return _read_audit(answer), positions
             review, (scenes, staged) = _ask(connector,
                           "你是场记，只检查事件是否符合素材与本轮改动。返回 JSON 对象 issue；合格填空字符串。"
+                          "仅提及的对象、以及对白里回顾的过去事件无需出镜。对话中的揭示不等于正在发生的动作；不要补演或提前展示反转。"
                           "问答要对题，核对价格、数量、时间等单位。询问、催促、回答若只写在动作里，画面中就听不到，请退回补足对白。旁白或无声演法例外。原文仅有意图却未下单或执行时，不可改成当众宣布或已经行动。"
                           "若原文故意答非所问或作者明确要求此效果，则保留。"
                           "检查原文明确的转身或注视对象是否遗漏、冒号前的叙述是否混入台词、各动作台词归属、"
@@ -1232,6 +1340,8 @@ def write(connector, turns, image=None):
 
     material = json.dumps(context, ensure_ascii=False)
     instructions = _EVENTS + ("\n" + _EDIT_EVENTS if previous else "")
+    if reading:
+        instructions += "\n按素材理解中的发言顺序逐轮保留台词。resolved 为真时严格沿用对应的 speaker。引号外的叙述提示不读；仅提及者不出镜，不给反转额外添加实物。"
     instructions += ("\n换地点时以场景声明确定初始在场者，不补入场动作。仅当明确在镜中走入或离开时使用 type=enter 或 exit，"
                      "text 中禁止类型前缀。每场都要重复的问答必须逐次列全，不可在保留其他场次的改稿中省略。")
     if performance:
@@ -1242,14 +1352,18 @@ def write(connector, turns, image=None):
     events = write_scenes(events, redraw, notes, fantasy_inserts)
     # A verbatim line sometimes loses just its terminal punctuation in the JSON.
     # Only take it from an unambiguous quotation in the author's current source.
-    quotes = {m[0][1:-1] for m in _QUOTATION.finditer((source or "") + "\n" + turns[-1]["content"])}
+    quotes = {" ".join(m[0][1:-1].splitlines()) for m in _QUOTATION.finditer((source or "") + "\n" + turns[-1]["content"])}
     for event in events:
         if event["type"] == "dialogue" and event["text"] not in quotes and event not in old_events:
             exact = [q for q in quotes if q.rstrip(".?!。！？") == event["text"].rstrip(".?!。！？")]
             if len(exact) == 1:
                 event["text"] = exact[0]
     outline = dict(roles=roles, events=events, scenes=scenes, setting=setting, language=language)
-    return {"reply": paragraph(outline), "outline": outline, "image_text": source}
+    result = {"reply": paragraph(outline), "outline": outline, "image_text": source}
+    if reading:
+        confirm_cast(reading, roles)
+        result["material"] = reading
+    return result
 
 
 def _read_audit(data):

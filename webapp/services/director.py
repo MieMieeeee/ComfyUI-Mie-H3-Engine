@@ -4,6 +4,7 @@ import math
 from copy import deepcopy
 
 from mie_craft.script import contract
+from tela_production.preflight import estimate as review_estimate
 
 CONNECTION_RULES = """
 分镜连接规则：首镜直接开场。同一场景的连续表演优先完整保留，尤其是画外提问与画内回答。轮流说话、换语言、切景别都不要求另起采样段。
@@ -97,7 +98,7 @@ def _regroup(board, events, starts, boundaries):
         overlap = board["continuation_overlap_frames"] if i and board.get("timing_mode") != "net_v1" else 0
         estimate = contract.estimate_shot_seconds(shot, asset=board)
         if board.get("timing_mode") == "net_v1" and ids not in old:
-            estimate = contract.estimate_shot_seconds(shot, asset=board, rate=5.5, beat_seconds=1.2, travel_seconds=2)
+            estimate = review_estimate(shot, asset=board)
         minimum = max(1, estimate) * 24 + overlap
         frames = math.ceil((minimum - 5) / 17) * 17 + 5
         shot["duration_seconds"] = max(old.get(ids, 0), frames / 24)

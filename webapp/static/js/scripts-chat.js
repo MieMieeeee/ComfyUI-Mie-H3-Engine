@@ -62,6 +62,20 @@ function scriptConversation() {
       } finally { this.busy = ""; }
     },
     reviewPending: null,
+    get sourceReading() {
+      return !this.draft && !this.storyProposal && this.turns.at(-1)?.material || null;
+    },
+    speechChanges(section) {
+      const edits = [];
+      for (const [i, field] of [...section.querySelectorAll("input")].entries()) {
+        const name = field.value.trim();
+        const row = this.sourceReading.lines[i];
+        if (name && name !== row.speaker)
+          edits.push("原文第 "+(i+1)+" 句“"+row.text+"”由"+name+"说。");
+      }
+      if (!edits.length) return;
+      this.message = [this.message.trim(), ...edits].filter(Boolean).join("\n");
+    },
     get reviewItem() {
       return this.draft ? (this.proposal || this.draft) : (this.storyProposal?.assistant || this.turns.at(-1));
     },
@@ -79,7 +93,7 @@ function scriptConversation() {
     },
     reviewHistory(limit = 40) {
       const history = this.turns.length > limit ? [...this.turns.slice(0, 2), ...this.turns.slice(2 - limit)] : this.turns;
-      return history.map(({authorReview, ...turn}) => turn);
+      return history.map(({authorReview, material, ...turn}) => turn);
     },
     async reviewStoryOrBoard() {
       const item = this.reviewItem;
@@ -468,6 +482,7 @@ function scriptConversation() {
         if (!this.draft) this.synopsis = result.reply;
         if (result.image_text) user.image_text = result.image_text;
         this.turns = [...this.turns, user, { role: "assistant", content: result.reply, namedRoles: !this.draft,
+          ...(result.material ? {material: result.material} : {}),
           ...(result.outline ? {outline: result.outline} : {}) }];
         this.message = "";
         this.attachment = null;

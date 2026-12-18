@@ -42,6 +42,24 @@
       <p class="small" :class="editStory ? 'warn-chip' : 'muted'" x-text="editStory ? '本次建议可改动剧情，处理后自动重新锁定。' : '已锁定人物、场景、动作、对白和顺序。'"></p>
     </div>
     <div x-show="!draft && synopsis" class="writing-synopsis">
+      <template x-if="sourceReading?.lines?.length">
+        <details class="speech-review validation-box" :open="!!sourceReading.question">
+          <summary x-text="'原文发言核对 · '+sourceReading.lines.length+' 句'"></summary>
+          <p class="small" x-show="sourceReading.question" x-text="sourceReading.question"></p>
+          <p class="small muted" x-show="sourceReading.mentioned.length" x-text="'只在谈话中提到　'+sourceReading.mentioned.join('、')"></p>
+          <template x-for="(row,i) in sourceReading.lines" :key="i">
+            <label class="row small">
+              <span x-text="i+1"></span>
+              <input type="text" maxlength="40" style="max-width:8em" placeholder="发言人"
+                     :aria-label="'第 '+(i+1)+' 句发言人'" :value="row.speaker">
+              <span x-text="row.text"></span>
+              <small class="muted" x-show="authorReview?.speech?.[i]?.actor" x-text="'稿中　'+(authorReview?.speech?.[i]?.actor || '')"></small>
+            </label>
+          </template>
+          <button class="btn subtle" type="button" :disabled="!!busy" @click="speechChanges($el.closest('details'))">写入修改意见</button>
+          <small class="muted">改好称呼后写入下方，再点修改剧情。</small>
+        </details>
+      </template>
       <template x-if="outline">
         <div>
           <strong x-text="'出场人物（' + outline.roles.length + '）'"></strong>
@@ -123,6 +141,19 @@
           <div>
             <p class="err small" x-show="authorReview?.error" x-text="authorReview?.error"></p>
             <p class="small muted" x-show="authorReview?.warning" x-text="authorReview?.warning"></p>
+            <template x-for="(t, ti) in (authorReview?.timing || [])" :key="ti">
+              <details class="small">
+                <summary x-text="'第 '+(ti+1)+' 镜 · '+t.seconds.toFixed(2)+' 秒　常规估算 '+t.estimated_seconds.toFixed(2)+' 秒 · 慢速 '+t.slow_seconds.toFixed(2)+' 秒'"></summary>
+                <p x-text="t.beats.map((b,i)=>'第 '+(i+1)+' 拍 '+b.seconds.toFixed(2)+' 秒'+(b.pause?'（含停顿 '+b.pause+' 秒）':'')).join('　')"></p>
+                <small>仅供安排表演节奏，实际时长以预览为准。</small>
+              </details>
+            </template>
+            <template x-for="(t,i) in (authorReview?.timing || [])" :key="i">
+              <div class="small">
+                <p x-show="t.note" x-text="'第 '+(i+1)+' 镜 · '+t.note"></p>
+                <p x-show="t.proposed_seconds" x-text="'第 '+(i+1)+' 镜建议改为 '+t.proposed_seconds?.toFixed(2)+' 秒。'+(t.proposal_note || '')"></p>
+              </div>
+            </template>
             <p class="small muted" x-show="!authorReview?.error && !reviewIssues.length">本轮审稿未发现明确问题。</p>
             <template x-for="(issue, i) in reviewIssues" :key="i">
               <div class="author-issue">

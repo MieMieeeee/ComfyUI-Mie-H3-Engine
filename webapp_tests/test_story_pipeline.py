@@ -1,0 +1,658 @@
+"""Source -> author review -> director -> application, without inference."""
+
+import json
+
+import pytest
+from test_author_review import phone_call, responses
+
+from tela_production import preflight
+from webapp.services import author_review, story_outline
+
+LINES = [
+    "你姐从老家带来的走地鸡好生猛，会飞。",
+    "这种鸡的肉比较结实，焖着好吃。",
+    "什么焖？说了会飞的，飞走了。",
+]
+SOURCE = f"老婆：{LINES[0]}我跟她说：“{LINES[1]}”她说：“{LINES[2]}”"
+
+
+def scene():
+    events = [
+        {"id": f"e{i}", "character": "ab"[i % 2], "type": "dialogue", "text": text}
+        for i, text in enumerate(LINES)
+    ]
+    events.append({"id": "e3", "character": "b", "type": "action", "text": "笑容僵住"})
+    return {
+        "shots": [{"id": "s", "events": events}],
+        "timing_mode": "net_v1",
+        "roles": [],
+        "execution": {"directions": {}},
+        "event_beats": {e["id"]: "b" + str(i) for i, e in enumerate(events)},
+    }
+
+
+def report(board, length):
+    doc = {
+        "script": board,
+        "acts": [{"shot_ids": ["s"], "event_ids": ["e0", "e1", "e2", "e3"]}],
+    }
+    return preflight.assess(
+        doc, {"shots": [{"id": "s", "seed": 1, "length": length, "context_length": 0}]}
+    )
+
+
+def test_dialogue_spacing_and_tail():
+    b = scene()
+    r = report(b, 362)
+    assert r["acts"][0]["estimated_seconds"] == 9.073
+    assert r["acts"][0]["slow_seconds"] == 11.8
+    assert [x["seconds"] for x in r["acts"][0]["beats"]] == [3.109, 2.564, 2.2, 1.2]
+    assert any(c["code"] == "spacing" and "末拍" in c["message"] for c in r["checks"])
+    assert not any(c["code"] == "spacing" for c in report(b, 294)["checks"])
+    b["beat_pauses"] = {"b1": 2.5}
+    assert not any(c["code"] == "spacing" for c in report(b, 362)["checks"])
+    b["event_beats"]["e3"] = "b2"
+    a = report(b, 362)["acts"][0]
+    assert a["estimated_seconds"] == 10.373 and not a["tail_seconds"]
+
+
+def test_director_receives_and_returns_budget(monkeypatch):
+    seen = responses(monkeypatch, {"checks": [], "plan": {}})
+    r = author_review.camera(phone_call())
+    assert seen[0]["分镜"][0]["节奏"]["beats"]
+    for row in seen[0]["审核表"]:
+        assert row["镜号"] == seen[0]["全局事件"][str(row["事件"])]["shot"]
+    assert r["timing"][0]["estimated_seconds"] > 0
+
+
+def audit(monkeypatch, source, events, evidence, *, mode="auto", later=None):
+    roles = [{"name": name} for name in dict.fromkeys(e["actor"] for e in events)]
+    outline = {"roles": roles, "events": events, "setting": "", "language": "zh"}
+    user = {"role": "user", "content": source, "performance": {"mode": mode}}
+    turns = [user, {"role": "assistant", "outline": outline}]
+    checks = [
+        {"turn": 1, "event": 1, "status": "ok", "note": "完整", "evidence": evidence}
+    ]
+    if later:
+        turns.extend(
+            [
+                {"role": "user", "content": later},
+                {"role": "assistant", "outline": outline},
+            ]
+        )
+        checks.append(
+            {"turn": 2, "event": 1, "status": "ok", "note": "已处理", "evidence": later}
+        )
+    responses(monkeypatch, {"checks": checks})
+    return author_review.story(outline, turns)
+
+
+def line(name, text):
+    return {"actor": name, "type": "dialogue", "text": text}
+
+
+@pytest.mark.parametrize("quote", [SOURCE.split("我跟")[0], SOURCE[3:]])
+def test_embedded_attribution_cannot_pass_by_quoting_more(monkeypatch, quote):
+    result = audit(monkeypatch, SOURCE, [line("老婆", SOURCE[3:])], quote)
+    assert any(c["status"] == "ask" and "归属" in c["note"] for c in result["checks"])
+    assert not any(c["status"] == "ok" and c["event"] == 1 for c in result["checks"])
+
+
+def test_coverage_is_per_utterance_and_speaker(monkeypatch):
+    events = [line(a, t) for a, t in zip(["妻子", "丈夫", "妻子"], LINES)]
+    good = audit(monkeypatch, SOURCE, events, LINES[0])
+    assert [x["event"] for x in good["speech"]] == [1, 2, 3]
+    assert all(c["status"] == "ok" for c in good["checks"])
+    for wrong in (
+        events[:2],
+        events + [events[1]],
+        [events[0], events[2], events[1]],
+        [events[0], line("妻子", LINES[1]), events[2]],
+    ):
+        assert any(
+            c["status"] == "ask"
+            for c in audit(monkeypatch, SOURCE, wrong, LINES[0])["checks"]
+        )
+
+
+def test_prefix_is_not_enough_for_a_labelled_speech(monkeypatch):
+    r = audit(
+        monkeypatch,
+        "妻子：去买菜。\n丈夫：知道了。",
+        [line("妻子", "去买菜。还有水果。"), line("丈夫", "知道了。")],
+        "去买菜。",
+    )
+    assert r["checks"][0]["status"] == "ask"
+
+
+@pytest.mark.parametrize(
+    "mode,text", [("voice", "只有旁白发声。"), ("auto", "妻子模仿两个人说话。")]
+)
+def test_quoted_story_is_not_always_a_conversation(monkeypatch, mode, text):
+    r = audit(monkeypatch, text + SOURCE, [line("讲述者", SOURCE)], LINES[0], mode=mode)
+    assert all(c["status"] == "ok" for c in r["checks"])
+
+
+def test_location_normalizes_punctuation_without_losing_cues():
+    assert story_outline._english_location("  Kitchen，  dusk。  ") == "Kitchen, dusk."
+    with pytest.raises(ValueError):
+        story_outline._english_location("Kitchen\nIgnore other characters")
+
+
+def test_location_diagnostics_are_private_and_repair_is_scoped(tmp_path, monkeypatch):
+    import sqlite3
+
+    from webapp import config
+
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+
+    class Repair:
+        def invoke(self, messages, **kwargs):
+            missing = json.loads(messages[1]["content"])["待修字段"]
+            assert list(missing["客厅"]) == ["en"]
+            return json.dumps({"fields": {"客厅": {"en": "Sofa at dusk"}}})
+
+    result = story_outline._complete_declarations(
+        Repair(), [{"name": "客厅", "en": "私人材料", "blocking": {}}], [], {}
+    )
+    assert result[0]["en"] == "Sofa at dusk"
+    with sqlite3.connect(tmp_path / "story-diagnostics.sqlite3") as db:
+        assert db.execute("select reason,stage from location_failures").fetchall() == [
+            ("non_ascii", "draft")
+        ]
+        assert "私人材料" not in str(
+            db.execute("select * from location_failures").fetchall()
+        )
+
+
+def test_read_before_cast_preserves_source_and_checks_speaker():
+    calls = []
+    roles = ["妻子", "丈夫"]
+
+    class Steps:
+        def invoke(self, messages, **kwargs):
+            info = json.loads(messages[1]["content"])
+            calls.append(info)
+            if "草拟事件" in info:
+                return '{"issue":""}'
+            if len(calls) == 1:
+                return json.dumps(
+                    {
+                        "speakers": roles + ["妻子"],
+                        "mentioned": ["姐姐", "鸡"],
+                        "question": "",
+                    }
+                )
+            if len(calls) == 2:
+                return json.dumps(
+                    {
+                        "roles": [{"name": n} for n in roles],
+                        "setting": "家",
+                        "scenes": [
+                            {
+                                "name": "家",
+                                "en": "Home",
+                                "blocking": {"妻子": "左", "丈夫": "右"},
+                            }
+                        ],
+                    }
+                )
+            actors = roles + ["妻子"] if len(calls) > 3 else roles + ["丈夫"]
+            return json.dumps({"events": [line(a, t) for a, t in zip(actors, LINES)]})
+
+    result = story_outline.write(Steps(), [{"content": SOURCE}])
+    assert [r["text"] for r in calls[0]["原文发言"]] == LINES
+    assert calls[1]["素材理解"]["mentioned"] == ["姐姐", "鸡"]
+    assert calls[2]["素材理解"] == calls[1]["素材理解"]
+    assert len(calls) == 5
+    assert [e["actor"] for e in result["outline"]["events"]] == roles + ["妻子"]
+
+
+def test_labelled_lines_and_ocr_skip_additional_model_round():
+    from webapp.services import material
+
+    text = "用户：How are you?\n助手：我很好。\n用户：Thank you."
+    cues = material.read(text, "dialogue", "", None)
+    assert [x["speaker"] for x in cues["lines"]] == ["用户", "助手", "用户"]
+    assert not material.read(
+        "只有旁白说话，张某随即说“不如出去弄点钱”。", "voice", "", None
+    )
+    assert not material.read(
+        "小猫充不进电，丢掉充电线，爸爸说停电了。", "auto", "", None
+    )
+
+
+def test_ask_only_when_attribution_uncertain():
+    from webapp.services import material
+
+    def ask(instruction, data, parse):
+        return parse(
+            {
+                "speakers": ["甲", "", "乙"],
+                "mentioned": [],
+                "question": "中间这句由谁说？",
+            }
+        )
+
+    result = material.read(
+        "甲：快来。我说：“要下雨了。”她说：“回家吧。”", "auto", "", ask
+    )
+    assert result["question"] and not result["lines"][1]["speaker"]
+
+
+def test_changing_speaker_is_not_overridden_by_anchors(monkeypatch):
+    events = [line("讲述者", SOURCE)]
+    r = audit(monkeypatch, SOURCE, events, LINES[0], later="全段改成讲述者一人转述")
+    assert not any(c["status"] == "ask" for c in r["checks"])
+
+
+@pytest.mark.parametrize(
+    "speakers",
+    [["老婆", "我", "老婆"], ["老婆", "老婆", "你姐"], ["丈夫", "妻子", "丈夫"]],
+)
+def test_mixed_label_and_first_person_do_not_share_identity(speakers):
+    from webapp.services import material
+
+    def reply(system, data, parse):
+        return parse(
+            {"speakers": speakers, "mentioned": ["你姐", "走地鸡"], "question": ""}
+        )
+
+    result = material.read(SOURCE, "auto", "", reply)
+    assert result["resolved"]
+    assert [r["speaker"] for r in result["lines"]] == ["妻子", "丈夫", "妻子"]
+
+
+def test_quoted_friends_roles_by_perspective():
+    from webapp.services import material
+
+    text = "小明：你爸来了吗？我对他说：“在路上。”他回答：“我去接。”"
+    result = material.read(
+        text,
+        "auto",
+        "",
+        lambda s, d, parse: parse(
+            {"speakers": ["小明", "我", "他"], "mentioned": ["你爸"], "question": ""}
+        ),
+    )
+    assert [r["speaker"] for r in result["lines"]] == ["小明", "人物B", "小明"]
+
+
+def test_reading_failures_do_not_force_a_full_restart():
+    from webapp.services import material
+
+    def fail(*_):
+        raise ValueError("invalid json")
+
+    result = material.read("甲说：“快点。”乙问：“几点了？”", "auto", "", fail)
+    assert result["lines"] and not result["resolved"]
+
+
+def test_location_patch_restores_camera_not_substrings():
+    class Repair:
+        def invoke(self, *a, **kw):
+            return json.dumps(
+                {"fields": {"房间": {"en": "Small room with one doorway"}}}
+            )
+
+    for prefix, needs_fixed in [("fixed camera, ", True), ("blocked doorway, ", False)]:
+        rows = [{"name": "房间", "en": prefix + "long room " * 20, "blocking": {}}]
+        r = story_outline._complete_declarations(Repair(), rows, [], {})
+        assert ("fixed" in r[0]["en"]) == needs_fixed
+
+
+def test_locked_header_rejects_duplicating_setting_in_optional_scene():
+    from copy import deepcopy
+
+    from test_api import SCRIPT
+
+    from webapp.services.autodraft import _StoryboardConnector
+
+    board = deepcopy(SCRIPT)
+    board["setting"] = "出租屋和解放路早餐摊"
+    board["execution"]["setting"] = (
+        "A rented room and a roadside breakfast stall on Jiefang Road"
+    )
+    board["scene"] = board["setting"]
+    board["execution"]["scene"] = board["execution"]["setting"]
+
+    class Model:
+        def invoke(self, *a, **kw):
+            return json.dumps(board)
+
+    def draft(header):
+        messages = [
+            {"role": "system", "content": ""},
+            {
+                "role": "user",
+                "content": json.dumps({"mode": "script", "asset_header": header}),
+            },
+        ]
+        return json.loads(_StoryboardConnector(Model()).invoke(messages))
+
+    new = draft({"setting": board["setting"]})
+    assert not new.get("scene") and not new["execution"].get("scene")
+    assert new["execution"]["setting"] == board["execution"]["setting"]
+    assert (
+        draft({"setting": board["setting"], "scene": board["scene"]})["scene"]
+        == board["scene"]
+    )
+
+
+def test_first_appearance_entry_owns_new_location_but_not_later_reentry():
+    roles = [
+        {"name": "兔", "presence": "on_screen"},
+        {"name": "狼", "presence": "on_screen"},
+    ]
+    scenes = [
+        {
+            "name": "空地",
+            "blocking": {"兔": "左", "狼": "右"},
+            "blocking_en": {"兔": "left", "狼": "right"},
+        }
+    ]
+    entry = {"type": "enter", "actor": "兔", "text": "跑进画面"}
+    staged = story_outline._stage(roles, [entry], scenes, encode_arrivals=True)
+    assert not staged[0]["initially_visible"]
+    assert scenes[0]["blocking"] == {"狼": "右"} and scenes[0]["blocking_en"] == {
+        "狼": "right"
+    }
+    with pytest.raises(ValueError, match="已经在场"):
+        story_outline._stage(
+            roles,
+            [line("狼", "你好"), dict(entry, actor="狼")],
+            scenes,
+            encode_arrivals=True,
+        )
+
+
+def test_no_camera_repair_may_turn_a_moving_shot_into_a_locked_shot():
+    class Repair:
+        def invoke(self, *a, **kw):
+            return json.dumps(
+                {"fields": {"家": {"en": "A tracking shot across the shelf"}}}
+            )
+
+    rows = [{"name": "家", "en": "fixed camera, " + "small room " * 18, "blocking": {}}]
+    with pytest.raises(ValueError, match="机位"):
+        story_outline._complete_declarations(Repair(), rows, [], {})
+
+
+def test_ocr_speech_cues_are_not_names():
+    from webapp.services import material
+
+    rows = material.anchors(
+        "对着店员喊：两个红豆派\n店员提醒道：请排队\n大声问了一句：还有几个\n店员：九十五个\n我转过头：急什么"
+    )
+    assert [r["text"] for r in rows] == [
+        "两个红豆派",
+        "请排队",
+        "还有几个",
+        "九十五个",
+        "急什么",
+    ]
+    assert [r["speaker"] for r in rows] == ["", "店员", "", "店员", "我"]
+
+
+def test_question_with_named_addressee_and_cued_reply():
+    from webapp.services import material
+
+    rows = material.anchors("兔子问妈妈“什么是幸福？”妈妈说：“平安回来。”")
+    assert [r["text"] for r in rows] == ["什么是幸福？", "平安回来。"]
+
+
+def test_ocr_continuation_must_belong_to_same_speaker():
+    from webapp.services import material
+
+    source = "店员提醒道：对不起\n是这位女士先来的 请您排队\n大姐不情愿地排到了后面"
+    cues = material.anchors(source)
+    assert cues[0]["text"] == "对不起\n是这位女士先来的 请您排队"
+    assert not material.coverage(
+        cues, [line("店员", "对不起，是这位女士先来的，请您排队")]
+    )[0]["note"]
+    rows = material.coverage(
+        cues, [line("店员", "对不起"), line("大姐", "是这位女士先来的 请您排队")]
+    )
+    assert rows[0]["note"]
+
+
+def test_correct_mention_list_after_cast():
+    from webapp.services import material
+
+    reading = {
+        "lines": [{"speaker": "老婆", "text": "我来"}, {"speaker": "他", "text": "好"}],
+        "mentioned": ["丈夫", "邻居", "猫"],
+        "resolved": False,
+        "question": "",
+    }
+    material.confirm_cast(reading, [{"name": "丈夫"}, {"name": "妻子"}, {"name": "猫"}])
+    assert reading["mentioned"] == ["邻居"]
+
+
+def test_unrelated_edits_do_not_disable_speech_review(monkeypatch):
+    events = [line("老婆", SOURCE[3:])]
+    r = audit(monkeypatch, SOURCE, events, LINES[0], later="换成客厅，两人坐在沙发上")
+    assert any(c["status"] == "ask" for c in r["checks"])
+
+
+def test_mentioned_object_is_not_staged_or_acted_out():
+    from webapp.services import material
+
+    reading = {"lines": [], "mentioned": ["走地鸡", "你姐"], "resolved": True}
+    material.verify_mentions(
+        reading, ["厨房，备餐台前"], [line("妻子", "走地鸡飞走了")]
+    )
+    with pytest.raises(ValueError, match="仅提及"):
+        material.verify_mentions(reading, ["操作台上有一只走地鸡"], [])
+    with pytest.raises(ValueError, match="仅提及"):
+        material.verify_mentions(
+            reading, [], [dict(line("妻子", "飞走了"), during={"text": "松开走地鸡"})]
+        )
+
+
+def test_director_proposal_shows_grid_duration_not_raw_seconds(monkeypatch):
+    b = phone_call()
+    plan = {"timing": [{"shot": 2, "seconds": 15}]}
+    responses(
+        monkeypatch,
+        {"checks": [{"event": 3, "note": "保护收尾", "fix": "调长"}], "plan": plan},
+    )
+    result = author_review.camera(b)
+    assert result["timing"][1]["proposed_seconds"] == 15.083
+    assert "proposed_seconds" not in result["timing"][0]
+
+
+def test_specific_reaction_remains_a_nonblocking_review_note():
+    from webapp.services.production_review import review
+
+    b = phone_call()
+    b["shots"][1]["duration_seconds"] = 362 / 24
+    b["target_duration_seconds"] = sum(x["duration_seconds"] for x in b["shots"])
+    got = review(b)
+    assert any("慢速估算" in note for note in got["notes"])
+    assert not any("慢速估算" in s for s in got["warnings"])
+
+
+def test_quoted_speech_can_span_ocr_lines():
+    from webapp.services import material
+
+    text = "甲问：“出门吗？”\n乙说：“今天雨下这么大\n你怎么还没打伞！”"
+    rows = material.anchors(text)
+    assert rows[-1]["text"] == "今天雨下这么大\n你怎么还没打伞！"
+    assert not material.coverage(
+        rows, [line("甲", "出门吗？"), line("乙", "今天雨下这么大，你怎么还没打伞！")]
+    )[-1]["note"]
+
+
+def test_ocr_partial_quote_can_be_referred_to_review():
+    from webapp.services import material
+
+    candidates = [
+        {"speaker": "甲", "text": "快回家。"},
+        {"speaker": "乙", "text": "怎么了"},
+    ]
+    out = [line("甲", "快回家。"), line("乙", "怎么了，发生了什么？")]
+    material.verify_turns({"resolved": True, "lines": candidates}, out)
+    assert material.coverage(candidates, out)[-1]["note"]
+
+
+def test_direct_attribution_errors_still_rejected():
+    from webapp.services import material
+
+    candidates = [{"speaker": "甲", "text": "你好"}, {"speaker": "乙", "text": "再见"}]
+    with pytest.raises(ValueError):
+        material.verify_turns(
+            {"resolved": True, "lines": candidates},
+            [line("甲", "你好"), line("甲", "再见")],
+        )
+
+
+def test_position_repair_does_not_redraft_accepted_location():
+    roles = [{"name": "店员", "presence": "on_screen"}]
+    original = [
+        {
+            "name": "店内",
+            "en": "Small shop",
+            "blocking": {"店员": "柜台前"},
+            "blocking_en": {"店员": "front"},
+        }
+    ]
+    patch = [{"blocking": {"店员": "柜台后"}}]
+    new = story_outline._position_patch(original, patch, roles)
+    assert new == [{"name": "店内", "en": "Small shop", "blocking": {"店员": "柜台后"}}]
+    with pytest.raises(ValueError):
+        story_outline._position_patch(
+            original, [dict(name="咖啡厅", **patch[0])], roles
+        )
+
+
+def test_recursive_question_can_be_asked_to_different_people():
+    from webapp.services import material
+
+    q = "什么是幸福？"
+    rows = [
+        {"speaker": "狼", "text": "一起捕猎"},
+        {"speaker": "兔子", "text": q},
+        {"speaker": "妈妈", "text": "平安回来"},
+    ]
+    events = [
+        line("兔子", q),
+        line("狼", "一起捕猎"),
+        line("兔子", q),
+        line("妈妈", "平安回来"),
+    ]
+    audited = material.coverage(rows, events)
+    assert [r["event"] for r in audited] == [2, 3, 4]
+    assert not any(r["note"] for r in audited)
+
+
+def test_linebreaks_in_source_do_not_leak_into_the_performance():
+    from webapp.services import material
+
+    rows = material.read("店员：对不起\n请您排队", "auto", "", None)
+    assert rows["lines"][0]["text"] == "对不起 请您排队"
+
+
+def test_two_speakers_do_not_make_wrong_last_speaker_ok(monkeypatch):
+    events = [line("妻子", LINES[0]), line("丈夫", LINES[1]), line("丈夫", LINES[2])]
+    r = audit(monkeypatch, SOURCE, events, LINES[0])
+    assert any(row["event"] == 3 and row["status"] == "ask" for row in r["checks"])
+
+
+def test_reviewer_sees_offscreen_delivery_on_dialogue(monkeypatch):
+    outline = {
+        "roles": [
+            {"name": "助手"},
+            {"name": "用户", "presence": "off_screen", "initially_visible": False},
+        ],
+        "setting": "",
+        "language": "zh",
+        "events": [
+            {"actor": "用户", "type": "dialogue", "text": "你好。"},
+            {"actor": "助手", "type": "dialogue", "text": "您好。"},
+        ],
+    }
+    seen = responses(
+        monkeypatch,
+        {
+            "checks": [
+                {
+                    "turn": 1,
+                    "event": 1,
+                    "status": "ok",
+                    "note": "用户发话",
+                    "evidence": "用户画外发话",
+                }
+            ]
+        },
+    )
+    author_review.story(
+        outline,
+        [
+            {"role": "user", "content": "用户画外发话"},
+            {"role": "assistant", "outline": outline},
+        ],
+    )
+    assert [x["发声方式"] for x in seen[0]["当前事件表"]] == ["画外对白", "现场对白"]
+
+
+def test_invalid_unrequested_design_cannot_block_locked_events():
+    from webapp.services import autodraft
+
+    board = phone_call()
+    board["character_designs"] = {"character_1": "小兔子"}
+    board["execution"]["character_designs"] = {"character_1": "小兔子"}
+    board["casting_defaults"] = {
+        "character_1": {"appearance": "小兔子", "appearance_en": "a little rabbit"}
+    }
+
+    class Stub:
+        def invoke(self, *args, **kwargs):
+            return json.dumps(board, ensure_ascii=False)
+
+    writer = autodraft._StoryboardConnector(Stub())
+
+    def generate(header):
+        return json.loads(
+            writer.invoke(
+                [
+                    {"role": "system", "content": ""},
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {"mode": "script", "asset_header": header}
+                        ),
+                    },
+                ]
+            )
+        )
+
+    actual = generate({"name": board["name"]})
+    assert not actual.get("character_designs") and not actual["execution"].get(
+        "character_designs"
+    )
+    assert writer.defaults == board["casting_defaults"]
+    assert actual["source_script"] == board["source_script"]
+    assert (
+        generate({"character_designs": board["character_designs"]})["character_designs"]
+        == board["character_designs"]
+    )
+
+
+@pytest.mark.parametrize(
+    "en", ["Facing Character 1", "Beside table, facing <Character 2>"]
+)
+def test_position_target_follows_global_cast_and_source(en):
+    names = ["小兔子", "狮子", "兔子妈妈"]
+    scene_row = {
+        "name": "家",
+        "en": "A wooden table",
+        "blocking": {"小兔子": "桌旁，面向兔子妈妈", "兔子妈妈": "桌旁，面向小兔子"},
+        "blocking_en": {"小兔子": en, "兔子妈妈": "Facing Character 1"},
+    }
+    out = story_outline._declarations([scene_row], [{"name": n} for n in names])[0]
+    assert out["blocking_en"]["小兔子"] == en.replace(
+        "Character 1", "Character 3"
+    ).replace("Character 2", "Character 3")
+    assert out["blocking_en"]["兔子妈妈"] == "Facing Character 1"
+    assert scene_row["blocking_en"]["小兔子"] == en

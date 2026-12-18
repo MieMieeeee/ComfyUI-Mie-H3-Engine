@@ -6,7 +6,7 @@ import re
 
 from mie_craft.script import contract
 from tela_production.application import timing_for_act
-from tela_production.preflight import estimate
+from tela_production.preflight import estimate, pacing
 
 # These depend on a particular render plan. The shared V2 warnings assume
 # that every shot after the first consumes a history prefix.
@@ -62,6 +62,9 @@ def review(board, *, include_delivery=False):
         needs = {sid: estimate(shots[sid], board.get("action_participants"), board)
                  for sid in act["shot_ids"]}
         deficit = sum(needs.values()) > frames / 24 + 1e-9
+        rhythm = pacing(board, [shots[s] for s in act["shot_ids"]], frames/24)
+        if rhythm["spacious"]:
+            notes.append(f"第 {i+1} 幕{rhythm['note']}")
         rows = [e for sid in act["shot_ids"] for e in shots[sid]["events"]]
         dialogue = [e for e in rows if e["type"] == "dialogue"]
         if dialogue and not deficit and frames / 24 - sum(needs.values()) < 0.5:
