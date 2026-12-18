@@ -1,0 +1,498 @@
+import json
+
+import pytest
+
+from webapp.services import director, material
+
+
+class Model:
+    def __init__(self, *outputs):
+        self.outputs = iter(outputs)
+        self.calls = []
+
+    def invoke(self, messages, **kwargs):
+        self.calls.append((json.loads(messages[1]["content"]), kwargs))
+        return json.dumps(next(self.outputs), ensure_ascii=False)
+
+
+def test_inference_requires_evidence_and_uses_delta():
+    connector = Model(
+        {
+            "lines": [],
+            "directives": [
+                {"kind": "action", "evidence": "剪断线"},
+                {"kind": "cut", "evidence": "硬切第二幕"},
+            ],
+            "conditions": ["先看清线"],
+        },
+        {
+            "lines": [],
+            "remove": ["d1"],
+            "directives": [{"kind": "action", "evidence": "扔掉线"}],
+        },
+    )
+    old = material.interpret(connector, "很长的初稿。剪断线，硬切第二幕")
+    new = material.interpret(connector, "改为扔掉线", prior=old)
+    assert [x["evidence"] for x in new["directives"]] == ["硬切第二幕", "扔掉线"]
+    assert "很长的初稿" not in str(connector.calls[1])
+    assert old["directives"][0]["evidence"] == "剪断线"
+    assert connector.calls[0][1]["temperature"] == 0.2
+
+
+def test_no_fabricated_directives():
+    c = Model(
+        {"lines": [], "directives": [{"kind": "cut", "evidence": "硬切"}]},
+        {"lines": [], "directives": [], "conditions": ["可能只有一人"]},
+    )
+    result = material.interpret(c, "普通一天")
+    assert result["directives"] == [] and result["conditions"]
+    assert len(c.calls) == 2
+
+
+def test_local_mutter_keeps_other_speech():
+    lines = [
+        {"speaker": "女儿", "text": "坏了", "delivery": "自言自语"},
+        {"speaker": "父亲", "text": "没电了"},
+    ]
+    c = Model({"lines": lines, "directives": []})
+    result = material.interpret(c, "女儿自言自语说坏了，父亲进来说没电了。")
+    assert [x["speaker"] for x in result["lines"]] == ["女儿", "父亲"]
+    assert result["lines"][0]["delivery"] == "自言自语"
+
+
+def test_malformed_understanding_never_relabels_quotes():
+    c = Model({}, {})
+    with pytest.raises(ValueError):
+        material.interpret(c, "小明问我是谁")
+
+
+def test_net_floor_does_not_shorten_other_shots():
+    board = {
+        "timing_mode": "net_v1",
+        "target_duration_seconds": 12,
+        "shots": [
+            {"duration_seconds": 158 / 24, "events": [{"type": "action", "id": "a"}]},
+            {
+                "duration_seconds": 90 / 24,
+                "events": [{"type": "dialogue", "id": "b", "text": "人" * 40}],
+            },
+        ],
+    }
+    director.fit_initial_budget(board)
+    assert [round(s["duration_seconds"] * 24) for s in board["shots"]] == [158, 192]
+    assert board["target_duration_seconds"] == pytest.approx(350 / 24)
+
+
+def test_fixed_duration_not_overridden():
+    board = {
+        "timing_mode": "net_v1",
+        "target_duration_seconds": 4,
+        "shots": [
+            {
+                "duration_seconds": 90 / 24,
+                "events": [{"type": "dialogue", "id": "b", "text": "人" * 40}],
+            }
+        ],
+    }
+    notes = director.fit_initial_budget(board, fixed=True)
+    assert (
+        notes
+        and board["target_duration_seconds"] == 4
+        and board["shots"][0]["duration_seconds"] == 90 / 24
+    )
+
+
+def test_unresolved_person_requires_reader_to_choose_a_role():
+    def spoken(name):
+        return {"lines": [{"speaker": name, "text": "喂"}], "directives": []}
+
+    c = Model(spoken("我"), spoken("来电者"))
+    assert material.interpret(c, "我说喂")["lines"][0]["speaker"] == "来电者"
+
+
+def test_locks_cannot_be_weakened_by_boolean_strings():
+    c = Model(
+        {
+            "lines": [{"speaker": "甲", "text": "喂", "locked": "true"}],
+            "directives": [],
+        },
+        {"lines": [{"speaker": "甲", "text": "喂", "locked": True}], "directives": []},
+    )
+    r = material.interpret(c, "甲：喂。原话保留")
+    with pytest.raises(ValueError):
+        material.check_locks(r, [{"type": "dialogue", "actor": "甲", "text": "喂！"}])
+
+
+def test_direct_cut_cannot_be_replaced_with_same_segment_closeup():
+    asset = {
+        "shots": [
+            {
+                "events": [{"id": "a"}, {"id": "b"}],
+                "duration_seconds": 5,
+                "camera_cuts": [{"before_event": "b", "framing": "close_up"}],
+            }
+        ]
+    }
+    director.bind_cuts(asset, {"d1": 2})
+    assert len(asset["shots"]) == 2
+    assert asset["shots"][1]["connection"]["mode"] == "hard_cut"
+    assert not any(s.get("camera_cuts") for s in asset["shots"])
+
+
+def test_only_restore_unique_source_span_without_mutating_locks():
+    result = material.merge(
+        {"directives": [{"kind": "cut", "evidence": "硬切，门开"}], "lines": []},
+        ["先转身，硬切门开。"],
+    )
+    assert result["directives"][0]["evidence"] == "硬切门开"
+    bad = {
+        "lines": [{"speaker": "甲", "locked": True, "text": "喂！"}],
+        "directives": [],
+    }
+    with pytest.raises(ValueError):
+        material.merge(bad, ["喂。"])
+
+
+def test_opening_precedes_dependent_dialogue():
+    intent = {
+        "directives": [
+            {
+                "kind": "cut",
+                "id": "d1",
+                "opening_action": "展示",
+                "after_opening": ["丢掉"],
+            }
+        ]
+    }
+    line = {"type": "dialogue", "text": "丢掉"}
+    action = {"type": "action", "text": "展示"}
+    with pytest.raises(ValueError):
+        material.cut_points(intent, {"d1": 2}, [line, action])
+    assert material.cut_points(intent, {"d1": 2}, [action, action, line]) == {"d1": 2}
+
+
+def test_old_dependent_line_is_retired_when_replaced():
+    old = material.merge(
+        {
+            "directives": [
+                {
+                    "kind": "cut",
+                    "evidence": "硬切后展示",
+                    "opening_action": "展示",
+                    "after_opening": ["丢掉"],
+                }
+            ],
+            "lines": [{"speaker": "甲", "text": "丢掉"}],
+        },
+        ["硬切后展示，说丢掉"],
+    )
+    new = material.merge(
+        {
+            "lines": [{"replace": "l1", "speaker": "甲", "text": "留下"}],
+            "directives": [],
+        },
+        ["改说留下"],
+        old,
+    )
+    assert new["directives"][0]["after_opening"] == ["留下"]
+
+
+def test_opening_may_be_quoted_from_a_different_span():
+    proposal = {
+        "viewpoint": "师傅提醒徒弟",
+        "lines": [],
+        "directives": [
+            {"kind": "cut", "evidence": "另起一幕", "opening_action": "举起画布"}
+        ],
+        "narrator_scenes": [1],
+    }
+    result = material.merge(proposal, ["另起一幕，然后举起画布。"])
+    assert result["narrator_scenes"] == []
+    assert result["viewpoint"] == proposal["viewpoint"]
+    assert result["directives"][0]["opening_action"] == "举起画布"
+    with pytest.raises(ValueError, match="开场动作"):
+        material.merge(proposal, ["另起一幕。"])
+
+
+def test_inline_cut_is_bound_to_the_opening_not_a_guessed_index():
+    rows = [
+        {"type": "dialogue"},
+        {"type": "action", "starts_cut": "d3"},
+        {"type": "dialogue"},
+    ]
+    assert material.event_cuts(rows, {}) == {"d3": 2}
+    assert "starts_cut" not in rows[1]
+    with pytest.raises(ValueError, match="重复"):
+        material.event_cuts([{"starts_cut": "d1"}, {"starts_cut": "d1"}], {})
+
+
+def test_structured_dialogue_only_bypasses_first_read():
+    model = Model({"lines": [], "directives": []})
+    reading = material.interpret(
+        model, "character_1 dialogue：你说。\ncharacter_2 dialogue: 我来。"
+    )
+    assert not model.calls
+    assert [r["text"] for r in reading["lines"]] == ["你说。", "我来。"]
+    material.interpret(model, "第一幕自言自语。\ncharacter_1 dialogue：你说。")
+    assert len(model.calls) == 1
+
+
+def test_only_caller_can_change_target_duration():
+    from test_api import SCRIPT
+    from webapp.services.autodraft import _StoryboardConnector
+
+    prompt = [
+        {"role": "system", "content": ""},
+        {
+            "role": "user",
+            "content": json.dumps(
+                {"mode": "script", "asset_header": {"target_duration_seconds": 10}}
+            ),
+        },
+    ]
+    response = _StoryboardConnector(
+        Model(dict(SCRIPT, target_duration_seconds=30))
+    ).invoke(prompt)
+    assert json.loads(response)["target_duration_seconds"] == 10
+
+
+def test_premise_is_not_an_implicitly_locked_line():
+    with pytest.raises(ValueError, match="单纯点子"):
+        material.merge(
+            {
+                "form": "idea",
+                "lines": [{"text": "凌晨的教室", "speaker": "旁白", "locked": True}],
+                "directives": [],
+            },
+            ["凌晨的教室"],
+        )
+
+
+def test_delta_can_change_opening_without_restating_text_or_cut():
+    old = material.merge(
+        {
+            "lines": [{"speaker": "甲", "text": "收到", "locked": True}],
+            "directives": [
+                {"kind": "cut", "evidence": "硬切", "opening_action": "捡起笔"}
+            ],
+            "conditions": ["先拿到笔"],
+        },
+        ["收到，硬切，捡起笔"],
+    )
+    new = material.merge(
+        {
+            "directives": [
+                {
+                    "kind": "cut",
+                    "replace": "d1",
+                    "evidence": "硬切",
+                    "opening_action": "拿包",
+                }
+            ]
+        },
+        ["改成拿包"],
+        old,
+    )
+    assert new["directives"] == [
+        {
+            "kind": "cut",
+            "id": "d1",
+            "evidence": "硬切",
+            "opening_action": "拿包",
+            "after_opening": [],
+        }
+    ]
+    assert new["lines"] == old["lines"] and not new["conditions"]
+    assert old["directives"][0]["opening_action"] == "捡起笔"
+    with pytest.raises(ValueError):
+        material.merge(
+            {"directives": [{"kind": "cut", "replace": "d1", "evidence": "不存在"}]},
+            ["改成拿包"],
+            old,
+        )
+
+
+def test_replaced_opening_does_not_repeat_old_action_in_cut_evidence():
+    source = "硬切到第二幕，小禾剪断绳子。"
+    original = material.merge(
+        {
+            "lines": [],
+            "directives": [
+                {"kind": "cut", "evidence": source, "opening_action": "小禾剪断绳子"}
+            ],
+        },
+        [source],
+    )
+    revised = material.merge(
+        {
+            "directives": [
+                {
+                    "kind": "cut",
+                    "replace": "d1",
+                    "evidence": source,
+                    "opening_action": "小禾把绳子收进抽屉",
+                }
+            ]
+        },
+        ["改成小禾把绳子收进抽屉"],
+        original,
+    )
+    assert "剪断" not in str(revised)
+    assert revised["directives"][0]["kind"] == "cut"
+    assert "剪断" in str(original)
+
+
+def test_partial_approval_is_a_question_even_when_reader_collapsed_turns(monkeypatch):
+    from webapp.services import author_review
+
+    text = "你看窗外。我问：“在哪？”他答：“树上。”"
+    old = {"lines": [{"speaker": "甲", "text": text}], "directives": []}
+    outline = {
+        "events": [{"type": "dialogue", "actor": "甲", "text": text}],
+        "roles": [{"name": "甲"}],
+        "setting": "",
+        "language": "zh",
+        "intent": material.merge(old, [text]),
+    }
+    turns = [
+        {"role": "user", "content": text},
+        {"role": "assistant", "outline": outline},
+    ]
+
+    def answer(system, data, parse):
+        return parse(
+            {
+                "checks": [
+                    {
+                        "turn": 1,
+                        "event": 1,
+                        "status": "ok",
+                        "evidence": "你看窗外。",
+                        "note": "完整",
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(author_review, "_ask", answer)
+    assert author_review.story(outline, turns)["checks"][0]["status"] == "ask"
+
+
+def test_missing_cut_id_only_maps_an_exact_unique_action():
+    row = {"kind": "cut", "evidence": "硬切", "opening_action": "拿着票"}
+    plan = material.merge({"lines": [], "directives": [row]}, ["硬切，拿着票"])
+    events = [
+        {"type": "dialogue", "text": "出发"},
+        {"type": "action", "text": "拿着票"},
+    ]
+    assert material.draft_cuts(plan, {}, events) == {"d1": 2}
+    with pytest.raises(ValueError):
+        material.draft_cuts(plan, {}, events + events)
+    with pytest.raises(ValueError):
+        material.cut_points(plan, {}, events)
+
+
+def test_blocking_must_not_bind_an_offscreen_target(monkeypatch):
+    from webapp.services import beat_edit, author_review
+
+    first = {
+        "name": "前厅",
+        "blocking": {"甲": "望向画外的乙"},
+        "blocking_en": {"甲": "facing <Character 2>"},
+    }
+    second = {
+        "name": "后院",
+        "blocking": {"甲": "左", "乙": "右"},
+        "blocking_en": {"甲": "facing <Character 2>", "乙": "right"},
+    }
+    board = {
+        "roles": [{"name": "甲"}, {"name": "乙"}],
+        "event_locations": {"event_001": first, "event_002": second},
+    }
+
+    def translate(system, data, parse):
+        assert data["positions"] == [first["blocking"]]
+        assert data["各场可见人物"] == [{"甲": "<Character 1>"}]
+        with pytest.raises(ValueError):
+            parse({"positions": [{"甲": "facing Character 2"}]})
+        return parse({"positions": [{"甲": "looking off-screen"}]})
+
+    monkeypatch.setattr(author_review, "_ask", translate)
+    beat_edit.fill_positions(board)
+    assert first["blocking_en"] == {"甲": "looking off-screen"}
+    assert first["blocking"] == {"甲": "望向画外的乙"}
+    assert second["blocking_en"]["甲"] == "facing <Character 2>"
+
+
+def test_direction_repair_is_scoped_to_invalid_execution_fields(monkeypatch):
+    from webapp.services import beat_edit, author_review, script_application
+
+    event = {
+        "id": "event_001",
+        "type": "action",
+        "character": "character_1",
+        "text": "看向画外的乙",
+    }
+    directions = {
+        "event_001": "<Character 1> faces <Character 2>.",
+        "event_002": "<Character 1> waves.",
+    }
+    board = {
+        "roles": [{"id": "character_1"}, {"id": "character_2"}],
+        "execution": {"directions": directions},
+        "shots": [{"events": [event, dict(event, id="event_002")]}],
+    }
+    monkeypatch.setattr(
+        script_application,
+        "breakdown",
+        lambda b, split: (
+            [],
+            [
+                {
+                    "event_ids": list(directions),
+                    "present": ["character_1"],
+                    "offscreen_speakers": [],
+                }
+            ],
+        ),
+    )
+    monkeypatch.setattr(script_application, "_split_visits", lambda b: ())
+
+    def translate(system, data, parse):
+        assert set(data) == {"event_001"}
+        with pytest.raises(ValueError):
+            parse({"event_001": directions["event_001"]})
+        return parse({"event_001": "<Character 1> looks off-screen."})
+
+    monkeypatch.setattr(author_review, "_ask", translate)
+    beat_edit.repair_directions(board)
+    assert directions == {
+        "event_001": "<Character 1> looks off-screen.",
+        "event_002": "<Character 1> waves.",
+    }
+    assert event["text"] == "看向画外的乙"
+
+
+def test_delta_splits_a_misread_quote_in_place_with_verbatim_provenance():
+    lines = [
+        {"speaker": "甲", "text": "等一下。乙说：“好。”"},
+        {"speaker": "丙", "text": "结束。"},
+    ]
+    old = material.merge(
+        {"lines": lines, "directives": []}, ["等一下。乙说：“好。”结束。"]
+    )
+    patch = {
+        "lines": [
+            {"replace": "l1", "speaker": "甲", "text": "等一下。"},
+            {"replace": "l1", "speaker": "乙", "text": "好。"},
+        ]
+    }
+    now = material.merge(patch, ["分成甲乙两句"], old)
+    assert [(r["id"], r["speaker"], r["text"]) for r in now["lines"]] == [
+        ("l1", "甲", "等一下。"),
+        ("l3", "乙", "好。"),
+        ("l2", "丙", "结束。"),
+    ]
+    patch["lines"][1]["text"] = "改写的话。"
+    with pytest.raises(ValueError, match="逐字"):
+        material.merge(patch, ["分成甲乙两句"], old)

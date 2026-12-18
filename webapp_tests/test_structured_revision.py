@@ -199,13 +199,23 @@ def test_ambiguous_or_out_of_scope_edits_are_rejected():
         story_revision.apply_plan(base, plan)
 
 
-def test_narrated_pair_resolves_anonymous_reactions_before_prompt():
+def test_narrated_pair_resolves_anonymous_reactions_before_drafting():
     text = "场景1：只有旁白说话，两个角色在喝酒，其中一个角色口型动，一个角色猛猛点头"
-    cues = list(
-        story_outline._shared_cues(text, [{"name": "出租屋", "blocking": {"张某": "左", "刘某": "右"}}])
-    )
-    assert cues[0]["原文动作"] == "喝酒"
-    assert cues[1]["同步反应"] == "张某无声地动嘴做口型，刘某猛猛点头"
+    scenes = [{"name": "出租屋", "blocking": {"张某": "左", "刘某": "右"}}]
+
+    class Reader:
+        def invoke(self, messages, **kwargs):
+            assert json.loads(messages[1]["content"]) == {"作者要求": text, "确认的场景": scenes}
+            return json.dumps({"actions": [
+                {"scene":"出租屋","actors":["张某","刘某"],"text":action}
+                for action in ("喝酒","张某无声地动嘴做口型，刘某猛猛点头")
+            ]})
+
+    cues = story_outline._locked_performance(Reader(), text, scenes)
+    assert [row["actors"] for row in cues] == [["张某","刘某"]] * 2
+    assert [row["text"] for row in cues] == ["喝酒", "张某无声地动嘴做口型，刘某猛猛点头"]
+    with pytest.raises(ValueError, match="逐条一致"):
+        story_outline._check_required_performance(cues[:1], scenes, cues, locked_sequence=True)
 
 
 def test_narrator_backstory_cannot_add_a_preparatory_action():

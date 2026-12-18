@@ -3785,14 +3785,26 @@ def test_review_speech_turns_are_editable_before_storyboard(page):
     outline=dict(language='zh',setting='',roles=[{'name':'甲'},{'name':'乙'}],
                  events=[dict(type='dialogue',actor=r['speaker'],text=r['text']) for r in lines])
     reply=dict(reply='互相问好',outline=outline,material=dict(lines=lines,mentioned=['小鸟'],question='',resolved=True))
-    page.route("**/api/scripts/chat",lambda r:r.fulfill(json=reply))
+    phases=[]
+    reply["material"].update(directives=[dict(id="d1",kind="speech",evidence="互相问好")],conditions=["两个人能听见对方"])
+    def chat(route):
+        data=route.request.post_data_json
+        phases.append(data.get("phase"))
+        if data.get("phase")=="understand":
+            return route.fulfill(json={"material":reply["material"],"image_text":""})
+        assert data["messages"][-1]["reading"]==reply["material"]
+        route.fulfill(json=reply)
+    page.route("**/api/scripts/chat",chat)
     page.route("**/api/scripts/review",lambda r:r.fulfill(json=dict(stage='story',checks=[],speech=[])))
     page.goto(BASE+'/scripts?chat=1',wait_until='networkidle')
     box=page.get_by_label('给剧本助手留言')
     box.fill('甲：早啊。乙：早！')
     button(page,'生成剧情').click()
     page.get_by_text('原文发言核对',exact=False).first.click(timeout=2400)
+    assert phases==["understand",None]
     assert '小鸟' in page.locator('.speech-review').inner_text()
+    assert '作者原话' in page.locator('.speech-review').inner_text()
+    assert '助手推断' in page.locator('.speech-review').inner_text()
     page.get_by_label('第 2 句发言人').fill('店长')
     button(page,'写入修改意见').click()
     assert '店长' in box.input_value() and '早！' in box.input_value()

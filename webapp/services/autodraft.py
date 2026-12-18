@@ -248,6 +248,10 @@ class _StoryboardConnector:
             if draft.get("version") != 2:
                 return raw
             header = request.get("asset_header", {}) if new_board else {}
+            if new_board and request["mode"] == "script" and "target_duration_seconds" in header:
+                # The confirmed header owns the budget. Craft still validates each shot.
+                draft["target_duration_seconds"] = header["target_duration_seconds"]
+                raw = json.dumps(draft, ensure_ascii=False)
             mirror = draft.get("execution", {})
             # A planner may duplicate optional cast defaults as Chinese in the
             # English mirror. Only discard unsolicited pairs on locked drafts.
@@ -547,6 +551,7 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
                       camera: dict = None, look: str = "", setting: str = "",
                       scene: str = "", constraints: str = "",
                       material_context: str = "", thought_staging=None, event_locations=None,
+                      author_intent=None, cut_before=None, fixed_duration=False,
                       action_participants=None, event_beats=None, sustained_actions=None, beat_pauses=None,
                       light: str = "follow_image",
                       light_text: str = "") -> dict:
@@ -597,6 +602,11 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
                           "停留、沉默、口型管理等拍摄指令。无旁白时不需要安排听者闭嘴。仅在对应场景写布景、机位和灯光，不把地点混入全局风格。")
     if any(r.get("presence") == "off_screen" for r in roles):
         planner_rules += "\n同一地点同时发生的画外发言和画内反应保留在同一生成镜头，按事件顺序标清每个反应对应的语句。"
+    if author_intent:
+        material_context += "\n当前有效的作者原话、单独推断的条件和硬切起点：" + json.dumps(
+            dict(directives=author_intent["directives"], conditions=author_intent["conditions"],
+                 cut_before=cut_before),ensure_ascii=False)
+        planner_rules += "\n只用 directives 作为作者拍法要求，conditions 是推断。cut_before 中的序号是必须另起一镜硬切的全局事件序号，不以镜内景别替代。"
     writer = _StoryboardConnector(_connector(), planner_rules)
     planner = AssetStoryboardEnhancer(writer, timeout=300)
     asset = planner(
@@ -637,22 +647,29 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
     if action_participants and asset.get("action_participants") != action_participants:
         raise ValueError("分镜未保留多人动作，请检查本机 Mie Craft 是否已更新。")
     from webapp.services.director import complete_connections
-    if event_beats:
+    from .director import bind_cuts, fit_initial_budget
+    if cut_before:
+        bind_cuts(asset,cut_before)
+    if event_beats or author_intent:
         from .beat_edit import apply_board, fill_positions
+        event_beats = event_beats or {f"event_{i:03d}":f"b{i}" for i in range(1,len(events)+1)}
         asset = apply_board(asset, event_beats, sustained_actions or {}, beat_pauses or {})
         fill_positions(asset)
-        if not shot_count and not constraints and not material_context.startswith("只提取作者对镜头连接的要求"):
+        if not cut_before and not shot_count and not constraints and not material_context.startswith("只提取作者对镜头连接的要求"):
             asset = _group_short_visits(asset)
-    if not shot_count and action_participants and event_locations:
-        grouped = _group_narrated_actions(asset)
-        if grouped is not asset:
-            from webapp.services.production_review import storyboard_warnings
-            complete_connections(grouped)
-            return {"json": tag_cast(grouped), "notes": storyboard_warnings(grouped) + profile_notes, "events": confirmed}
+    if not cut_before and not shot_count and action_participants and event_locations:
+        asset = _group_narrated_actions(asset)
     complete_connections(asset)
-    from webapp.services.production_review import draft_notes
-    return {"json": tag_cast(asset), "notes": draft_notes(planner.warnings) + profile_notes,
-            "events": confirmed}
+    from webapp.services.production_review import storyboard_warnings, draft_notes
+    if author_intent:
+        from mie_craft.script.contract import validate_v2
+        from .beat_edit import repair_directions
+        repair_directions(asset)
+        profile_notes.extend(fit_initial_budget(asset,fixed=fixed_duration))
+        asset = validate_v2(asset)
+    notes = storyboard_warnings(asset) if author_intent else draft_notes(planner.warnings)
+    return {"json": tag_cast(asset), "notes": notes + profile_notes, "events": confirmed,
+            **({"author_intent":author_intent,"cut_before":cut_before} if author_intent else {})}
 
 
 def _group_short_visits(asset):

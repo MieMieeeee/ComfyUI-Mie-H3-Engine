@@ -6,7 +6,7 @@ import pytest
 from test_author_review import phone_call, responses
 
 from tela_production import preflight
-from webapp.services import author_review, story_outline
+from webapp.services import author_review, material, story_outline
 
 LINES = [
     "你姐从老家带来的走地鸡好生猛，会飞。",
@@ -68,6 +68,20 @@ def test_director_receives_and_returns_budget(monkeypatch):
 def audit(monkeypatch, source, events, evidence, *, mode="auto", later=None):
     roles = [{"name": name} for name in dict.fromkeys(e["actor"] for e in events)]
     outline = {"roles": roles, "events": events, "setting": "", "language": "zh"}
+    if source == SOURCE:
+        lines = [
+            {"speaker": a, "text": t} for a, t in zip(["妻子", "丈夫", "妻子"], LINES)
+        ]
+        if later == "全段改成讲述者一人转述":
+            lines = []
+    elif source.startswith("妻子：去买菜"):
+        lines = [
+            {"speaker": "妻子", "text": "去买菜。"},
+            {"speaker": "丈夫", "text": "知道了。"},
+        ]
+    else:
+        lines = []
+    outline["intent"] = material.merge({"lines": lines, "directives": []}, [source])
     user = {"role": "user", "content": source, "performance": {"mode": mode}}
     turns = [user, {"role": "assistant", "outline": outline}]
     checks = [
@@ -174,11 +188,21 @@ def test_read_before_cast_preserves_source_and_checks_speaker():
             info = json.loads(messages[1]["content"])
             calls.append(info)
             if "草拟事件" in info:
-                return '{"issue":""}'
+                return json.dumps(
+                    {
+                        "issue": "第3句归属错误"
+                        if info["草拟事件"]["3"]["actor"] == "丈夫"
+                        else ""
+                    }
+                )
             if len(calls) == 1:
                 return json.dumps(
                     {
-                        "speakers": roles + ["妻子"],
+                        "lines": [
+                            {"speaker": a, "text": t}
+                            for a, t in zip(roles + ["妻子"], LINES)
+                        ],
+                        "directives": [],
                         "mentioned": ["姐姐", "鸡"],
                         "question": "",
                     }
@@ -201,43 +225,18 @@ def test_read_before_cast_preserves_source_and_checks_speaker():
             return json.dumps({"events": [line(a, t) for a, t in zip(actors, LINES)]})
 
     result = story_outline.write(Steps(), [{"content": SOURCE}])
-    assert [r["text"] for r in calls[0]["原文发言"]] == LINES
+    assert calls[0]["作者输入"] == SOURCE
     assert calls[1]["素材理解"]["mentioned"] == ["姐姐", "鸡"]
     assert calls[2]["素材理解"] == calls[1]["素材理解"]
-    assert len(calls) == 5
+    assert len(calls) == 6
     assert [e["actor"] for e in result["outline"]["events"]] == roles + ["妻子"]
 
 
-def test_labelled_lines_and_ocr_skip_additional_model_round():
-    from webapp.services import material
-
-    text = "用户：How are you?\n助手：我很好。\n用户：Thank you."
-    cues = material.read(text, "dialogue", "", None)
-    assert [x["speaker"] for x in cues["lines"]] == ["用户", "助手", "用户"]
-    assert not material.read(
-        "只有旁白说话，张某随即说“不如出去弄点钱”。", "voice", "", None
-    )
-    assert not material.read(
-        "小猫充不进电，丢掉充电线，爸爸说停电了。", "auto", "", None
-    )
-
-
 def test_ask_only_when_attribution_uncertain():
-    from webapp.services import material
-
-    def ask(instruction, data, parse):
-        return parse(
-            {
-                "speakers": ["甲", "", "乙"],
-                "mentioned": [],
-                "question": "中间这句由谁说？",
-            }
-        )
-
-    result = material.read(
-        "甲：快来。我说：“要下雨了。”她说：“回家吧。”", "auto", "", ask
+    result = material.merge(
+        {"lines": [], "directives": [], "question": "中间这句由谁说？"}, [SOURCE]
     )
-    assert result["question"] and not result["lines"][1]["speaker"]
+    assert result["question"] and not result["resolved"]
 
 
 def test_changing_speaker_is_not_overridden_by_anchors(monkeypatch):
@@ -246,46 +245,10 @@ def test_changing_speaker_is_not_overridden_by_anchors(monkeypatch):
     assert not any(c["status"] == "ask" for c in r["checks"])
 
 
-@pytest.mark.parametrize(
-    "speakers",
-    [["老婆", "我", "老婆"], ["老婆", "老婆", "你姐"], ["丈夫", "妻子", "丈夫"]],
-)
-def test_mixed_label_and_first_person_do_not_share_identity(speakers):
-    from webapp.services import material
-
-    def reply(system, data, parse):
-        return parse(
-            {"speakers": speakers, "mentioned": ["你姐", "走地鸡"], "question": ""}
-        )
-
-    result = material.read(SOURCE, "auto", "", reply)
-    assert result["resolved"]
-    assert [r["speaker"] for r in result["lines"]] == ["妻子", "丈夫", "妻子"]
-
-
-def test_quoted_friends_roles_by_perspective():
-    from webapp.services import material
-
-    text = "小明：你爸来了吗？我对他说：“在路上。”他回答：“我去接。”"
-    result = material.read(
-        text,
-        "auto",
-        "",
-        lambda s, d, parse: parse(
-            {"speakers": ["小明", "我", "他"], "mentioned": ["你爸"], "question": ""}
-        ),
-    )
-    assert [r["speaker"] for r in result["lines"]] == ["小明", "人物B", "小明"]
-
-
-def test_reading_failures_do_not_force_a_full_restart():
-    from webapp.services import material
-
-    def fail(*_):
-        raise ValueError("invalid json")
-
-    result = material.read("甲说：“快点。”乙问：“几点了？”", "auto", "", fail)
-    assert result["lines"] and not result["resolved"]
+def test_resolved_speakers_are_not_overridden_by_a_relationship_dictionary():
+    rows = [{"speaker": a, "text": t} for a, t in zip(["甲", "乙", "丙"], LINES)]
+    result = material.merge({"lines": rows, "directives": []}, [SOURCE])
+    assert [r["speaker"] for r in result["lines"]] == ["甲", "乙", "丙"]
 
 
 def test_location_patch_restores_camera_not_substrings():
@@ -378,35 +341,30 @@ def test_no_camera_repair_may_turn_a_moving_shot_into_a_locked_shot():
         story_outline._complete_declarations(Repair(), rows, [], {})
 
 
-def test_ocr_speech_cues_are_not_names():
-    from webapp.services import material
-
-    rows = material.anchors(
-        "对着店员喊：两个红豆派\n店员提醒道：请排队\n大声问了一句：还有几个\n店员：九十五个\n我转过头：急什么"
-    )
-    assert [r["text"] for r in rows] == [
-        "两个红豆派",
-        "请排队",
-        "还有几个",
-        "九十五个",
-        "急什么",
-    ]
-    assert [r["speaker"] for r in rows] == ["", "店员", "", "店员", "我"]
-
-
-def test_question_with_named_addressee_and_cued_reply():
-    from webapp.services import material
-
-    rows = material.anchors("兔子问妈妈“什么是幸福？”妈妈说：“平安回来。”")
-    assert [r["text"] for r in rows] == ["什么是幸福？", "平安回来。"]
+def test_speaker_cannot_also_be_a_mentioned_bystander():
+    with pytest.raises(ValueError, match="仅被谈及"):
+        material.merge(
+            {
+                "lines": [{"speaker": "甲", "text": "喂"}],
+                "directives": [],
+                "mentioned": ["甲"],
+            },
+            ["喂"],
+        )
 
 
 def test_ocr_continuation_must_belong_to_same_speaker():
     from webapp.services import material
 
     source = "店员提醒道：对不起\n是这位女士先来的 请您排队\n大姐不情愿地排到了后面"
-    cues = material.anchors(source)
-    assert cues[0]["text"] == "对不起\n是这位女士先来的 请您排队"
+    cues = material.merge(
+        {
+            "lines": [{"speaker": "店员", "text": "对不起 是这位女士先来的 请您排队"}],
+            "directives": [],
+        },
+        ["", source],
+    )["lines"]
+    assert cues[0]["text"] == "对不起 是这位女士先来的 请您排队"
     assert not material.coverage(
         cues, [line("店员", "对不起，是这位女士先来的，请您排队")]
     )[0]["note"]
@@ -416,38 +374,10 @@ def test_ocr_continuation_must_belong_to_same_speaker():
     assert rows[0]["note"]
 
 
-def test_correct_mention_list_after_cast():
-    from webapp.services import material
-
-    reading = {
-        "lines": [{"speaker": "老婆", "text": "我来"}, {"speaker": "他", "text": "好"}],
-        "mentioned": ["丈夫", "邻居", "猫"],
-        "resolved": False,
-        "question": "",
-    }
-    material.confirm_cast(reading, [{"name": "丈夫"}, {"name": "妻子"}, {"name": "猫"}])
-    assert reading["mentioned"] == ["邻居"]
-
-
 def test_unrelated_edits_do_not_disable_speech_review(monkeypatch):
     events = [line("老婆", SOURCE[3:])]
     r = audit(monkeypatch, SOURCE, events, LINES[0], later="换成客厅，两人坐在沙发上")
     assert any(c["status"] == "ask" for c in r["checks"])
-
-
-def test_mentioned_object_is_not_staged_or_acted_out():
-    from webapp.services import material
-
-    reading = {"lines": [], "mentioned": ["走地鸡", "你姐"], "resolved": True}
-    material.verify_mentions(
-        reading, ["厨房，备餐台前"], [line("妻子", "走地鸡飞走了")]
-    )
-    with pytest.raises(ValueError, match="仅提及"):
-        material.verify_mentions(reading, ["操作台上有一只走地鸡"], [])
-    with pytest.raises(ValueError, match="仅提及"):
-        material.verify_mentions(
-            reading, [], [dict(line("妻子", "飞走了"), during={"text": "松开走地鸡"})]
-        )
 
 
 def test_director_proposal_shows_grid_duration_not_raw_seconds(monkeypatch):
@@ -477,8 +407,17 @@ def test_quoted_speech_can_span_ocr_lines():
     from webapp.services import material
 
     text = "甲问：“出门吗？”\n乙说：“今天雨下这么大\n你怎么还没打伞！”"
-    rows = material.anchors(text)
-    assert rows[-1]["text"] == "今天雨下这么大\n你怎么还没打伞！"
+    rows = material.merge(
+        {
+            "lines": [
+                {"speaker": "甲", "text": "出门吗？"},
+                {"speaker": "乙", "text": "今天雨下这么大你怎么还没打伞！"},
+            ],
+            "directives": [],
+        },
+        ["", text],
+    )["lines"]
+    assert rows[-1]["text"] == "今天雨下这么大 你怎么还没打伞！"
     assert not material.coverage(
         rows, [line("甲", "出门吗？"), line("乙", "今天雨下这么大，你怎么还没打伞！")]
     )[-1]["note"]
@@ -492,7 +431,6 @@ def test_ocr_partial_quote_can_be_referred_to_review():
         {"speaker": "乙", "text": "怎么了"},
     ]
     out = [line("甲", "快回家。"), line("乙", "怎么了，发生了什么？")]
-    material.verify_turns({"resolved": True, "lines": candidates}, out)
     assert material.coverage(candidates, out)[-1]["note"]
 
 
@@ -501,8 +439,8 @@ def test_direct_attribution_errors_still_rejected():
 
     candidates = [{"speaker": "甲", "text": "你好"}, {"speaker": "乙", "text": "再见"}]
     with pytest.raises(ValueError):
-        material.verify_turns(
-            {"resolved": True, "lines": candidates},
+        material.check_locks(
+            {"lines": [dict(x, locked=True) for x in candidates]},
             [line("甲", "你好"), line("甲", "再见")],
         )
 
@@ -549,7 +487,10 @@ def test_recursive_question_can_be_asked_to_different_people():
 def test_linebreaks_in_source_do_not_leak_into_the_performance():
     from webapp.services import material
 
-    rows = material.read("店员：对不起\n请您排队", "auto", "", None)
+    rows = material.merge(
+        {"lines": [{"speaker": "店员", "text": "对不起\n请您排队"}], "directives": []},
+        ["", "店员：对不起\n请您排队"],
+    )
     assert rows["lines"][0]["text"] == "对不起 请您排队"
 
 

@@ -33,6 +33,10 @@ def complete(plan):
 
 def validate(plan):
     events = plan["events"]
+    for i in plan.get("cut_before", {}).values():
+        mapping = plan.get("event_beats", {})
+        if eid(i) in mapping and mapping[eid(i)] == mapping.get(eid(i-1)):
+            raise ValueError("硬切前后的事件不能并拍。")
     rows = [dict(id=eid(i), character=e["actor"], type="dialogue" if e["type"]=="thought" else e["type"],
                  during=e.get("during"))
             for i,e in enumerate(events,1)]
@@ -46,6 +50,10 @@ def validate(plan):
 
 def remap(old, new, keys):
     """Rebuild all time references in one operation from old->new event IDs."""
+    if old.get("cut_before") and "events" in new and old.get("events") != new["events"] and new.get("cut_before") == old["cut_before"]:
+        if any(eid(i) not in keys for i in old["cut_before"].values()):
+            raise ValueError("修改移除了硬切起点，请先重新指定分幕。")
+        new["cut_before"] = {k:int(keys[eid(i)][6:]) for k,i in old["cut_before"].items()}
     if not any(k in old for k in beats.FIELDS):
         return
     mapping = {keys[k]:v for k,v in old.get("event_beats", {}).items() if k in keys}
@@ -217,20 +225,74 @@ def arrange(outline, messages):
                            事件表=_reading_refs(o),事件=dict(enumerate(o["events"],1))),parse)
 
 
+def repair_directions(board):
+    """Retranslate only action mirrors that reference an undeclared character."""
+    from mie_craft.script.contract import character_refs
+    from .author_review import _ask
+    from .script_application import _split_visits, breakdown
+
+    directions = board["execution"]["directions"]
+    if not directions:
+        return
+    ids = {r["id"]: i for i, r in enumerate(board["roles"], 1)}
+    events = {e["id"]:e for s in board["shots"] for e in s["events"]}
+    pending = {}
+    _, acts = breakdown(board, _split_visits(board))
+    for act in acts:
+        allowed = sorted(ids[r] for r in act["present"] + act["offscreen_speakers"])
+        for key in act["event_ids"]:
+            text = directions.get(key, "")
+            if any(int(n) not in allowed for n in re.findall(r"\bCharacter\s+(\d+)\b", text, re.I)):
+                event = events[key]
+                cast = board.get("action_participants", {}).get(key, [event["character"]])
+                pending[key] = dict(原文=event["text"], 表演者=[ids[r] for r in cast], 可用编号=allowed)
+    if not pending:
+        return
+
+    def parse(data):
+        if not isinstance(data, dict) or data.keys() != pending.keys():
+            raise ValueError("只交待修事件编号到英文动作的映射。")
+        result = {}
+        for key, line in data.items():
+            if not isinstance(line, str) or not line.strip() or not line.isascii() or len(line)>1200:
+                raise ValueError("请逐条返回简短英文动作。")
+            line = character_refs(line, len(ids))
+            refs = {int(n) for n in re.findall(r"<Character (\d+)>", line)}
+            if not set(pending[key]["表演者"]) <= refs <= set(pending[key]["可用编号"]):
+                raise ValueError(f"{key} 必须写全表演者并且只用本幕可用编号。")
+            result[key] = line
+        return result
+
+    directions.update(_ask("只翻译这些动作，返回事件编号到英文的 JSON 对象。表演者用 <Character N>，"
+                           "N 为原编号。不可引入未在本幕声明的人。朝向画外人物时写 facing off-screen，"
+                           "不译画外称谓。不添加动作、台词或切镜。", pending, parse))
+
+
 def fill_positions(board):
-    """Translate missing directions only. Never rewrite the approved blocking."""
+    """Translate missing or out-of-cast references. Never rewrite the approved blocking."""
     from .story_outline import _copy_positions
     from .author_review import _ask
+    roles = {r["name"]: f"<Character {i}>" for i,r in enumerate(board["roles"], 1)}
+
+    def outside_cast(place):
+        allowed = {roles.get(name) for name in place["blocking"]}
+        return [name for name,text in (place.get("blocking_en") or {}).items()
+                if any(f"<Character {n}>" not in allowed
+                       for n in re.findall(r"\bCharacter\s+(\d+)\b", text, re.I))]
+
+    def usable(place):
+        translations = place.get("blocking_en") or {}
+        return translations.keys() == place["blocking"].keys() and not outside_cast(place)
+
     places = [*board.get("event_locations", {}).values(), *board.get("thought_staging", {}).values()]
     grouped = {}
     for p in places:
-        if p.get("blocking") and not p.get("blocking_en"):
+        if p.get("blocking") and not usable(p):
             key = (p.get("name") or p.get("place"),tuple(sorted(p["blocking"].items())))
             grouped.setdefault(key, []).append(p)
     missing = [group[0] for group in grouped.values()]
     if not missing:
         return
-    roles = {r["name"]: f"<Character {i}>" for i,r in enumerate(board["roles"], 1)}
     def parse(data):
         rows = data.get("positions")
         if not isinstance(rows, list) or len(rows) != len(missing):
@@ -241,11 +303,17 @@ def fill_positions(board):
             _copy_positions({"blocking_en": row}, target)
             if "blocking_en" not in target:
                 raise ValueError("每场必须保留所有中文键名，仅把站位值翻为英文。")
+            if not usable(target):
+                raise ValueError("人物编号只能引用该场站位表里的人。望向画外人物时保留朝向，使用 off-screen。")
             translated.append(target["blocking_en"])
         return translated
-    result = _ask('只翻译站位，返回 {"positions":[{"姓名":"on the left facing <Character 2>"}]}。'
-                  '逐场保留输入对象所有原始键名。值为简短英文，人物引用只用编号，不补动作和对白。',
-                  dict(人物编号=roles, positions=[p["blocking"] for p in missing]), parse)
+    allowed = [{name:roles[name] for name in place["blocking"] if name in roles} for place in missing]
+    outside = [outside_cast(place) for place in missing]
+    result = _ask('只翻译站位，返回 {"positions":[{"姓名":"on the left looking off-screen"}]}。'
+                  '对有画外引用的站位，若原文是朝向画外人物，用 facing off-screen 表达。保留物件、空间和左右，不翻译画外人物的称谓。'
+                  '每场以该场可见人物为准；单人场景禁止在英文中出现任何角色编号。'
+                  '逐场保留输入对象所有原始键名。只引用本场键名对应的人物编号，望向未出镜者时只写画外朝向，不引用其编号。值为简短英文，不补动作和对白。',
+                  dict(各场可见人物=allowed, 有画外引用的站位=outside, positions=[p["blocking"] for p in missing]), parse)
     for group, positions in zip(grouped.values(),result):
         for place in group:
             place["blocking_en"] = dict(positions)

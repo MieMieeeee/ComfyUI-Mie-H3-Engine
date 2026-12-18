@@ -42,9 +42,16 @@
       <p class="small" :class="editStory ? 'warn-chip' : 'muted'" x-text="editStory ? '本次建议可改动剧情，处理后自动重新锁定。' : '已锁定人物、场景、动作、对白和顺序。'"></p>
     </div>
     <div x-show="!draft && synopsis" class="writing-synopsis">
-      <template x-if="sourceReading?.lines?.length">
+      <template x-if="sourceReading?.viewpoint || sourceReading?.lines?.length || sourceReading?.directives?.length || sourceReading?.conditions?.length || sourceReading?.question">
         <details class="speech-review validation-box" :open="!!sourceReading.question">
-          <summary x-text="'原文发言核对 · '+sourceReading.lines.length+' 句'"></summary>
+          <summary x-text="sourceReading.lines.length ? '原文发言核对 · '+sourceReading.lines.length+' 句' : '素材理解与拍摄要求'"></summary>
+          <p class="small muted" x-show="sourceReading.viewpoint" x-text="sourceReading.viewpoint"></p>
+          <template x-for="requirement in sourceReading.directives || []" :key="requirement.id">
+            <p class="small"><b>作者原话　</b><span x-text="requirement.evidence"></span></p>
+          </template>
+          <template x-for="item in sourceReading.conditions || []">
+            <p class="small muted"><b>助手推断　</b><span x-text="item"></span></p>
+          </template>
           <p class="small" x-show="sourceReading.question" x-text="sourceReading.question"></p>
           <p class="small muted" x-show="sourceReading.mentioned.length" x-text="'只在谈话中提到　'+sourceReading.mentioned.join('、')"></p>
           <template x-for="(row,i) in sourceReading.lines" :key="i">
@@ -52,12 +59,13 @@
               <span x-text="i+1"></span>
               <input type="text" maxlength="40" style="max-width:8em" placeholder="发言人"
                      :aria-label="'第 '+(i+1)+' 句发言人'" :value="row.speaker">
+              <small class="muted" x-text="row.delivery"></small>
               <span x-text="row.text"></span>
               <small class="muted" x-show="authorReview?.speech?.[i]?.actor" x-text="'稿中　'+(authorReview?.speech?.[i]?.actor || '')"></small>
             </label>
           </template>
-          <button class="btn subtle" type="button" :disabled="!!busy" @click="speechChanges($el.closest('details'))">写入修改意见</button>
-          <small class="muted">改好称呼后写入下方，再点修改剧情。</small>
+          <button x-show="sourceReading.lines.length" class="btn subtle" type="button" :disabled="!!busy" @click="speechChanges($el.closest('details'))">写入修改意见</button>
+          <small x-show="sourceReading.lines.length" class="muted">改好称呼后写入下方，再点修改剧情。</small>
         </details>
       </template>
       <template x-if="outline">
@@ -276,7 +284,7 @@
                 x-text="draft ? '生成修改建议' : synopsis ? '修改剧情' : '生成剧情'"></button>
       </div>
     </form>
-    <p class="muted small" role="status" x-show="busy" x-text="busy === 'reading' ? '正在识读素材…' : busy === 'names' ? '正在整理人物称呼…' : busy === 'chat' ? (draft ? '正在等助手回复…' : '正在写剧情…') : draft ? '正在准备修改对比…' : '正在自动分镜…'"></p>
+    <p class="muted small" role="status" x-show="busy" x-text="busy === 'understand' ? '正在理解素材与拍摄要求…' : busy === 'reading' ? '正在识读素材…' : busy === 'names' ? '正在整理人物称呼…' : busy === 'chat' ? (draft ? '正在等助手回复…' : '正在写剧情…') : draft ? '正在准备修改对比…' : '正在自动分镜…'"></p>
     <p class="err small" role="alert" x-show="chatError" x-text="chatError"></p>
     <details class="writing-options" x-show="!draft && turns.length" aria-label="剧情改稿记录">
       <summary>查看改稿记录</summary>

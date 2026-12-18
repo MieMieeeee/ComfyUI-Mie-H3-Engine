@@ -188,3 +188,54 @@ def apply(base, plan, target=""):
     if result == base:
         raise ValueError("拍法没有变化，请指定新的连接方式、景别、切点或时长。")
     return result
+
+def fit_initial_budget(board, *, fixed=False):
+    """Only expand an automatic net timeline. Leave authored timing alone."""
+    from mie_craft.script.beats import grid, history
+    from tela_production.reference_prompt import MAX_SAMPLE_FRAMES
+    if board.get("timing_mode") != "net_v1":
+        return []
+    notes=[]
+    durations=[]
+    for i,shot in enumerate(board["shots"]):
+        seconds=shot["duration_seconds"]
+        h=history(shot,i)
+        frames=grid(max(1,review_estimate(shot,asset=board)),h)
+        if frames>seconds*24+1e-7:
+            if fixed or frames+h>MAX_SAMPLE_FRAMES:
+                reason="总时长已指定" if fixed else "超过单段推荐上限"
+                notes.append(f"第 {i+1} 镜表演预计需 {frames/24:.2f} 秒，{reason}，请核对节拍或拆镜。")
+            else:
+                seconds=frames/24
+        durations.append(seconds)
+    if not fixed and any(v>s["duration_seconds"] for v,s in zip(durations,board["shots"],strict=True)):
+        if sum(durations)>600:
+            return [*notes,"补足节拍后超过全片时长上限，请拆分剧本。"]
+        for shot,seconds in zip(board["shots"],durations,strict=True):
+            shot["duration_seconds"]=seconds
+        board["target_duration_seconds"]=sum(durations)
+    return notes
+
+def bind_cuts(board, cut_before):
+    """Materialize author-approved event boundaries, even in one location."""
+    if not cut_before:
+        return
+    shots=[]
+    offset=0
+    for shot in board["shots"]:
+        events=shot["events"]
+        starts=[0]+[p-offset-1 for p in sorted(cut_before.values()) if offset+1<p<=offset+len(events)]
+        for j,start in enumerate(starts):
+            part=events[start:starts[j+1] if j+1<len(starts) else len(events)]
+            row=dict(shot,id=f"scene_{len(shots)+1:02d}", events=part)
+            if len(starts)>1:
+                row["duration_seconds"]=max(1,shot["duration_seconds"]*len(part)/len(events))
+                cuts=[c for c in shot.get("camera_cuts",[]) if c["before_event"] in {e["id"] for e in part[1:]}]
+                row.pop("camera_cuts",None)
+                if cuts:
+                    row["camera_cuts"]=cuts
+            if offset+start+1 in cut_before.values():
+                row["connection"]={"mode":"hard_cut","reason":"按作者确认的分幕直接切换。"}
+            shots.append(row)
+        offset+=len(events)
+    board["shots"]=shots

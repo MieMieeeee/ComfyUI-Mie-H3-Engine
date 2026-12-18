@@ -702,6 +702,9 @@ def create_app() -> Flask:
         if not isinstance(data, dict):
             return jsonify({"error": "请求必须是 JSON 对象。"}), 400
         try:
+            if data.get("mode") == "synopsis" and data.get("phase") == "understand":
+                from webapp.services.story_outline import understand
+                return jsonify(understand(intake._connector(), data.get("messages"), data.get("image")))
             if data.get("mode") == "read_material":
                 from webapp.services.story_outline import read_material
                 return jsonify(image_text=read_material(intake._connector(), data.get("image")))
@@ -738,7 +741,7 @@ def create_app() -> Flask:
             if data.get("stage") == "repair_actions":
                 return jsonify(author_review.repair_actions(data.get("outline"), data.get("instruction"), data.get("messages")))
             if data.get("stage") == "camera":
-                return jsonify(author_review.camera(data.get("json"), data.get("target", "")))
+                return jsonify(author_review.camera(data.get("json"), data.get("target", ""), data.get("author_intent")))
             return jsonify(error="请选择剧情或分镜审核。"), 400
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
@@ -773,6 +776,8 @@ def create_app() -> Flask:
                     confirmed["material_context"] = (
                         "只提取作者对镜头连接的要求。沿用已确认剧情，以最后的连接要求为准。\n" + notes[-1200:])
                 duration = data.get("target_duration_seconds")
+                if "author_intent" in confirmed:
+                    confirmed["fixed_duration"] = bool(duration)
                 if not duration:
                     duration = min(600, round(sum(max(1.75, estimate_shot_seconds(
                         {"events": [event]}, rate=5.5, beat_seconds=1.2, travel_seconds=2))

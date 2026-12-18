@@ -4,7 +4,7 @@ import re
 
 from webapp.services.autodraft import _json_object
 from webapp.services import performance as acting
-from webapp.services.material import confirm_cast, read as read_speech, verify_mentions, verify_turns
+from webapp.services import material as intent
 from webapp.services.intake import _QUOTATION, _first_person, check_image_data_url
 
 
@@ -72,7 +72,6 @@ thought 写本人心中能念出的原话。各条 text 不带外层引号。动
 画内人物无对白时，画外旁白仍可讲述该场的原文，除非作者要求该场静音。
 同时发生的画内动作和画外旁白放在同一地点、相邻的事件里。按作者给的顺序保留转折和最后揭示。
 旁白说到的事情不能代替指定的画内表演。作者要求两人在做某件事、其中一人又做小动作时，要写出实际看得见的主要活动，也写出小动作。
-若输入给了“必须逐字保留的画内动作”，在相应位置用 {"action_id":1} 引用第1条，依次各引用一次。系统会填入人物、动作和地点，不要重复写动作，不能根据旁白另加过渡或准备过程。
 同一段幻想中语气连续的心声可合在一条 thought。若两句之间有明确的情绪转折或停顿，按先后分成相邻的 thought，保留每一句话。text 填人物要念出的原话。只属于幻想的情绪转折不能提前在现实动作里演一遍。
 本步骤只定事件和台词。幻想中的神态、切入的画面、回到现实的站位由下一步场景设计处理。只把现实动作写在幻想前后。
 改演内心戏时，保留前后真正发生的问答与反应；用于让他人听见并回答的台词保持 dialogue。
@@ -134,10 +133,10 @@ _EDIT_EVENTS += """
 修改幻想布景或幻想动作时，在 restage 数组列出需要重新设计画面的旧 thought 编号。只改台词且未要求改演法时无需 restage。"""
 
 
-def _ask(connector, system, content, parse):
+def _ask(connector, system, content, parse, *, temperature=None):
     messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
     for attempt in range(3):
-        raw = connector.invoke(messages, max_tokens=2600)
+        raw = connector.invoke(messages, max_tokens=2600, **({"temperature":temperature} if temperature is not None else {}))
         try:
             return parse(_json_object(raw))
         except ValueError as exc:
@@ -160,7 +159,7 @@ def _cast(data, previous=()):
             raise ValueError("每个人物需要姓名和出场状态。")
         name = row.get("name")
         if isinstance(name, str):
-            name = re.sub(r"\s*[（(]\s*(?:我|本人|第一人称|I|me)\s*[）)]\s*$", "", name, flags=re.I)
+            name = intent.role_name(name)
         if (not isinstance(name, str) or not name.strip() or len(name) > 40 or re.search(r"[|，,、\r\n]", name)
                 or _first_person(name) or name.strip(" “”。「」\"'").casefold() in
                 {"我", "我们", "本人", "自己", "你", "他", "她", "i", "we", "me", "he", "she", "you"}):
@@ -787,14 +786,6 @@ def _check_locations(events, scenes):
         raise ValueError("事件的地点须按场景首次出现的顺序引用全部场景声明。")
 
 
-def _only_narrator_in(text):
-    pattern = r"只(?:有|由)旁白(?:说话|出声|发声|开口|配音)"
-    if not re.search(pattern, text):
-        return set()
-    parts = re.split(r"场景\s*([1-9]\d*)\s*[：:]", text)
-    return {int(parts[i]) for i in range(1, len(parts), 2) if re.search(pattern, parts[i+1])} or {1}
-
-
 def _check_narration(events, scenes, roles, requested):
     if not requested:
         return
@@ -812,58 +803,8 @@ def _check_narration(events, scenes, roles, requested):
         raise ValueError("每个指定由旁白讲述的场景都要有一条画外旁白。")
 
 
-def _shared_cues(text, scenes):
-    """Find short, explicit ensemble cues in numbered staging notes, not in narrated prose."""
-    parts = re.split(r"场景\s*([1-9]\d*)\s*[：:]", text)
-    for i in range(1, len(parts), 2):
-        index = int(parts[i]) - 1
-        if index >= len(scenes):
-            continue
-        scene = scenes[index]
-        names = list(scene["blocking"])
-        if len(names) < 2:
-            continue
-        name = "(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + ")"
-        pair = name + r"(?:和|与|、|跟)" + name
-        if len(names) == 2:
-            pair += r"|这?(?:两个角色|两个人物|两个人|两人|二人|俩人)"
-        for sentence in re.split(r"[。！？；\n]", parts[i+1]):
-            if re.search(r"先后|轮流|依次|随后|然后|接着|再由|之后|分别先|先.+再", sentence):
-                continue
-            clauses = [c.strip() for c in re.split(r"[，,]", sentence)]
-            for clause in clauses:
-                match = re.fullmatch(r"(" + pair + r")(.{1,24})", clause)
-                if not match:
-                    continue
-                subject, predicate = match.groups()
-                actors = re.findall(name, subject) or names
-                predicate = re.sub(r"^(?:一起|一同|同时|正在|都|在|%s)+" % re.escape(scene["name"]), "", predicate)
-                if len(predicate) < 2 or re.search(r"不|只|没|无|说|对白|旁白|台词|场景|镜头|画面|站位|要求|在场", predicate):
-                    continue
-                yield dict(scene=scene["name"], actors=actors, 原文动作=predicate)
-            # In a narrated scene, silent mouth movement and a co-actor's reaction
-            # belong together if the author puts them in the same sentence.
-            if re.search(r"口型|动嘴", sentence) and len(clauses) >= 2:
-                actors = [m[0] for c in clauses if (m := re.match(name, c))]
-                if len(set(actors)) == 2 or (len(names) == 2 and sentence.count("一个") >= 2):
-                    pair_names = list(dict.fromkeys(actors)) if len(set(actors)) == 2 else names
-                    reaction = sentence
-                    anonymous = [re.fullmatch(r"(?:其中|另)?一个(?:角色|人物|人)?(.+)", c) for c in clauses]
-                    parts_of_pair = [m[1] for m in anonymous if m]
-                    if len(parts_of_pair) == 2 and not actors:
-                        # Resolve unnamed performers once, before asking for the action.
-                        reaction = "，".join(who + re.sub(r"^(?:口型动|动嘴做口型)$", "无声地动嘴做口型", verb)
-                                            for who, verb in zip(pair_names, parts_of_pair))
-                    yield dict(scene=scene["name"], actors=pair_names, 同步反应=reaction)
-
-
 def _locked_performance(connector, text, scenes):
     """Resolve explicitly staged beats before writing speech and interleaving actions."""
-    cues = list(_shared_cues(text, scenes))
-    # With separate staging notes the original narrated story is not stage direction.
-    start = re.search(r"场景\s*1\s*[：:]", text)
-    staging = text[start.start():] if start else text
-
     def read(data):
         beats = data.get("actions")
         allowed = {scene["name"]: set(scene["blocking"]) for scene in scenes}
@@ -881,16 +822,6 @@ def _locked_performance(connector, text, scenes):
             action = dict(scene=scene, **action)
             if action not in actions:
                 actions.append(action)
-        for cue in cues:
-            matches = [a for a in actions if a["scene"] == cue["scene"]
-                       and set(_participants(a)) == set(cue["actors"])]
-            if "原文动作" in cue:
-                matches = [a for a in matches if cue["原文动作"] in a["text"]]
-            else:
-                matches = [a for a in matches if "无声" in a["text"] and "口型" in a["text"]
-                           and all(who in a["text"] for who in cue["actors"])]
-            if not matches:
-                raise ValueError(f"请用一条完整的多人动作保留这一项，不能分给单人或只写进旁白：{cue}")
         return actions
 
     return _ask(connector, '从作者明确指定的场景演法提取画面必须拍到的动作。返回 JSON {"actions":'
@@ -902,7 +833,7 @@ def _locked_performance(connector, text, scenes):
                 "每条都要填 scene。共同活动与同步反应分为两条多人动作。任一人的补充动作不能取代主要活动。"
                 "口型只在画面里出现时写‘无声地动嘴做口型’。只采纳实际指定在画内执行的动作，不加入走路转场、搭建过程、声音或台词。"
                 "没有任何指定的可见动作时填空数组。",
-                json.dumps({"作者要求":staging, "确认的场景":scenes, "共同表演":cues}, ensure_ascii=False), read)
+                json.dumps({"作者要求":text, "确认的场景":scenes}, ensure_ascii=False), read)
 
 
 def _check_required_performance(events, scenes, expected, *, locked_sequence=False):
@@ -936,6 +867,10 @@ def checked(data):
     if "scenes" in data:
         plan["scenes"] = _declarations(data["scenes"], roles)
     plan["roles"] = _stage(roles, events, plan.get("scenes"))
+    if "intent" in data:
+        plan["intent"] = intent.checked(data["intent"])
+        plan["cut_before"] = intent.cut_points(plan["intent"], data.get("cut_before", {}), events)
+        intent.check_locks(plan["intent"], events)
     from . import beat_edit
     for field in beat_edit.beats.FIELDS:
         if field in data:
@@ -976,6 +911,19 @@ def read_material(connector, image):
     return _ask(connector, _IMAGE_TEXT, [{"type": "image_url", "image_url": {"url": image}}], read_image)
 
 
+def understand(connector, turns, image=None):
+    if not isinstance(turns, list) or not turns or len(turns)>41 or not all(isinstance(t,dict) for t in turns):
+        raise ValueError("素材和轮次无效。")
+    last = turns[-1]
+    source = read_material(connector, image) if image else last.get("image_text", "")
+    prior = (turns[-2].get("outline") or {}).get("intent") if len(turns)>1 else None
+    text = last.get("content")
+    if len(turns)>1 and not prior:
+        text = "\n".join(t.get("content","")+"\n"+t.get("image_text","") for t in turns[::2])
+    reading = intent.interpret(connector, text, source, last.get("performance"), prior)
+    return dict(material=reading,image_text=source)
+
+
 def write(connector, turns, image=None):
     # This connector belongs to the request; multimodal reads can exceed the
     # connector's default 30-second allowance even on a healthy endpoint.
@@ -998,33 +946,26 @@ def write(connector, turns, image=None):
                                   for turn in turns[:-1:2]]
         context["上一稿现场对白"] = {i: [e["actor"], e["text"]] for i, e in enumerate(previous["events"], 1)
                                   if e["type"] == "dialogue"}
-    source = read_material(connector, image) if image else ""
-    if image:
+    last = turns[-1]
+    result = (dict(material=intent.checked(last["reading"]),image_text=last.get("image_text",""))
+              if "reading" in last and not image else understand(connector,turns,image))
+    reading, source = result["material"], result["image_text"]
+    if source:
         context["本轮图片文字"] = source
     mode, questions, pause = ("auto", [], False) if previous else acting.prepare(turns[0], context, source)
-    narrator_scenes = _only_narrator_in(turns[-1]["content"])
-    reading = {}
-    if not previous and not narrator_scenes:
-        def ask_speech(instruction, data, parse):
-            return _ask(connector, instruction, json.dumps(data, ensure_ascii=False), parse)
-        reading = read_speech(source or context["素材"], mode,
-                              (turns[0]["content"] if source or turns[0].get("image_text") else "")
-                              + context.get("补充演法", ""), ask_speech)
-        if reading:
-            context["素材理解"] = reading
+    narrator_scenes = set(reading["narrator_scenes"])
+    context["素材理解"] = reading
+    if previous:
+        context.pop("此前作者要求", None)
+        context["有效要求说明"] = "旧稿只用于定位，已撤销要求不再执行。directives 是有效作者要求，conditions 仅为推断。"
 
     def read_cast(data):
         roles, origins = _cast(data, previous.get("roles", []))
         acting.check_cast(roles, mode)
-        if reading.get("resolved"):
-            missing = {r["speaker"] for r in reading["lines"]} - {r["name"] for r in roles}
+        if reading["resolved"] and mode not in ("voice","solo","duo"):
+            missing = {r["speaker"] for r in reading["lines"] if r["locked"] or not previous} - {r["name"] for r in roles}
             if missing:
-                raise ValueError("人物表请沿用发言人称呼：" + "、".join(sorted(missing)))
-            visible = [data.get("setting"), *(r["name"] for r in roles)]
-            for place in data.get("scenes") or []:
-                if isinstance(place, dict) and isinstance(place.get("blocking"), dict):
-                    visible.extend(place["blocking"].values())
-            verify_mentions(reading, [s for s in visible if isinstance(s,str)], [])
+                raise ValueError("人物表请沿用素材理解的发言人：" + "、".join(sorted(missing)))
         setting, language = data.get("setting", ""), data.get("language", "zh")
         if not isinstance(setting, str) or len(setting) > 1000 or language not in ("en", "zh"):
             raise ValueError("人物表的开场地点或语言格式错误。")
@@ -1040,16 +981,10 @@ def write(connector, turns, image=None):
         return roles, origins, setting, language, relationships, allowed, data.get("scenes")
 
     roles, origins, setting, language, relationships, mode_changes, proposed = _ask(
-        connector, _CAST, json.dumps(context, ensure_ascii=False), read_cast)
+        connector, _CAST + "\n素材理解中 speaker 已经是固定称呼，逐字沿用。不能把 mentioned 中仅谈到的人或物添加到现场。", json.dumps(context, ensure_ascii=False), read_cast)
     scenes = _complete_declarations(connector, proposed, roles, context)
     performance = _locked_performance(connector, turns[-1]["content"], scenes) if narrator_scenes and not previous else []
     context["人物编号"] = {f"<Character {i}>": r["name"] for i, r in enumerate(roles, 1)}
-    private_intent = (not previous and not narrator_scenes
-                      and re.search(r"心想|暗想|心里想|赌气想|原本想|本想|暗自盘算", context["素材"])
-                      and not re.search(r"纯旁白|无声|默剧|不[要用]?(?:写|加|拍)?(?:内心|幻想|心声)|说出心里话",
-                                        context["素材"]))
-    if private_intent:
-        context["未说出口的意图"] = "原文的计划在心中形成，单列 thought。现场只说别人实际听到并回应的话。"
     context.update(本轮图片文字=source, 人物表=roles, 场景=setting, 语言=language,
                    场景声明=scenes, 原文人物与回应对象=relationships,
                    上一稿事件=dict(enumerate(old_events, 1)))
@@ -1084,6 +1019,7 @@ def write(connector, turns, image=None):
 
     def read_events(data):
         nonlocal scenes
+        review = ""
         changes = data.get("changes")
         rows = _apply_event_changes(changes, old_events, track_replacements=True) if previous else data.get("events")
         restage = data.get("restage", [])
@@ -1119,6 +1055,8 @@ def write(connector, turns, image=None):
                     for row in rows]
             places = {s["name"]: {"name":s["name"], "en":s["en"]} for s in scenes}
             refs = [row["action_id"] for row in rows if isinstance(row, dict) and "action_id" in row]
+            if refs and not performance:
+                raise ValueError("本轮没有动作编号表。请把引用还原成完整 action 事件，写明人物和动作。")
             if refs and (any(type(i) is not int for i in refs) or refs != list(range(1, len(performance)+1))):
                 raise ValueError("请按顺序各引用一次锁定的画内动作，action_id 从 1 开始。")
             if performance and refs:
@@ -1135,9 +1073,10 @@ def write(connector, turns, image=None):
                     place = row["location"].get("name")
                     if isinstance(place, str) and place.strip() in places:
                         row["location"] = places[place.strip()]
+        points = data.get("cut_before", {})
+        if isinstance(rows, list):
+            points = intent.event_cuts(rows, points)
         events = _events(rows, roles, old_events, renames, language)
-        if private_intent and not any(e["type"] == "thought" for e in events):
-            raise ValueError("缺少原文的内心意图。用独立 thought 演出，不能在现实中直接宣布。按事实保留后面真正说出口的问答。")
         for i, (row, event) in enumerate(zip(rows, events), 1):
             if "keep" in row or "during" not in event:
                 continue
@@ -1146,56 +1085,10 @@ def write(connector, turns, image=None):
                 raise ValueError(f"第 {i} 条 during.en 不可用性别或职业代称对象，请按人物编号引用 <Character N>。")
             if event.get("delivery", {}).get("en", "").casefold() == cue["en"].casefold():
                 raise ValueError(f"第 {i} 条 delivery 和 during 重复，请只在 during 写动作，delivery 仅留听得到的语气。")
-        if not previous and not narrator_scenes and not re.search(r"无声|无对白|默剧|静音|手语|只有动作|不说话", context["素材"]):
-            for i, e in enumerate(events):
-                if e["type"] != "action" or not re.search(r"询问(?:能否|是否|还有|多少)|开口询问|出声催促|大声问道", e["text"]):
-                    continue
-                if not any(line["type"] == "dialogue" and line["actor"] == e["actor"]
-                           for line in events[max(0,i-1):i+2]):
-                    raise ValueError(f"第 {i+1} 条用动作转述了问题。请把实际问话写成 dialogue，与回答对题。未执行的计划只写 thought。")
-        if previous:
-            instruction = turns[-1]["content"]
-            for match in _QUOTATION.finditer(instruction):
-                lead = re.split(r"[，。！？；\n]", instruction[:match.start()])[-1].strip()
-                if (not re.search(r"(?:只问|只说|只催|原话是|逐字说|台词改为|原话改为|地说|说道|回答|说|问|答)[：:]?$", lead)
-                        or re.search(r"不|别|删|去掉|取消|改掉|例如|比如|改成.*不要", lead)):
-                    continue
-                exact = match[0][1:-1]
-                def spoken_as_written():
-                    for j, row in enumerate(events):
-                        if row["type"] not in ("dialogue","thought"):
-                            continue
-                        text = ""
-                        for part in events[j:]:
-                            if part["type"] != row["type"] or part["actor"] != row["actor"]:
-                                break
-                            text += part["text"]
-                            if text.rstrip(".?!。！？") == exact.rstrip(".?!。！？"):
-                                return True
-                        if (narrator_scenes or not re.search(r"只问|只说|只催|逐字|(?:回答|答)[：:]?$", lead)) and exact in row["text"]:
-                            return True
-                    return False
-                if not spoken_as_written():
-                    raise ValueError(f"本轮明确限定的原话“{exact}”没有逐字保留，请检查替换位置及说话人。")
-                # An explicit "first N in language X, finally only Y" defines
-                # an ordered speaker sequence, even if the last line survived.
-                order = re.search(r"前([一两二三四五六七八九1-9])句(?:用|是)?(英文|中文)[，,]\s*最后[^。！？\n]{0,12}只说[：:]?$",
-                                  instruction[:match.start()])
-                if order:
-                    number = order[1].replace("两","二")
-                    count = int(number) if number.isdigit() else "一二三四五六七八九".index(number)+1
-                    matching = [e for e in events if e["type"] == "dialogue" and e["text"] == exact]
-                    if len(matching)==1:
-                        speaker = matching[0]["actor"]
-                        lines = [e["text"] for e in events if e["actor"]==speaker and e["type"]=="dialogue"]
-                        pattern = r"[a-zA-Z]" if order[2]=="英文" else r"[\u3400-\u9fff]"
-                        if len(lines)!=count+1 or lines[-1]!=exact or not all(re.search(pattern,s) for s in lines[:-1]):
-                            raise ValueError(f"{speaker}的发言数量或顺序与本轮要求不符。前{count}句为{order[2]}，最后只说“{exact}”，请替换旧反问，不要追加。")
         if not previous:
-            preserve = re.search(r"逐字|原样|不改|保留原|原话", turns[0]["content"] + context.get("补充演法", ""))
-            acting.check_events(events, roles, mode, questions, pause, preserve=bool(preserve))
-            verify_turns(reading, events)
-            verify_mentions(reading, [], events)
+            acting.check_events(events, roles, mode, questions, pause, preserve=any(r["locked"] for r in reading["lines"]))
+        intent.check_locks(reading, events)
+        points = intent.draft_cuts(reading, points, events)
         _check_narration(events, scenes, roles, narrator_scenes)
         _check_required_performance(events, scenes, performance, locked_sequence=bool(narrator_scenes))
         spoken = {line_key(e["actor"], e["text"]) for e in events if e["type"] == "dialogue"}
@@ -1206,14 +1099,6 @@ def write(connector, turns, image=None):
                     if actor == speaker and (line == thought or len(line) >= 4 and line in thought):
                         raise ValueError(f"原现场对白“{line}”被并进了心声，请在现实场景单独保留原 dialogue。")
         _check_private_transitions(events)
-        opening = re.match(r"^正在([^，。！？\n]{1,12})\s*\n", source.strip())
-        if not previous and opening:
-            first_action = events[0]["text"]
-            for other in roles:
-                if other["name"] != events[0]["actor"]:
-                    first_action = first_action.replace(other["name"], "")
-            if events[0]["type"] != "action" or opening[1].strip() not in first_action:
-                raise ValueError("第一行明确写了正在发生的动作，请将其作为第一条 action 归给做该动作的人物：" + opening[0].strip())
         def read_positions(answer):
             corrected = _position_patch(scenes, answer.get("scenes"), roles)
             return corrected, _stage(roles, events, corrected)
@@ -1229,12 +1114,12 @@ def write(connector, turns, image=None):
         if not previous:
             # Check transcription against the original on intake. Once the author
             # adapts the story, the accepted event list is the basis for revisions.
-            audit = {**context, "场景声明": scenes, "草拟事件": events}
+            audit = {**context, "场景声明": scenes, "草拟事件": dict(enumerate(events,1)), "硬切后新幕首条事件的全局序号":points}
             def read_review(answer):
-                positions = read_positions(answer) if image and answer.get("scenes") else (scenes, staged)
+                positions = read_positions(answer) if source and answer.get("scenes") else (scenes, staged)
                 return _read_audit(answer), positions
             review, (scenes, staged) = _ask(connector,
-                          "你是场记，只检查事件是否符合素材与本轮改动。返回 JSON 对象 issue；合格填空字符串。"
+                          "你是独立场记。硬切由起点序号表达，无须写成事件。只要起点的内容即指定开场动作就是正确，检查后续台词与该新幕的关系。不要采信上游对发言人的猜测。独立阅读原文后逐句核对谁对谁说、说话时对象是否已露面、是否真的有特殊演法，检查台词指代现场物品时能否在该幕认清对象，指认早于对象出现算明确问题。核对原文和有效 directives，核对每个 cut_before 对应新幕事件、道具揭示与处置先后、说话人及同一角色的情绪延续。conditions 仅是推断。只在明确违背要求时返回 JSON 字段 issue，至多两条简短意见合为字符串。合格或存在歧义填空字符串。"
                           "仅提及的对象、以及对白里回顾的过去事件无需出镜。对话中的揭示不等于正在发生的动作；不要补演或提前展示反转。"
                           "问答要对题，核对价格、数量、时间等单位。询问、催促、回答若只写在动作里，画面中就听不到，请退回补足对白。旁白或无声演法例外。原文仅有意图却未下单或执行时，不可改成当众宣布或已经行动。"
                           "若原文故意答非所问或作者明确要求此效果，则保留。"
@@ -1243,7 +1128,7 @@ def write(connector, turns, image=None):
                           "动作的重复与先后。结尾转向或回敬的人须对应引发矛盾者，勿错给最后报消息的人。"
                           "逐人检查开场站位：第一步移动之前，该人物不能已经站在移动的目标位置。"
                           + ("如果只是声明提前写了后续位置，返回修正后的完整 scenes，保留原事件，issue 留空。"
-                             if image else "场景声明已确认，不需要重新提交场景。") +
+                             if source else "场景声明已确认，不需要重新提交场景。") +
                           "只核对原文已写的剧情事实。心声的演法由后续步骤设计。"
                           "原文没有实现最初计划时，若转念后又决定执行同一计划，必须退回。"
                           "核对明确要求删除的动作是否真的移除。合理的措辞变化、简练表演无需报告。"
@@ -1253,9 +1138,7 @@ def write(connector, turns, image=None):
                           "两人共同活动或同步配合时检查是否在同一条 action 的 actors 中，并保留明确写出的表情、口型和反应。"
                           "核对作者指定的切换是否直接发生；删掉为切换额外编写的离场和搭建等过渡。"
                           "有具体错误才简述原文依据、问题及如何修订对应事件。",
-                          json.dumps(audit, ensure_ascii=False), read_review)
-            if review:
-                raise ValueError(review)
+                          json.dumps(audit, ensure_ascii=False), read_review, temperature=.2)
         requested = set(restage) | set(scene_notes)
         redraw = {str(i) for i, (row, e) in enumerate(zip(rows, events), 1)
                   if e["type"] == "thought" and ("staging" not in e or row.get("keep") in requested)}
@@ -1267,7 +1150,7 @@ def write(connector, turns, image=None):
                  if type(origin := row.get("keep", row.get("_replaces"))) is int and origin in scene_notes}
         fantasy_inserts = {str(i) for i, (row, event) in enumerate(zip(rows, events), 1)
                            if event["type"] == "thought" and type(row.get("_after")) is int and row["_after"] in insertions}
-        return staged, events, redraw, notes, fantasy_inserts
+        return staged, events, redraw, notes, fantasy_inserts, points, review
 
     def write_scenes(events, redraw, notes, fantasy_inserts):
         thought_ids = sorted(redraw, key=int)
@@ -1340,29 +1223,44 @@ def write(connector, turns, image=None):
 
     material = json.dumps(context, ensure_ascii=False)
     instructions = _EVENTS + ("\n" + _EDIT_EVENTS if previous else "")
-    if reading:
-        instructions += "\n按素材理解中的发言顺序逐轮保留台词。resolved 为真时严格沿用对应的 speaker。引号外的叙述提示不读；仅提及者不出镜，不给反转额外添加实物。"
+    instructions += """
+台词用现场道具作指示时，先在同一画面明确建立实物，再说台词。跨幕时确认对白放在真正展示该物的幕。只有作者明确要求先说后展示才反过来。自言自语的发声方式放进 delivery 中，en 表达说给自己听。
+依据素材理解的有效 directives 和本轮意图。保留每轮发言的说话人和原话，locked=true 逐字符不改。delivery 是发声方式，自言自语也属于画内角色，语气写在本人台词上。仅提及者不出镜。conditions 是推断，不能盖过作者要求。
+"""
     instructions += ("\n换地点时以场景声明确定初始在场者，不补入场动作。仅当明确在镜中走入或离开时使用 type=enter 或 exit，"
                      "text 中禁止类型前缀。每场都要重复的问答必须逐次列全，不可在保留其他场次的改稿中省略。")
+    if previous or performance:
+        instructions += """
+每条 kind=cut 的要求都在顶层 cut_before 中映射到新幕第一条事件的全局序号，例如 {"d1":3}。此编号按最终事件顺序从1计数，改稿后重新定位。不要把切镜指令写成人物动作。若有 opening_action，让它成为切入后第一条 action，切点在该动作之前。"""
+    else:
+        instructions += """
+仅当 directives 中出现 kind=cut 才标记硬切。给每项硬切对应的新幕第一条事件本身增加 starts_cut 字段，值为指令 id，如 {"type":"action","actor":"角色名","text":"指定开场动作","starts_cut":"d2"}。若有 opening_action，这个标记必须在展示该动作的 action 上。作者可能先讲完整故事、最后才指定分幕，请按画面重排。先让观众看到台词所指的道具，再说处置台词。"""
     if performance:
-        instructions += ('\n本轮只写发言和插入位置。每条画面用 {"action_id":1} 这样的引用，'
+        instructions += ('\n本轮只写发言和插入位置。按必须逐字保留的画内动作清单，每条画面用 {"action_id":1} 这样的引用，'
                          '按序每个编号恰好一次，不能再写动作对象。用 dialogue 交代旁白内容。')
-    roles, events, redraw, notes, fantasy_inserts = _ask(
-        connector, instructions, material, read_events)
+    draft = _ask(connector, instructions, material, read_events)
+    if draft[-1] and not reading["question"]:
+        # One content correction. Invalid or disputed rewrites never replace the readable draft.
+        original_scenes = scenes
+        try:
+            revision = {"任务":"只修复场记发现的问题，保持其余事件和原话。", "原始资料":context,
+                        "初稿":draft[1], "cut_before":draft[-2], "问题":draft[-1]}
+            raw = connector.invoke([dict(role="system",content=instructions),
+                                    dict(role="user",content=json.dumps(revision,ensure_ascii=False))],max_tokens=2600)
+            candidate = read_events(_json_object(raw))
+            if not candidate[-1]:
+                draft = candidate
+            else:
+                scenes = original_scenes
+        except (ValueError, RuntimeError, TimeoutError):
+            scenes = original_scenes
+    roles, events, redraw, notes, fantasy_inserts, points, concern = draft
     events = write_scenes(events, redraw, notes, fantasy_inserts)
-    # A verbatim line sometimes loses just its terminal punctuation in the JSON.
-    # Only take it from an unambiguous quotation in the author's current source.
-    quotes = {" ".join(m[0][1:-1].splitlines()) for m in _QUOTATION.finditer((source or "") + "\n" + turns[-1]["content"])}
-    for event in events:
-        if event["type"] == "dialogue" and event["text"] not in quotes and event not in old_events:
-            exact = [q for q in quotes if q.rstrip(".?!。！？") == event["text"].rstrip(".?!。！？")]
-            if len(exact) == 1:
-                event["text"] = exact[0]
-    outline = dict(roles=roles, events=events, scenes=scenes, setting=setting, language=language)
-    result = {"reply": paragraph(outline), "outline": outline, "image_text": source}
-    if reading:
-        confirm_cast(reading, roles)
-        result["material"] = reading
+    outline = dict(roles=roles, events=events, scenes=scenes, setting=setting, language=language,
+                   intent=reading, cut_before=points)
+    result = {"reply": paragraph(outline), "outline": outline, "image_text": source, "material":reading}
+    if concern:
+        result["review_warning"] = concern
     return result
 
 
@@ -1407,6 +1305,8 @@ def board_inputs(data):
         positions = " ".join(f"{who} · {pos}" for who, pos in opening["blocking"].items())
         plan["setting"] = " ".join(filter(None, [plan["setting"] or opening["name"], positions]))
     timing = {k:plan[k] for k in ("event_beats", "beat_pauses", "sustained_actions") if k in plan}
+    if "intent" in plan:
+        timing.update(author_intent=plan["intent"], cut_before=plan["cut_before"])
     return dict(roles=plan["roles"], events=events, setting=plan["setting"], language=plan["language"], **timing,
                 thought_staging=thoughts, **({"event_locations": places} if places else {}),
                 **({"action_participants": groups} if groups else {}))

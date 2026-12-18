@@ -132,7 +132,7 @@ def test_recommended_solo_retries_invisible_cast_and_grouped_questions(client, m
             "scenes":[{"name":"舞台", "en":"stage", "blocking":{"演员":"台中"}}]}
     rows = [{"actor":"演员", "type":kind, "text":text} for kind, text in [
         ("action", "托腮"), ("dialogue", "夜店？酒店？"), ("action", "眯眼"), ("dialogue", "晒太阳？")]]
-    results = iter([{"roles":[{"name":"旁白", "presence":"off_screen"}]}, cast,
+    results = iter([{"lines":[],"directives":[]},{"roles":[{"name":"旁白", "presence":"off_screen"}]}, cast,
                     {"events": [rows[0], dict(rows[1], text="夜店？酒店？晒太阳？")]}, {"events":rows}, {"issue":""}])
     calls = []
 
@@ -146,8 +146,8 @@ def test_recommended_solo_retries_invisible_cast_and_grouped_questions(client, m
                "performance":{"mode":"solo","note":"站在舞台中央"}}]}
     result = client.post("/api/scripts/chat",json=request).get_json()
     assert result["outline"]["events"] == rows
-    assert "出镜" in calls[1][-1]["content"] and "逐条提问" in calls[3][-1]["content"]
-    assert json.loads(calls[2][1]["content"])["补充演法"] == "站在舞台中央"
+    assert "出镜" in calls[2][-1]["content"] and "逐条提问" in calls[4][-1]["content"]
+    assert json.loads(calls[3][1]["content"])["补充演法"] == "站在舞台中央"
     assert "performance" not in result["outline"]
 
 
@@ -179,8 +179,8 @@ def test_first_synopsis_requires_cast_before_writing_events(client, monkeypatch)
     roles = {"roles": [{"name": "顾客"}, {"name": "大姐"}],
              "scenes": [{"name": "柜台", "en": "counter", "blocking": {"顾客":"柜台前","大姐":"顾客身后"}}]}
     event = {"actor": "顾客", "type": "action", "text": "转头回敬插队的大姐。"}
-    responses = iter([roles, {"events": [{**event, "actor":"我"}]}, {"events": [event]},
-                      {"issue":""}, roles, {}, {}, {}])
+    responses = iter([{"lines":[],"directives":[]},roles, {"events": [{**event, "actor":"我"}]}, {"events": [event]},
+                      {"issue":""}, {"lines":[],"directives":[]}, roles, {}, {}, {}])
     calls = []
 
     class Connector:
@@ -194,7 +194,7 @@ def test_first_synopsis_requires_cast_before_writing_events(client, monkeypatch)
     result = response.get_json()
     assert result["reply"] == "顾客转头回敬插队的大姐。"
     assert result["outline"]["events"] == [event] and len(result["outline"]["roles"]) == 2
-    assert [r["name"] for r in json.loads(calls[1][1]["content"])["人物表"]] == ["顾客", "大姐"]
+    assert [r["name"] for r in json.loads(calls[2][1]["content"])["人物表"]] == ["顾客", "大姐"]
     invalid = client.post("/api/scripts/chat", json=request)
     assert invalid.status_code == 400
     assert "##" not in invalid.get_json()["error"]
@@ -205,10 +205,12 @@ def test_cast_first_rename_and_late_entry_remain_bound_from_first_material(clien
 
     scene = {"name":"车站", "en":"station", "blocking":{"售票员":"售票窗口内"}}
     queue = iter([
+        {"lines":[{"speaker":"售票员","text":"我在。"}],"directives":[]},
         {"roles": [{"name": "售票员"}, {"name": "小林（我）", "presence": "off_screen"}], "scenes":[scene]},
         {"events": [{"actor": "小林", "type": "enter", "text": "推门进站"},
                     {"actor": "售票员", "type": "dialogue", "text": "我在。"}]},
         {"issue":""},
+        {"lines":[],"directives":[]},
         {"roles": [{"name": "阿林", "was": "小林"}, {"name": "售票员"}], "scenes":[scene]},
         {"changes": []},
     ])
@@ -636,7 +638,7 @@ def test_picture_intake_repairs_only_invalid_scene_fields_before_writing_events(
     from webapp.services.story_outline import write
 
     scene = {"name":"柜台", "en":"柜台", "blocking":{"甲":"面朝柜台"}}
-    responses = iter([{"image_text":"甲端起点心。"},
+    responses = iter([{"image_text":"甲端起点心。"},{"lines":[],"directives":[]},
         {"roles":[{"name":"甲"}], "image_text":"故意不同的文字", "scenes":[scene, dict(scene, blocking={})]},
         {"fields":{"柜台":{"en":"the counter","blocking":{}}}},
         {"fields":{"柜台":{"en":"the counter"}}},
@@ -697,17 +699,17 @@ def test_shared_action_has_one_number_and_keeps_both_roles_on_revision():
         checked({**outline, "scenes":[dict(name="客厅", en="living room", blocking={"甲":"左侧"})]})
 
 
-def test_shared_actions_retry_missing_beats_and_leave_sequential_actions_alone():
-    from webapp.services.story_outline import _locked_performance, _shared_cues
+def test_shared_actions_follow_reader_without_keyword_matching():
+    from webapp.services.story_outline import _locked_performance
     scenes = [dict(name="餐厅", blocking={"甲":"左侧", "乙":"右侧"})]
-    assert not list(_shared_cues("场景1：甲和乙轮流喝水。甲先举杯，乙再举杯。", scenes))
-    responses = iter([[dict(actor="甲", text="喝水"), dict(actor="乙", text="喝水")],
-                      [dict(actors=["甲", "乙"], text="一起喝水")]])
+    responses = iter([[dict(actors=["甲", "乙"], text="一起喝水")],
+                      [dict(actor="甲", text="喝水"), dict(actor="乙", text="喝水")]])
     class Connector:
         def invoke(self, *args, **kwargs):
             return json.dumps({"actions":[dict(a, scene="餐厅") for a in next(responses)]})
     action, = _locked_performance(Connector(), "场景1：两个人在喝水。", scenes)
     assert action["actors"] == ["甲", "乙"]
+    assert len(_locked_performance(Connector(), "甲和乙轮流喝水。", scenes)) == 2
 
 
 def test_shared_action_secondary_actor_can_mime_under_narration():
@@ -781,7 +783,7 @@ def test_redesign_retries_only_staging_for_blank_or_colliding_sets():
                 dict(actor="甲", type="dialogue", text="现在几点了？"),
                 dict(actor="甲", type="thought", text="有了！", staging=old)])
     new = dict(old,scene="金色光束穿过云层。",scene_en="Golden rays pierce the clouds.")
-    replies = iter([outline, {"changes":[],"restage":[4]},
+    replies = iter([{"lines":[],"directives":[]},outline, {"changes":[],"restage":[4]},
                     {"stages":{"4":dict(new,scene_en="Against a blank background, Character 1 stands alone.")}},
                     {"stages":{"4":new}}, {"stages":{"4":dict(new,place="金色云层")}}])
     calls=[]
@@ -821,7 +823,7 @@ def test_numbered_fantasy_replacement_does_not_move_after_the_stock_reply():
     first_stage = stage("独白空间","弧形墙面辐射出红光。","抬起下巴开口。")
     second_stage = dict(stage("冷色空间","蓝雾笼罩弧形墙面。","垂肩皱眉，随后抬头。"),
                         scene_en="Blue mist surrounds the curved wall.")
-    answers = iter([outline, {"changes":[{"event":4,"after":[replacement, addition]}]}, fixed,
+    answers = iter([{"lines":[],"directives":[]},outline, {"changes":[{"event":4,"after":[replacement, addition]}]}, fixed,
                     {"stages":{"2":old_stage, "5":old_stage}},
                     {"stages":{"2":first_stage, "5":dict(second_stage, mode="voiceover")}},
                     {"stages":{"2":first_stage, "5":second_stage}}])
@@ -837,9 +839,9 @@ def test_numbered_fantasy_replacement_does_not_move_after_the_stock_reply():
         {"role":"assistant","content":"上一稿","outline":outline}, {"role":"user","content":user}])["outline"]
     assert [e["text"] for e in result["events"]] == [
         "看向店员", replacement["text"], "还有几个？", "九十五个", addition["text"], "急什么？"]
-    assert "替换须留在原处" in calls[2]
-    assert "移除的" in calls[4]
-    assert "请使用 fantasy" in calls[5]
+    assert "替换须留在原处" in calls[3]
+    assert "移除的" in calls[5]
+    assert "请使用 fantasy" in calls[6]
     assert result["events"][1]["staging"]["place"] == "独白空间"
 
 

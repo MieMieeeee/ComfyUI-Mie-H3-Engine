@@ -63,7 +63,7 @@ function scriptConversation() {
     },
     reviewPending: null,
     get sourceReading() {
-      return !this.draft && !this.storyProposal && this.turns.at(-1)?.material || null;
+      return !this.draft && !this.storyProposal && (this.outline?.intent || this.turns.at(-1)?.material) || null;
     },
     speechChanges(section) {
       const edits = [];
@@ -102,7 +102,7 @@ function scriptConversation() {
       const current = () => this.reviewPending === item && this.reviewItem === item;
       try {
         const result = await api.post("/api/scripts/review", item.json
-          ? {stage: "camera", json: item.json, target: this.target}
+          ? {stage: "camera", json: item.json, target: this.target, author_intent: item.author_intent || this.outline?.intent}
           : {stage: "story", outline: item.outline, messages: this.reviewHistory(42)});
         if (!item.json && this.turns.length > 42) {
           for (const check of result.checks) {
@@ -457,7 +457,7 @@ function scriptConversation() {
       this.pendingTurn = user.content;
       try {
         const history = this.draft ? this.turns.slice(this.draftAt).slice(-40) : this.reviewHistory();
-        const result = await api.post("/api/scripts/chat", {
+        const request = {
           mode: this.draft ? "discuss" : "synopsis",
           ...(!this.draft && (this.arrangeBeats || this.outline?.event_beats) ? {arrange_beats:true} : {}),
           messages: [...history, user],
@@ -475,9 +475,22 @@ function scriptConversation() {
             shots: this.draft.json.shots.filter(s => !this.target || s.id === this.target),
           }) : undefined,
           image: attachment ? await blobToDataUrl(attachment) : undefined,
-        });
+        };
+        let result;
+        if (!this.draft && (!history.length || this.outline)) {
+          this.busy = "understand";
+          const first = await api.post("/api/scripts/chat", {...request,phase:"understand"});
+          if (first.reply) result = first;
+          else {
+            if (!first.material) throw new Error("未能核对素材，请重试。");
+            request.messages = [...history, {...user,reading:first.material,image_text:first.image_text}];
+            delete request.image;
+          }
+        }
+        this.busy = "chat";
+        result ??= await api.post("/api/scripts/chat", request);
         if (!result.reply) throw new Error("没有收到助手回复。");
-        if (result.beat_warning) this.chatError = result.beat_warning;
+        this.chatError = [result.review_warning, result.beat_warning].filter(Boolean).join(" ");
         this.beatIndex = this.beatEnd = 1;
         if (!this.draft) this.synopsis = result.reply;
         if (result.image_text) user.image_text = result.image_text;
@@ -556,9 +569,6 @@ function scriptConversation() {
             instruction, target: this.target, edit_story: this.editStory,
           } : undefined,
           outline: this.draft ? undefined : this.outline || undefined,
-          connection_notes: !this.draft && this.outline ? recent.filter(t=>t.role==="user")
-            .flatMap(t=>t.content.split(/[。！？\n]/)).filter(s=>/硬切|续接|跨镜|声画|接上|不断[句声]|旁白.{0,12}(?:连贯|停顿|继续|停下|中断|切换|留白)/.test(s))
-            .join("。").slice(-1200) : undefined,
           concept, name: this.draft?.json.name || "对话草稿",
           shot_count: this.target ? this.draft.json.shots.length : 0,
           base_asset: this.draft?.json,
