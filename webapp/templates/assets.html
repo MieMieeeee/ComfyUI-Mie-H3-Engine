@@ -2,7 +2,7 @@
 {% block title %}角色与场景资产 · ComfyUI-Mie{% endblock %}
 
 {% block content %}
-<section class="panel" x-data="assetsPage()">
+<section class="panel asset-library" x-data="assetsPage()">
   <div class="panel-head">
     <h2>🎨 角色与场景资产</h2>
     <div class="panel-head-actions">
@@ -53,74 +53,71 @@
             <button class="btn danger" type="button" @click="remove()">🗑️ 删除</button>
           </div>
         </div>
-        <!-- 全部图片的缩略图（U03）：点开放大，不再只给第一张。 -->
-        <div class="preview-row" x-show="(detail.images || []).length">
-          <template x-for="(img, i) in detail.images || []" :key="i">
-            <button class="thumb" type="button" @click="lightbox = img"
-                    :aria-label="'放大第 ' + (i + 1) + ' 张图'">
-              <img class="preview-img" :src="img" :alt="'第 ' + (i + 1) + ' 张图'">
-            </button>
-          </template>
-        </div>
-        <p class="muted" x-show="!(detail.images || []).length">没有图片。</p>
+        <div class="asset-overview" :class="{'has-images': detail.images?.length}">
+          <!-- 按原始比例显示，点开查看大图。 -->
+          <div class="preview-row" x-show="(detail.images || []).length">
+            <template x-for="(img, i) in detail.images || []" :key="i">
+              <button class="thumb" type="button" @click="lightbox = img"
+                      :aria-label="'放大第 ' + (i + 1) + ' 张图'">
+                <img class="preview-img" :src="img" :alt="'第 ' + (i + 1) + ' 张图'">
+              </button>
+            </template>
+          </div>
+          <div class="asset-info">
+            <dl class="meta-list">
+              <dt>描述</dt><dd><span x-text="detail.description || '（空）'"></span>
+                <small class="warn" x-show="detail.description_pending" x-text="kind==='scene'?'场景图已更换，旧布景描述待核对。制作时仅使用图片，环境音单独保留。':'肖像已更换，旧描述暂不参与制作。可在编辑中核对或重写。'"></small>
+              </dd>
+              <dt x-show="kind==='character' && detail.identity_en">英文外貌</dt>
+              <dd x-show="kind==='character' && detail.identity_en" x-text="detail.identity_en"></dd>
+              <dt x-show="kind === 'character'">音色</dt>
+              <dd x-show="kind === 'character'">
+                <span x-text="detail.voice || '（空）'"></span>
+                <p class="warn small" x-show="detail.voice_description_pending">音色描述待核对。当前仅使用声样，试听后可在编辑中确认。</p>
+              </dd>
+              <dt x-show="kind==='scene' && detail.environment_en">英文布景</dt>
+              <dd x-show="kind==='scene' && detail.environment_en" x-text="detail.environment_en"></dd>
+              <dt x-show="kind === 'scene'">环境音</dt>
+              <dd x-show="kind === 'scene'" x-text="detail.ambience || '（空）'"></dd>
+            </dl>
+            <p class="muted" x-show="!(detail.images || []).length">没有图片。</p>
 
-        <!-- 声音样本（U01）：全部可放，标序号和时长；没样本就明说。 -->
-        <div class="sample-list" x-show="kind === 'character'">
-          <span class="small"><strong>声音样本</strong>
-            <span class="muted" x-show="(detail.audios || []).length"
-                  x-text="'（' + (detail.audios || []).length + ' 段，剧本默认用第 1 段）'"></span>
-          </span>
-          <template x-for="clip in detail.audios || []" :key="clip.url">
-            <div class="sample-row">
-              <button class="btn" type="button"
-                      @click="playSample('a:' + clip.url, clip.url)"
-                      :aria-label="'播放样本 ' + clip.index"
-                      x-text="audioPreviewState.key === 'a:' + clip.url && audioPreviewState.playing
-                        ? '⏸ 暂停' : '▶ 播放'"></button>
-              <span class="small" x-text="'样本 ' + clip.index"></span>
-              <span class="muted small"
-                    x-text="audioPreviewState.key === 'a:' + clip.url
-                      ? fmtSeconds(audioPreviewState.position) + ' / ' + fmtSeconds(audioPreviewState.duration)
-                      : (clip.ext || '').toUpperCase()"></span>
-              <input class="sample-seek" type="range" min="0" step="0.1"
-                     :max="audioPreviewState.duration || 0"
-                     :value="audioPreviewState.key === 'a:' + clip.url ? audioPreviewState.position : 0"
-                     @input="seekSample($event)"
-                     :disabled="audioPreviewState.key !== 'a:' + clip.url || !audioPreviewState.duration"
-                     :aria-label="'样本 ' + clip.index + ' 进度'">
-              <button class="btn" type="button" @click="replaySample()"
-                      :disabled="audioPreviewState.key !== 'a:' + clip.url"
-                      aria-label="重播">↺</button>
+            <!-- 声音样本（U01）：全部可放，标序号和时长；没样本就明说。 -->
+            <div class="sample-list" x-show="kind === 'character'">
+              <span class="small"><strong>声音样本</strong>
+                <span class="muted" x-show="(detail.audios || []).length"
+                      x-text="'（' + (detail.audios || []).length + ' 段，剧本默认用第 1 段）'"></span>
+              </span>
+              <template x-for="clip in detail.audios || []" :key="clip.url">
+                <div class="sample-row">
+                  <button class="btn" type="button"
+                          @click="playSample('a:' + clip.url, clip.url)"
+                          :aria-label="'播放样本 ' + clip.index"
+                          x-text="audioPreviewState.key === 'a:' + clip.url && audioPreviewState.playing
+                            ? '⏸ 暂停' : '▶ 播放'"></button>
+                  <span class="small" x-text="'样本 ' + clip.index"></span>
+                  <span class="muted small"
+                        x-text="audioPreviewState.key === 'a:' + clip.url
+                          ? fmtSeconds(audioPreviewState.position) + ' / ' + fmtSeconds(audioPreviewState.duration)
+                          : (clip.ext || '').toUpperCase()"></span>
+                  <input class="sample-seek" type="range" min="0" step="0.1"
+                         :max="audioPreviewState.duration || 0"
+                         :value="audioPreviewState.key === 'a:' + clip.url ? audioPreviewState.position : 0"
+                         @input="seekSample($event)"
+                         :disabled="audioPreviewState.key !== 'a:' + clip.url || !audioPreviewState.duration"
+                         :aria-label="'样本 ' + clip.index + ' 进度'">
+                  <button class="btn" type="button" @click="replaySample()"
+                          :disabled="audioPreviewState.key !== 'a:' + clip.url"
+                          aria-label="重播">↺</button>
+                </div>
+              </template>
+              <p class="muted small" x-show="!(detail.audios || []).length">
+                暂无声音样本——只有文字描述没法确认实际声音。
+                <button class="btn" type="button" @click="startEdit()">去上传声音样本</button>
+              </p>
             </div>
-          </template>
-          <p class="muted small" x-show="!(detail.audios || []).length">
-            暂无声音样本——只有文字描述没法确认实际声音。
-            <button class="btn" type="button" @click="startEdit()">去上传声音样本</button>
-          </p>
+          </div>
         </div>
-
-        <dl class="meta-list">
-          <dt>描述</dt><dd><span x-text="detail.description || '（空）'"></span>
-            <small class="warn" x-show="detail.description_pending" x-text="kind==='scene'?'场景图已更换，旧布景描述待核对。制作时仅使用图片，环境音单独保留。':'肖像已更换，旧描述暂不参与制作。可在编辑中核对或重写。'"></small>
-          </dd>
-          <template x-if="kind==='character' && detail.identity_en">
-            <dt>英文外貌短描述</dt>
-          </template>
-          <dd x-show="kind==='character' && detail.identity_en" x-text="detail.identity_en"></dd>
-          <template x-if="kind === 'character'">
-            <dt>音色</dt>
-          </template>
-          <dd x-show="kind === 'character'">
-            <span x-text="detail.voice || '（空）'"></span>
-            <p class="warn small" x-show="detail.voice_description_pending">音色描述待核对。当前仅使用声样，试听后可在编辑中确认。</p>
-          </dd>
-          <dt x-show="kind==='scene' && detail.environment_en">英文布景</dt>
-          <dd x-show="kind==='scene' && detail.environment_en" x-text="detail.environment_en"></dd>
-          <template x-if="kind === 'scene'">
-            <dt>环境音</dt>
-          </template>
-          <dd x-show="kind === 'scene'" x-text="detail.ambience || '（空）'"></dd>
-        </dl>
       </div>
 
       <div class="card" x-show="editing" style="display:none">

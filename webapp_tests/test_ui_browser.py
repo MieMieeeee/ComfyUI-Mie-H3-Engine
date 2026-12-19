@@ -293,7 +293,7 @@ def test_a_character_can_be_created_edited_and_deleted(page):
     fields.nth(1).fill("第一版描述")
     page.locator('[x-model="form.voice"]').fill("young female")
     page.locator("input[type=file]").first.set_input_files(
-        {"name": "p.png", "mimeType": "image/png", "buffer": png_bytes()})
+        {"name": "p.png", "mimeType": "image/png", "buffer": png_bytes(100, 300)})
     page.get_by_role("button", name="💾 保存", exact=True).click()
     page.wait_for_timeout(1500)
 
@@ -306,6 +306,7 @@ def test_a_character_can_be_created_edited_and_deleted(page):
     page.wait_for_timeout(1000)
     assert page.locator(".preview-img").first.get_attribute("src").startswith(
         "data:image/png")
+    _check_asset_overview(page)
 
     button(page, "✏️ 编辑").click()
     page.wait_for_timeout(400)
@@ -370,6 +371,22 @@ def test_scene_card_review_after_replacing_image(page):
     assert not errors
 
 
+def _check_asset_overview(page):
+    image = page.locator(".asset-overview .preview-img").first
+    assert image.evaluate("el => getComputedStyle(el).objectFit") == "contain"
+    pairs = page.locator(".asset-info .meta-list dd:visible").evaluate_all("""rows =>
+        rows.map(dd => {
+            const label = dd.previousElementSibling.getBoundingClientRect();
+            const text = (dd.querySelector('span') || dd).getBoundingClientRect();
+            return [text.x, text.y - label.y];
+        })""")
+    assert len(pairs) >= 2
+    assert all(abs(x - pairs[0][0]) < 1 and abs(dy) <= 4 for x, dy in pairs), pairs
+    image.click()
+    page.locator(".lightbox img").wait_for()
+    page.locator(".lightbox").click(position={"x": 5, "y": 5})
+
+
 def test_a_scene_can_be_created_edited_and_deleted(page):
     page.goto(BASE + "/assets", wait_until="networkidle")
     page.wait_for_timeout(700)
@@ -381,8 +398,9 @@ def test_a_scene_can_be_created_edited_and_deleted(page):
     fields = visible(page, ".card .field .input")
     fields.nth(0).fill("测试场景")
     fields.nth(1).fill("第一版描述")
+    page.locator('[x-model="form.ambience"]').fill("Birdsong")
     page.locator("input[type=file]").first.set_input_files(
-        {"name": "p.png", "mimeType": "image/png", "buffer": png_bytes()})
+        {"name": "p.png", "mimeType": "image/png", "buffer": png_bytes(400, 100)})
     page.get_by_role("button", name="💾 保存", exact=True).click()
     page.wait_for_timeout(1500)
     assert "已保存" in message(page)
@@ -397,6 +415,7 @@ def test_a_scene_can_be_created_edited_and_deleted(page):
     assert page.locator(".preview-img").first.get_attribute("src").startswith(
         "data:image/png")
     assert "第一版描述" in visible(page, ".meta-list").inner_text()
+    _check_asset_overview(page)
 
     button(page, "✏️ 编辑").click()
     page.wait_for_timeout(400)
@@ -3627,6 +3646,7 @@ def test_an_api_key_is_saved_and_survives_a_reload(page, web):
     straight away - and the page shows it masked, never in full."""
     page.goto(BASE + "/llm", wait_until="networkidle")
     page.wait_for_timeout(900)
+    page.locator(".provider-row", has_text="MiniMaxTokenPlan").click()
     field = page.locator('input[data-key="minimax"]')
     assert field.count() == 1, "the key field is missing"
     field.fill("sk-test-1234567890")
@@ -3641,9 +3661,10 @@ def test_an_api_key_is_saved_and_survives_a_reload(page, web):
     # 刷新之后还在，但只有头尾：整把 key 不会回到页面上。
     page.reload(wait_until="networkidle")
     page.wait_for_timeout(900)
+    page.locator(".provider-row", has_text="MiniMaxTokenPlan").click()
     field = page.locator('input[data-key="minimax"]')
     assert field.input_value() == "", "the key must not be shown in the field"
-    row = field.locator("xpath=ancestor::tr").inner_text()
+    row = page.locator(".provider-editor").inner_text()
     assert "sk-tes" in row, row
     assert "sk-test-1234567890" not in row, row
 
@@ -3672,11 +3693,57 @@ def test_llm_connection_test_only_becomes_busy_after_click(page):
     assert test_button.is_enabled()
 
 
+def test_llm_selection_search_and_custom_model(page):
+    page.goto(BASE + "/llm", wait_until="networkidle")
+    search = page.get_by_label("搜索平台")
+    search.fill("MiniMaxTokenPlan")
+    page.locator(".provider-row").click()
+    model = page.locator(".provider-editor select")
+    default = model.input_value()
+    assert default and model.locator("option:checked").inner_text() == default
+    model.select_option("")
+    custom = page.get_by_label("MiniMaxTokenPlan 的自定义模型名")
+    with page.expect_response("**/api/llm/model"):
+        custom.fill("test-model-v2")
+        custom.blur()
+    search.fill("Ollama")
+    page.locator(".provider-row").click()
+    assert page.locator("[data-host=ollama]").is_visible()
+    search.fill("test-model-v2")
+    page.locator(".provider-row").click()
+    assert custom.input_value() == "test-model-v2"
+    with page.expect_response("**/api/llm/model"):
+        model.select_option(default)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator(".provider-editor select").input_value() == default
+
+
+def test_llm_tests_after_saving_and_keeps_results_with_provider(page):
+    keys, tests = [], []
+    page.route("**/api/llm/key", lambda route: keys.append(route))
+    page.route("**/api/llm/test", lambda route: tests.append(route))
+    page.goto(BASE + "/llm", wait_until="networkidle")
+    page.locator(".provider-row", has_text="MiniMaxTokenPlan").click()
+    page.locator("input[data-key=minimax]").fill("sk-dummy")
+    page.get_by_role("button", name="的连接").click()
+    page.wait_for_timeout(200)
+    assert len(keys) == 1 and not tests
+    with page.expect_request("**/api/llm/test"):
+        keys[0].fulfill(json={"has_key": True, "key_masked": "sk-***"})
+    page.locator(".provider-row", has_text="Ollama").click()
+    tests[0].fulfill(json={"ok": True, "answer": "连接成功"})
+    assert not page.locator(".result-box").is_visible()
+    page.locator(".provider-row", has_text="MiniMaxTokenPlan").click()
+    assert "连接成功" in message(page)
+
+
 def test_the_local_host_is_saved_and_survives_a_reload(page, web):
     """Ollama runs on the author's own machine: its address is a setting
     of its own, and it has to come back after a reload."""
     page.goto(BASE + "/llm", wait_until="networkidle")
     page.wait_for_timeout(900)
+    page.locator(".provider-row", has_text="Ollama").click()
     field = page.locator('input[data-host="ollama"]')
     assert field.count() == 1, "the local host field is missing"
     assert "11434" in field.input_value(), field.input_value()
@@ -3687,6 +3754,7 @@ def test_the_local_host_is_saved_and_survives_a_reload(page, web):
 
     page.reload(wait_until="networkidle")
     page.wait_for_timeout(900)
+    page.locator(".provider-row", has_text="Ollama").click()
     field = page.locator('input[data-host="ollama"]')
     assert field.input_value() == "http://127.0.0.1:21500", \
         field.input_value()

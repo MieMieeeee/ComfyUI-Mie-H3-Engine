@@ -2,101 +2,103 @@
 {% block title %}大模型设置 · ComfyUI-Mie{% endblock %}
 
 {% block content %}
-<section class="panel" x-data="llmPage()">
-  <div class="panel-head">
-    <h2>🤖 大语言模型设置</h2>
-    <div class="panel-head-actions">
-      <details class="path-detail">
-        <summary class="muted small">密钥文件位置</summary>
-        <code class="muted small" x-text="keysFile"></code>
-      </details>
-      <button class="btn" type="button" @click="load()">🔄 刷新</button>
-    </div>
-  </div>
-
-  <p class="muted">
-    API Key 写进 ComfyUI 插件的 <code>mie_llm_keys.json</code>，插件的节点立刻就能用；
-    模型与「当前平台」存在本工作台自己的设置里。密钥只显示头尾，不回显全文。
-  </p>
-  <p class="muted small">
-    「测试连接」是一次真实的调用，会消耗额度。额度按天刷新，
-    <strong>北京时间早晨 5:00 之后</strong>可重试。
-  </p>
-
-  <div class="filter-bar">
-    <input class="input" style="max-width: 260px" x-model="filter"
-           placeholder="搜索平台（名称或 key）" aria-label="搜索平台">
-    <span class="muted small"
-          x-text="'显示 ' + visiblePlatforms.length + ' / ' + platforms.length + ' 个平台'"></span>
-  </div>
-
-  <div class="table-wrap">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th style="width: 20%">平台</th>
-          <th style="width: 26%">接口</th>
-          <th style="width: 22%">模型</th>
-          <th style="width: 16%">Key</th>
-          <th style="width: 16%">操作</th>
-        </tr>
-      </thead>
-      <tbody>
-        <template x-for="p in visiblePlatforms" :key="p.key + p.connector">
-          <tr :class="{ 'row-current': p.current }">
-            <td>
-              <div class="cell-strong" x-text="p.name"></div>
-              <div class="muted small" x-text="p.key + (p.host ? ' · 本地服务' : '')"></div>
-            </td>
-            <td class="small muted" x-text="p.endpoint || '—'"></td>
-            <td>
-              <select class="input" x-model="p.model"
-                      :aria-label="p.name + ' 的模型'"
-                      @change="saveModel(p)">
-                <template x-for="m in p.models" :key="m">
-                  <option :value="m" x-text="m"></option>
-                </template>
-                <option value="">（自定义）</option>
-              </select>
-              <input class="input" x-show="!p.models.includes(p.model)"
-                     x-model="p.model" :aria-label="p.name + ' 的自定义模型名'"
-                     @change="saveModel(p)"
-                     placeholder="自定义模型名">
-            </td>
-            <td>
-              <template x-if="p.host">
+<section class="model-settings" x-data="llmPage()">
+  <header class="panel-head">
+    <h2>大语言模型设置</h2>
+    <button class="btn" type="button" @click="load()" :disabled="loading">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 3v6h-6M3 21v-6h6M3.6 10A9 9 0 0 1 21 9M3 15a9 9 0 0 0 17.4-1"/></svg>
+      刷新
+    </button>
+  </header>
+  <div class="model-workspace">
+    <aside class="providers" aria-label="服务平台">
+      <label class="provider-search">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input class="input" type="search" x-model="filter" placeholder="搜索平台或模型" aria-label="搜索平台">
+      </label>
+      <div class="provider-caption small muted">
+        <span>服务平台</span><span x-text="visiblePlatforms.length + ' / ' + platforms.length"></span>
+      </div>
+      <div class="provider-list" x-ref="list">
+        <template x-for="p in visiblePlatforms" :key="p.id">
+          <button class="provider-row" type="button" :aria-pressed="p.id === selected"
+                  @click="selected = p.id">
+            <span class="provider-name" x-text="p.name"></span>
+            <span class="provider-state" :class="{'ok': p.current}"
+                  x-text="p.current ? '当前' : p.host ? '本地' : p.has_key ? '已配置' : ''"></span>
+          </button>
+        </template>
+        <p class="provider-empty muted" x-show="!visiblePlatforms.length"
+           x-text="loading ? '正在加载平台…' : filter ? '找不到匹配的平台' : '暂无可用平台'"></p>
+      </div>
+    </aside>
+    <div class="provider-editor">
+      <p class="err" role="alert" x-show="loadError" x-text="loadError"></p>
+      <template x-for="p in platforms.filter(row => row.id === selected)" :key="p.id">
+        <article>
+          <header class="provider-heading">
+            <div>
+              <h3 x-text="p.name"></h3>
+              <div class="muted small" x-text="p.host ? '本地服务' : p.endpoint || p.key"></div>
+            </div>
+            <span class="current-provider" x-show="p.current">当前平台</span>
+            <button class="btn primary" type="button" x-show="!p.current" @click="makeCurrent(p)"
+                    :aria-label="'把 ' + p.name + ' 设为当前平台'">设为当前</button>
+          </header>
+          <div class="provider-fields">
+            <template x-if="!p.host">
+              <div>
+                <label class="provider-label" :for="'api-' + p.id">API Key
+                  <span class="small" :class="p.has_key ? 'ok' : 'muted'"
+                        x-text="p.has_key ? '已保存 · ' + p.key_masked : '未设置'"></span>
+                </label>
+                <input class="input" type="password" autocomplete="new-password" :id="'api-' + p.id"
+                       :data-key="p.key" :aria-label="p.name + ' 的 API Key'"
+                       @change="saveKey(p, $event.target.value); $event.target.value = ''"
+                       :placeholder="p.has_key ? '粘贴新密钥可替换已保存的密钥' : '粘贴 API Key'">
+              </div>
+            </template>
+            <template x-if="p.host">
+              <label>
+                <span class="provider-label">本地服务地址</span>
                 <input class="input" :data-host="p.key"
                        :value="p.endpoint || 'http://127.0.0.1:11434'"
                        :aria-label="p.name + ' 的本地服务地址'"
                        @change="saveHost(p, $event.target.value)" placeholder="http://host:port">
-              </template>
-              <template x-if="!p.host">
-                <div>
-                  <div class="small" :class="p.has_key ? 'ok' : 'warn'"
-                       x-text="p.has_key ? p.key_masked : '未设置'"></div>
-                  <input class="input" type="password" :data-key="p.key"
-                         :aria-label="p.name + ' 的 API Key'"
-                         @change="saveKey(p, $event.target.value); $event.target.value = ''"
-                         :placeholder="p.has_key ? '已设置（粘贴新 Key 覆盖）' : '粘贴 API Key'">
-                </div>
-              </template>
-            </td>
-            <td>
-              <button class="btn" type="button" @click="test(p)"
-                      :aria-label="'测试 ' + p.name + ' 的连接'"
-                      :aria-busy="p.busy ? 'true' : 'false'"
-                      :disabled="p.busy === true" x-text="p.busy ? '测试中…' : '测试连接'"></button>
-              <button class="btn subtle" type="button" @click="makeCurrent(p)"
-                      :aria-label="'把 ' + p.name + ' 设为当前平台'"
-                      x-show="!p.current">设为当前</button>
-              <span class="badge ok" x-show="p.current">当前</span>
-            </td>
-          </tr>
-        </template>
-      </tbody>
-    </table>
+              </label>
+            </template>
+            <div>
+              <label class="provider-label" :for="'model-' + p.id">模型</label>
+              <select class="input" x-show="p.models.length" :id="'model-' + p.id"
+                      :aria-label="p.name + ' 的模型'"
+                      @change="chooseModel(p, $event.target.value)">
+                <template x-for="m in p.models" :key="m">
+                  <option :value="m" :selected="m === p.preset" x-text="m"></option>
+                </template>
+                <option value="" :selected="!p.preset">自定义模型</option>
+              </select>
+              <input class="input" x-show="!p.preset" :value="p.preset ? '' : p.model"
+                     :aria-label="p.name + ' 的自定义模型名'" placeholder="输入模型名称"
+                     @change="p.model = $event.target.value.trim(); saveModel(p)">
+            </div>
+          </div>
+          <div class="provider-test">
+            <button class="btn" type="button" @click="test(p)"
+                    :aria-label="'测试 ' + p.name + ' 的连接'"
+                    :aria-busy="p.busy ? 'true' : 'false'"
+                    :disabled="p.busy === true" x-text="p.busy ? '测试中…' : '测试连接'"></button>
+            <span class="muted small">测试将实际调用模型，可能消耗额度。</span>
+          </div>
+          <div class="result-box" role="status" x-show="results[p.key]"
+               :class="{err: results[p.key]?.error}" x-text="results[p.key]?.message"></div>
+          <details class="provider-storage muted small">
+            <summary>自动保存与密钥存储</summary>
+            <p>离开输入框后自动保存。模型与当前平台保存在工作台设置中。密钥与 ComfyUI 节点共用，页面只显示头尾。</p>
+            <code x-text="keysFile || 'mie_llm_keys.json'"></code>
+          </details>
+        </article>
+      </template>
+    </div>
   </div>
-
-  <div class="result-box" x-show="lastResult" x-text="lastResult"></div>
 </section>
 {% endblock %}

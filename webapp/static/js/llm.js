@@ -1,121 +1,142 @@
-/* 大模型页：平台、Key 和模型。
- *
- * 依赖的浏览器原生能力：fetch（网络）。
- */
-
-/* ------------------------------------------------------------------ */
-/* 大模型                                                               */
-/* ------------------------------------------------------------------ */
-
+/* 平台卡片由连接器区分。保存、测试和结果按后端配置 key 共享。 */
 function llmPage() {
+  const saves = new Map();
   return {
     platforms: [],
-    current: "",
+    selected: "",
     keysFile: "",
-    lastResult: "",
     filter: "",
+    loading: false,
+    loadError: "",
+    results: {},
     testingKeys: new Set(),
 
     async init() {
       await this.load();
     },
 
-    /* 当前平台排在最前面：它决定工作台用的是哪一家，
-     * 不该让人在二十多行里找它。 */
-    get orderedPlatforms() {
-      const list = (this.platforms || []).slice();
-      return list.sort((a, b) => {
-        if (!!b.current !== !!a.current) return b.current ? 1 : -1;
-        return 0;
-      });
-    },
-
     get visiblePlatforms() {
-      const needle = (this.filter || "").trim().toLowerCase();
-      if (!needle) return this.orderedPlatforms;
-      return this.orderedPlatforms.filter((p) =>
-        (p.name || "").toLowerCase().includes(needle)
-        || (p.key || "").toLowerCase().includes(needle));
+      const needle = this.filter.trim().toLowerCase();
+      const rank = p => p.current ? 0 : p.has_key || p.host ? 1 : 2;
+      return this.platforms.filter(p => [p.name, p.key, p.model, ...p.models]
+        .some(value => value && value.toLowerCase().includes(needle)))
+        .sort((a, b) => rank(a) - rank(b));
     },
 
     async load() {
+      if (this.loading) return;
+      this.loading = true;
+      this.loadError = "";
       try {
+        await Promise.all(saves.values());
         const data = await api.get("/api/llm/platforms");
-        // Always bind a boolean to the native disabled attribute.
-        this.platforms = (data.platforms || []).map((platform) => ({
-          ...platform, busy: this.testingKeys.has(platform.key),
+        this.platforms = (data.platforms || []).map(p => ({
+          ...p, id: p.key + "-" + p.connector,
+          preset: p.models.includes(p.model) ? p.model : "",
+          busy: this.testingKeys.has(p.key),
         }));
-        this.current = data.current || "";
+        if (!this.platforms.some(p => p.id === this.selected)) {
+          this.selected = this.visiblePlatforms[0]?.id || "";
+        }
         this.keysFile = data.keys_file || "";
       } catch (error) {
-        this.lastResult = `读取失败：${error.message}`;
-      }
-    },
-
-    async saveKey(platform, rawValue) {
-      const token = typeof rawValue === "string" ? rawValue
-        : document.querySelector(`input[data-key="${platform.key}"]`)?.value ?? "";
-      try {
-        const result = await api.post("/api/llm/key", { key: platform.key, token });
-        platform.has_key = result.has_key;
-        platform.key_masked = result.key_masked;
-        this.lastResult = `${platform.name} 的 Key 已保存`;
-      } catch (error) {
-        this.lastResult = `保存失败：${error.message}`;
-      }
-    },
-
-    async saveModel(platform) {
-      try {
-        await api.post("/api/llm/model", { key: platform.key, model: platform.model });
-        this.lastResult = `${platform.name} 的模型已保存`;
-      } catch (error) {
-        this.lastResult = `保存失败：${error.message}`;
-      }
-    },
-
-    async saveHost(platform, rawValue) {
-      const host = typeof rawValue === "string" ? rawValue
-        : document.querySelector(`input[data-host="${platform.key}"]`)?.value ?? "";
-      try {
-        const result = await api.post("/api/llm/host", { key: platform.key, host });
-        platform.endpoint = result.host || host;
-        this.lastResult = `${platform.name} 的地址已保存`;
-      } catch (error) {
-        this.lastResult = `保存失败：${error.message}`;
-      }
-    },
-
-    async makeCurrent(platform) {
-      try {
-        await api.post("/api/llm/current", { key: platform.key });
-        this.platforms.forEach((p) => { p.current = p.key === platform.key; });
-        this.current = platform.key;
-        this.lastResult = `当前平台：${platform.name}`;
-      } catch (error) {
-        this.lastResult = `切换失败：${error.message}`;
-      }
-    },
-
-    async test(platform) {
-      if (this.testingKeys.has(platform.key)) return;
-      this.testingKeys.add(platform.key);
-      platform.busy = true;
-      this.lastResult = `${platform.name} 测试中…`;
-      try {
-        const result = await api.post("/api/llm/test", {
-          key: platform.key, model: platform.model,
-        });
-        this.lastResult = result.ok
-          ? `${platform.name} 通了：${result.answer || "(空回答)"}`
-          : `${platform.name} 失败：${result.error}`;
-      } catch (error) {
-        this.lastResult = `${platform.name} 失败：${error.message}`;
+        this.loadError = "读取失败：" + error.message;
       } finally {
-        this.testingKeys.delete(platform.key);
-        platform.busy = false;
-        const current = this.platforms.find((row) => row.key === platform.key);
-        if (current) current.busy = false;
+        this.loading = false;
+      }
+    },
+
+    update(key, values) {
+      this.platforms.filter(p => p.key === key).forEach(p => Object.assign(p, values));
+    },
+
+    // 失焦保存紧接着点击测试时，应使用刚保存的配置。
+    save(p, write) {
+      const pending = (saves.get(p.key) || Promise.resolve()).then(async () => {
+        try {
+          const message = await write();
+          this.results[p.key] = {message};
+          return true;
+        } catch (error) {
+          this.results[p.key] = {message: "保存失败：" + error.message, error: true};
+          return false;
+        }
+      });
+      saves.set(p.key, pending);
+      pending.finally(() => {
+        if (saves.get(p.key) === pending) saves.delete(p.key);
+      });
+      return pending;
+    },
+
+    saveKey(p, token) {
+      return this.save(p, async () => {
+        const {has_key, key_masked} = await api.post("/api/llm/key", {key: p.key, token});
+        this.update(p.key, {has_key, key_masked});
+        return p.name + " 的 Key 已保存";
+      });
+    },
+
+    chooseModel(p, model) {
+      p.preset = model;
+      if (model) {
+        p.model = model;
+        this.saveModel(p);
+      }
+    },
+
+    saveModel(p) {
+      const model = p.model;
+      return this.save(p, async () => {
+        await api.post("/api/llm/model", {key: p.key, model});
+        this.platforms.filter(row => row.key === p.key).forEach(row => {
+          row.model = model || row.default_model;
+          row.preset = row.models.includes(row.model) ? row.model : "";
+        });
+        return p.name + " 的模型已保存";
+      });
+    },
+
+    saveHost(p, host) {
+      return this.save(p, async () => {
+        const result = await api.post("/api/llm/host", {key: p.key, host});
+        this.update(p.key, {endpoint: result.host || host});
+        return p.name + " 的地址已保存";
+      });
+    },
+
+    async makeCurrent(p) {
+      const pending = saves.get(p.key);
+      if (pending && !await pending) return;
+      try {
+        await api.post("/api/llm/current", {key: p.key});
+        this.platforms.forEach(row => { row.current = row.key === p.key; });
+        this.results[p.key] = {message: "当前平台：" + p.name};
+        this.$refs.list.scrollTop = 0;
+      } catch (error) {
+        this.results[p.key] = {message: "切换失败：" + error.message, error: true};
+      }
+    },
+
+    async test(p) {
+      if (this.testingKeys.has(p.key)) return;
+      this.testingKeys.add(p.key);
+      this.update(p.key, {busy: true});
+      try {
+        const pending = saves.get(p.key);
+        if (pending && !await pending) return;
+        this.results[p.key] = null;
+        const result = await api.post("/api/llm/test", {key: p.key, model: p.model});
+        this.results[p.key] = {
+          message: result.ok ? p.name + " 通了：" + (result.answer || "(空回答)")
+                             : p.name + " 失败：" + result.error,
+          error: !result.ok,
+        };
+      } catch (error) {
+        this.results[p.key] = {message: p.name + " 失败：" + error.message, error: true};
+      } finally {
+        this.testingKeys.delete(p.key);
+        this.update(p.key, {busy: false});
       }
     },
   };
