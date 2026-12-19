@@ -128,7 +128,7 @@ def test_author_from_empty_browser(case):
             assert len(reading.locator(".scene-visit").all()) == 2
             if os.environ.get("MIE_H3_ACCEPTANCE_DIR"):
                 reading.screenshot(path=str(Path(os.environ["MIE_H3_ACCEPTANCE_DIR"]) / "早餐摊梗概.png"))
-            result, _ = submit("确认剧情，自动分镜", "auto")
+            result, _ = submit("先看分镜，调整拍法", "auto")
             asset = result["json"]
             record("asset", asset)
             runtime = to_runtime(asset)
@@ -231,7 +231,7 @@ def test_author_from_empty_browser(case):
             link.click()
             check_reading(history.locator("dialog"), expected)
             history.get_by_role("button", name="关闭记录").click()
-        board, request = submit("确认剧情，自动分镜", "auto")
+        board, request = submit("先看分镜，调整拍法", "auto")
         assert request["mode"] == "outline" and request["outline"] == outline
         asset = board["json"]
         assert asset["event_locations"]["event_001"]["blocking"] == outline["scenes"][0]["blocking"]

@@ -27,7 +27,7 @@ from flask import (Flask, Response, abort, jsonify, render_template, request,
 from webapp import config
 from webapp.services import (autodraft, comfy, history, intake, library, llm,
                              models, progress, review, riskfix, runname,
-                             runner, theme, versions)
+                             runner, story_trace, theme, versions)
 
 
 def _app_version() -> str:
@@ -696,7 +696,14 @@ def create_app() -> Flask:
         return jsonify({"code": "ok", "validation": result,
                         "request_id": request_id, "revision": revision})
 
+    @app.get("/api/scripts/progress/<token>")
+    def api_script_progress(token):
+        response = jsonify(story_trace.progress(token))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.route("/api/scripts/chat", methods=["POST"])
+    @story_trace.track
     def api_script_chat():
         data = request.get_json(silent=True) or {}
         if not isinstance(data, dict):
@@ -714,19 +721,24 @@ def create_app() -> Flask:
                                             synopsis=data.get("mode") == "synopsis")
             if data.get("arrange_beats") is True and result.get("outline"):
                 from webapp.services import beat_edit
+                story_trace.record("beats")
                 try:
                     result["outline"] = beat_edit.arrange(result["outline"], data["messages"])
-                except Exception:
+                except Exception as exc:
+                    story_trace.record("beats", "error", exc=exc)
                     if any(t.get("outline", {}).get("event_beats") for t in data["messages"] if t.get("outline")):
                         return jsonify(error="无法核对改稿后的节拍，已保留上一稿。请明确需要同时或先后发生的条目。"), 400
                     result["beat_warning"] = "节拍未能自动编排，原剧情已保留，可手动并拍。"
             return jsonify(result)
         except intake.IntakeError as exc:
+            story_trace.record("chat", "error", exc=exc)
             return jsonify({"error": str(exc)}), exc.status
         except Exception as exc:  # connector failure is shown next to the composer
+            story_trace.record("chat", "error", exc=exc)
             return jsonify({"error": str(exc)}), 400
 
     @app.route("/api/scripts/review", methods=["POST"])
+    @story_trace.track
     def api_author_review():
         from webapp.services import author_review
         data = request.get_json(silent=True)
@@ -745,6 +757,10 @@ def create_app() -> Flask:
             if data.get("stage") == "camera":
                 return jsonify(author_review.camera(data.get("json"), data.get("target", ""), data.get("author_intent")))
             return jsonify(error="请选择剧情或分镜审核。"), 400
+        except author_review.ReviewIncomplete as exc:
+            story_trace.record("review", "unavailable", exc=exc)
+            return jsonify(stage="story", incomplete=True, checks=[],
+                           warning="剧情已保留，助手还没完成核对。可以重新审稿，或继续分镜。")
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
         except Exception:  # Keep provider errors and credentials out of the browser.
@@ -767,7 +783,10 @@ def create_app() -> Flask:
                                      "收到的是 %r" % mode}), 400
         try:
             if mode == "revise" and data.get("discussion") is not None:
+                from webapp.services.director import LOCKED
                 from webapp.services.story_revision import revise
+                if isinstance(data["discussion"], dict) and data["discussion"].get("edit_story"):
+                    raise ValueError(LOCKED)
                 return jsonify(revise(data.get("base_asset"),data["discussion"]))
             if mode == "outline":
                 from webapp.services.story_outline import board_inputs

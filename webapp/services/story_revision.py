@@ -101,7 +101,7 @@ def _scene(entry, roles):
             raise ValueError("请使用支持的景别。")
         place["framing"] = entry["framing"]
         place["en"] += ", " + entry["framing"].replace("_", " ")
-    outline._english_location(place["en"])
+    place["en"] = outline._english_location(place["en"], stage="revision")
     return place
 
 

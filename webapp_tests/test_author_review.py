@@ -63,6 +63,94 @@ def test_wrong_turn_and_event_are_not_accepted(monkeypatch):
         review.story(story(), history)
 
 
+def phone_history():
+    from webapp.services import material
+    text = "在吗？\n在。\n？？？"
+    lines = [dict(speaker=a, text=t) for a,t in zip("甲乙甲", text.splitlines())]
+    initial = dict(roles=[dict(name="甲"), dict(name="乙")],
+                   intent=material.merge(dict(lines=lines), [text]),
+                   events=[dict(actor=r["speaker"], text=r["text"], type="dialogue") for r in lines])
+    decision = review.confirm_reading(initial, dict(
+        event=3, source="？？？", actor="甲", type="dialogue", text="啥？"))
+    current = decision["outline"]
+    history = [dict(role="user", content="根据图片写作", image_text=text),
+               dict(role="assistant", outline=initial)]
+    for note in (decision["evidence"], "两人分屏", "取消分屏，各在自己家中。保留‘在。’"):
+        history.extend([dict(role="user", content=note), dict(role="assistant", outline=current)])
+    return current, history
+
+
+def test_marks_already_staged_as_action_ask_once_and_retain(monkeypatch):
+    _, history = phone_history()
+    initial = history[1]["outline"]
+    initial["events"][-1].update(type="action", text="愣住")
+    responses(monkeypatch, dict(checks=[dict(event=3, turn=1, evidence="？？？",
+                                            status="ask", note="是否保持无声？")]))
+    result = review.story(initial, history[:2])
+    [question] = result["checks"]
+    assert question["event"] == 3
+    decision = review.confirm_reading(initial, question["retain"])
+    assert [r["text"] for r in decision["outline"]["intent"]["lines"]] == ["在吗？", "在。"]
+    assert decision["outline"]["events"][-1]["text"] == "愣住"
+
+
+def test_review_original_and_confirmed_turns_stay_distinct(monkeypatch):
+    current, history = phone_history()
+    def check(system, data, parse):
+        a, b, c, d = data["作者要求"]
+        assert "？？？" in a["依据"].values() and "啥？" not in a["依据"].values()
+        assert history[2]["content"] in b["依据"].values()
+        assert "啥？" in b["依据"].values()
+        keys = [r["台词依据"] for r in data["当前事件表"]]
+        assert a["依据"][keys[1]] == "在。" and b["依据"][keys[2]] == "啥？"
+        def row(key, event):
+            return dict(evidence_id=key, event=event, status="ok", note="符合")
+        rows = [row(keys[0],1), row(keys[2],3), row(next(iter(c["依据"])),0), row(next(iter(d["依据"])),0)]
+        [old_key] = a["已替换标点"]
+        assert a["已替换标点"][old_key] == keys[2]
+        flagged = parse(dict(checks=[dict(row(old_key,3),status="issue",note="遗漏标点"),
+                                     dict(rows[1],status="issue",note="当前台词语气不符"),*rows[2:]]))
+        assert [c["status"] for c in flagged["checks"][:2]] == ["superseded","issue"]
+        with pytest.raises(ValueError, match=keys[2]):
+            parse(dict(checks=[rows[0],row(keys[1],3),*rows[2:]]))
+        with pytest.raises(ValueError, match=keys[2]):
+            parse(dict(checks=[rows[0], row("INVALID",3),*rows[2:]]))
+        repeated = parse(dict(checks=[rows[0],dict(rows[1], status="ask"),*rows[2:]]))
+        assert repeated["checks"][1]["status"] == "ok"
+        return parse(dict(checks=rows))
+    monkeypatch.setattr(review,"_ask",check)
+    report = review.story(current,history)
+    assert [c["turn"] for c in report["checks"]] == [1,2,3,4]
+    assert history[1]["outline"]["events"][2]["text"] == "？？？"
+    assert current["events"][2]["text"] == "啥？"
+
+
+def test_review_invalid_id_is_logged_privately_and_cannot_pass(client, monkeypatch, tmp_path):
+    import sqlite3
+    from webapp import config
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path/"settings.json")
+    rows = [dict(evidence_id="untrusted text", event=1, status="ok", note="保留")]
+    seen = responses(monkeypatch, dict(checks=rows))
+    history = [dict(role="user", content="私人剧情"),dict(role="assistant",outline=story())]
+    result = client.post("/api/scripts/review", json=dict(stage="story", outline=story(), messages=history))
+    assert len(seen) == 3
+    assert result.json["incomplete"] and "编号" not in result.json["warning"]
+    assert result.json["trace_id"] == result.headers["X-Story-Trace"]
+    with sqlite3.connect(tmp_path/"story-diagnostics.sqlite3") as db:
+        logs = db.execute("select event,detail from story_steps where trace=?", (result.json["trace_id"],)).fetchall()
+    assert "invalid_reference" in str(logs)
+    assert "私人剧情" not in str(logs) and "untrusted text" not in str(logs)
+
+
+def test_issue_without_an_edit_does_not_discard_the_review(monkeypatch):
+    seen = responses(monkeypatch, dict(checks=[
+        dict(turn=1, event=1, evidence="微笑", status="issue", repair="action", note="没有微笑")]))
+    result = review.story(story(), [dict(role="user", content="甲微笑"), dict(role="assistant")])
+    assert len(seen) == 1
+    [issue] = result["checks"]
+    assert issue["status"] == "issue" and not issue["fix"] and not issue.get("repair")
+
+
 def test_small_patch_keeps_line_and_original(client, monkeypatch):
     original = story()
     responses(monkeypatch, dict(changes=[dict(event=1, op="delete"),

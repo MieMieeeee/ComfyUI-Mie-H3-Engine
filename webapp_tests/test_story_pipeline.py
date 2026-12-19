@@ -464,6 +464,87 @@ def test_position_repair_does_not_redraft_accepted_location():
         )
 
 
+def test_position_changes_are_keyed_by_existing_place_not_order():
+    roles = [{"name": "甲"}, {"name": "乙"}]
+    places = [{"name":"家", "en":"Home", "blocking":{"甲":"左"}},
+              {"name":"店", "en":"Shop", "blocking":{"乙":"右"}}]
+    patch = {"店":{"blocking":{"乙":"门口"}}}
+    updated = story_outline._position_patch(places, patch, roles)
+    assert updated[0] == places[0] and updated[1]["blocking"] == {"乙":"门口"}
+    assert story_outline._position_patch(places, updated[::-1], roles) == updated
+    with pytest.raises(ValueError):
+        story_outline._position_patch(places, {"别处":patch["店"]}, roles)
+
+
+@pytest.mark.parametrize("extra", [
+    {"issue":"", "scenes":[{"name":"新家", "blocking":{"妻子":"左"}}]},
+    {"issue":"", "scenes":[{"name":"家"}, {"name":"新家"}]},
+    {"issue":"", "positions":{"家":{"blocking":{"陌生人":"右"}}}},
+    {"scenes":[{"name":"新家"}]},
+])
+def test_image_audit_cannot_discard_valid_story(client, monkeypatch, tmp_path, extra):
+    import sqlite3
+    from webapp import config
+    from webapp.services import intake
+
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    trace = "ef" * 16
+    actors = ["妻子", "丈夫", "妻子"]
+    place = {"name":"家", "en":"Home", "blocking":{"妻子":"左", "丈夫":"右"}}
+    events = [line(a, t) for a, t in zip(actors, LINES)]
+    raw = {"lines":[dict(speaker=a, text=t) for a,t in zip(actors, LINES)],
+           "directives":[], "mentioned":[], "question":""}
+    replies = iter([{"roles":[{"name":n} for n in actors[:2]], "setting":"家", "scenes":[place]},
+                    {"events":events}, extra])
+
+    class Model:
+        def invoke(self, *args, **kwargs):
+            return json.dumps(next(replies))
+
+    monkeypatch.setattr(intake, "_connector", Model)
+    turn = dict(role="user", content="请根据这张素材图写作。", image_text=SOURCE,
+                reading=material.merge(raw, [SOURCE]))
+    response = client.post("/api/scripts/chat", json=dict(
+        mode="synopsis", trace_id=trace, messages=[turn]))
+    assert response.status_code == 200, response.json
+    assert response.json["outline"]["scenes"] == [place]
+    assert response.json["outline"]["events"] == events
+    assert "站位" in response.json["review_warning"]
+    assert response.headers["X-Story-Trace"] == trace
+    assert client.get("/api/scripts/progress/" + trace).json == {"stage":"audit", "attempt":1}
+    assert client.get("/api/scripts/progress/" + "ab"*16).json == {}
+    with sqlite3.connect(tmp_path / "story-diagnostics.sqlite3") as db:
+        steps = db.execute("SELECT stage,event,detail FROM story_steps WHERE trace=?", (trace,)).fetchall()
+    assert [s for s,e,_ in steps if e == "start"] == ["request","cast","events","audit"]
+    assert any(e == "ignored" for _,e,_ in steps)
+    assert "走地鸡" not in str(steps) and "新家" not in str(steps)
+
+
+def test_invalid_speech_cue_reports_event_number_and_field():
+    events = [line("甲", "在吗？"), dict(line("乙", "在。"), during={"text":"微笑", "en":"微笑"})]
+    roles = [{"name":"甲", "presence":"on_screen"}, {"name":"乙", "presence":"on_screen"}]
+    with pytest.raises(ValueError, match=r"第 2 条的 during\.en"):
+        story_outline._events(events, roles)
+
+
+def test_story_trace_on_error_keeps_raw_message_out_of_logs(client, tmp_path, monkeypatch):
+    import sqlite3
+    from webapp import config
+    from webapp.services import intake
+
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    trace = "45"*16
+    def fail(*args, **kwargs):
+        raise ValueError("私人对话" + trace)
+    monkeypatch.setattr(intake, "storyboard_chat", fail)
+    response = client.post("/api/scripts/chat", json=dict(mode="synopsis",trace_id=trace))
+    assert response.status_code == 400 and response.json["trace_id"] == trace
+    with sqlite3.connect(tmp_path / "story-diagnostics.sqlite3") as db:
+        steps = db.execute("SELECT event,detail FROM story_steps WHERE trace=?", (trace,)).fetchall()
+    assert steps[-1][0] == "failed" and "ValueError" in str(steps)
+    assert "私人对话" not in str(steps)
+
+
 def test_recursive_question_can_be_asked_to_different_people():
     from webapp.services import material
 

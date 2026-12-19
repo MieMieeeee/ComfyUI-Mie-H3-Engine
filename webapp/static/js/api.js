@@ -31,6 +31,7 @@ const api = {
       // The status travels with the message: a refusal (409) is not a
       // failure, and the page says so differently.
       error.status = response.status;
+      if (data.trace_id) error.traceId = data.trace_id;
       throw error;
     }
     return data;

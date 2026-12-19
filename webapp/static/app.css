@@ -624,7 +624,35 @@ textarea.input.code {
 .script-conversation > .card-head h2 { margin: 0; }
 .script-delivery.delivery-clear { background: var(--bg-input); border-color: var(--border-default); }
 .delivery-clear > strong { color: var(--theme-accent-400); }
-.writer-stage { margin-inline: 12px auto; color: var(--text-secondary); font-size: 13px; }
+.writer-steps {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
+  margin: 14px 0 0; padding: 5px; border-radius: 13px; background: var(--bg-input);
+}
+.writer-steps > div {
+  display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-radius: 9px;
+  border: 1px solid transparent; color: var(--text-secondary);
+}
+.writer-steps strong { font-size: 17px; }
+.writer-steps small { display: block; margin-top: 3px; font-size: 13px; }
+.writer-steps .btn { margin-left: auto; flex: none; }
+.step-index {
+  display: grid; place-items: center; width: 32px; height: 32px; flex: none;
+  border: 1px solid var(--border-default); border-radius: 50%; font-size: 17px; font-weight: 700;
+}
+.step-option { font-size: 12px; margin-left: 5px; border: 1px solid currentColor; padding: 1px 6px; border-radius: 5px; }
+.writer-steps [aria-current="step"] {
+  background: color-mix(in srgb, var(--theme-accent-400) 15%, var(--bg-card));
+  color: var(--text-primary); border-color: var(--theme-accent-400);
+}
+.writer-steps [aria-current="step"] .step-index { background: var(--theme-accent-400); color: var(--bg-input); }
+.script-name-row, .script-name-row label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.script-chat-preview .script-name-row { margin-bottom: 14px; }
+.writer-steps { scroll-margin-top: 20px; }
+.script-name-row label { flex: 1 1 220px; min-width: 0; font-size: 13px; color: var(--text-secondary); }
+.script-name-row .writing-title { min-width: 90px; max-width: 100%; }
+.story-actions p { margin: 8px 0; }
+.story-actions .panel-head-actions { flex-wrap: wrap; justify-content: flex-end; }
+.story-actions .btn, .script-chat-compose button[type=submit] { min-height: 38px; padding-inline: 16px; font-size: 14px; }
 .version-link {
   width: 100%; display: flex; align-items: baseline; gap: .65em; padding: 8px 6px;
   cursor: pointer; border: 0; border-radius: 6px; color: inherit; background: transparent; font: inherit;
@@ -646,6 +674,8 @@ textarea.input.code {
 .writer-jump.btn { display: none; }
 .story-title span { font-size: 13px; }
 .story-delta { margin: 12px 0 18px; padding: 10px 12px; border-radius: 7px; background: var(--bg-input); max-height: 34vh; overflow-y: auto; }
+.delta-change { margin-top: 12px; overflow-wrap: anywhere; }
+.delta-pair { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
 .delta-row { border-left: 2px solid; padding: 4px 10px; margin-top: 8px; }
 .delta-row.was { border-color: var(--color-warning); color: var(--text-secondary); }
 .delta-row.now { border-color: var(--theme-accent-400); }
@@ -662,6 +692,13 @@ textarea.input.code {
 .composer-label { display: block; margin: 12px 0 8px; }
 .writing-dialog textarea { resize: vertical; min-height: 100px; width: 100%; }
 .script-chat-compose .panel-head-actions button[type=submit] { margin-left: auto; }
+.story-progress { margin-top: 12px; padding: 12px 14px; border-radius: 8px; background: var(--bg-input); }
+.story-progress > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.story-progress .muted { font-variant-numeric: tabular-nums; }
+.story-progress ol { display: grid; grid-template-columns: repeat(4,1fr); gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
+.story-progress li { border-top: 3px solid var(--border-default); padding-top: 5px; font-size: 13px; color: var(--text-secondary); }
+.story-progress .past { border-color: color-mix(in srgb, var(--theme-accent-400) 48%, transparent); }
+.story-progress [aria-current] { border-color: currentColor; color: var(--theme-accent-400); font-weight: bold; }
 .writer-progress {
   position: fixed; z-index: 45; top: 14px; left: 50%; transform: translateX(-50%);
   display: flex; align-items: center; gap: 10px; width: max-content; max-width: 94vw;
@@ -669,6 +706,8 @@ textarea.input.code {
   background: var(--bg-input); color: var(--text-primary); box-shadow: 0 6px 22px #0004; pointer-events: none;
 }
 .writer-spinner { width: 16px; height: 16px; border: 2px solid var(--theme-accent-400); border-right-color: transparent; border-radius: 50%; }
+.writing-desk .btn[aria-busy="true"] { opacity: 1; cursor: progress; }
+.writing-desk .btn .writer-spinner { display: inline-block; vertical-align: middle; border-color: currentColor transparent currentColor currentColor; margin-right: 4px; }
 @media (prefers-reduced-motion: no-preference) { .writer-spinner { animation: writer-spin .8s linear infinite; } }
 @keyframes writer-spin { to { transform: rotate(1turn); } }
 .writing-desk .writer-source {
@@ -676,12 +715,22 @@ textarea.input.code {
   background: color-mix(in srgb, var(--bg-input) 84%, #000);
 }
 .writing-desk :is(.writing-synopsis,.script-chat-preview) {
-  border-radius: 12px; padding: clamp(13px,1.5vw,24px);
+  --panel-pad: clamp(13px,1.5vw,24px);
+  border-radius: 12px; padding: var(--panel-pad);
   background: color-mix(in srgb, var(--bg-card) 96%, #fff);
   border: 1px solid var(--border-default);
 }
 .writing-desk .story-title h3, .writing-desk .writing-dialog h3 { font-size: 19px; line-height: 1.35; }
 .writing-desk .writer-original summary { font-size: 17px; }
+.writing-desk .writer-heading {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px 16px;
+  margin: calc(-1 * var(--panel-pad, 16px)) calc(-1 * var(--panel-pad, 16px)) 16px;
+  background: color-mix(in srgb, var(--theme-accent-400) 11%, var(--bg-card));
+  border-radius: 11px 11px 0 0;
+}
+.writing-desk .writer-heading, .writing-desk .writer-heading h3 { font-size: 19px; line-height: 1.35; }
+.writing-desk .writer-heading h3 { margin: 0; }
+.writing-desk .writer-heading > span { color: var(--theme-accent-400); font-size: 13px; margin-left: auto; }
 .writing-desk .writer-source p { font-size: 14px; }
 .writing-desk .scene-title { font-size: 16px; }
 .writing-desk .outline-reading td { font-size: 14px; line-height: 1.75; }
@@ -745,7 +794,6 @@ textarea.input.code {
   .script-conversation .scene-title small { flex: none; }
   .script-conversation > .card-head { gap: 8px; }
   .script-conversation > .card-head h2 { font-size: 18px; }
-  .script-conversation .writer-stage { margin-left: auto; margin-right: 0; }
 }
 
 .production-picker { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }

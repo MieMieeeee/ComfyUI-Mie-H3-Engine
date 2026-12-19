@@ -968,6 +968,18 @@ function scriptsPage() {
 
     saveBusy: false,
 
+    async persistScript(json, note, createOnly) {
+      const body = {json, note};
+      if (createOnly) body.on_exists = "create";
+      let response = await this.intakePost("/api/scripts", body);
+      if (response.status === 409 && response.data.code === "exists") {
+        if (!window.confirm(`${response.data.error}\n\n保存为该剧本的新版本？取消后可以修改名字另存。`)) return null;
+        response = await this.intakePost("/api/scripts", { ...body, on_exists: "replace" });
+      }
+      if (response.status !== 200) throw new Error(response.data.error || "剧本保存失败");
+      return response.data;
+    },
+
     async save() {
       if (!this.model || this.saveBusy) return false;
       if (this.tab === "json" && !this.trySyncJson()) return false;
@@ -975,19 +987,9 @@ function scriptsPage() {
       this.saveBusy = true;
       try {
         const json = this.buildPayload();
-        const body = { json, note: this.changeNote || "手工修改" };
-        if (!previousName || json.name !== previousName) body.on_exists = "create";
-        let response = await this.intakePost("/api/scripts", body);
-        if (response.status === 409 && response.data.code === "exists") {
-          if (!window.confirm(`${response.data.error}\n\n保存为该剧本的新版本？取消后可以修改名字另存。`)) {
-            return false;
-          }
-          response = await this.intakePost("/api/scripts", { ...body, on_exists: "replace" });
-        }
-        if (response.status !== 200) {
-          throw new Error(response.data.error || "剧本保存失败");
-        }
-        const result = response.data;
+        const result = await this.persistScript(json, this.changeNote || "手工修改",
+          !previousName || json.name !== previousName);
+        if (!result) return false;
         this.selected = result.name;
         this.okMessage = `已保存：${result.name}（${result.status}）`;
         if (result.content_version) {

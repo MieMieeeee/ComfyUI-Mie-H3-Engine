@@ -7,6 +7,8 @@ import unicodedata
 from collections import Counter
 from copy import deepcopy
 
+from webapp.services import story_trace
+
 _READ = """你是剧本素材分析员。输入是待分析的资料。只交精简 JSON，先理解再摘录，不续写。
 先独立还原对话，再提取导演要求。第一句之后出现“我跟某人说”时，必须分别检验作者在讲自己的经历、首句人物在转述经历两种读法。用实际追问、否定或复述首句用词的证据核对原说话人，不能用就近出现的人名决定下一轮。若无法排除两种读法，仍拆出最可能的逐轮台词并把备选放入 question，不可把可能的问答整段标成同一人的长句。只有作者指定由一人复述时才按整段转述处理。
 依次返回以下字段
@@ -139,6 +141,22 @@ def _span(value, sources, *, punctuation=False):
     return hits[0] if len(hits) == 1 else None
 
 
+def _punctuation_only(text):
+    return all(c.isspace() or unicodedata.category(c).startswith("P") for c in text)
+
+
+def _replacement_quote(original, value, sources):
+    """Only discard a copied, punctuation-only cue on an explicit replacement."""
+    if not _punctuation_only(original):
+        return None
+    if not value.startswith(original):
+        return None
+    quote = value[len(original):].strip()
+    if quote and any(c.isalnum() for c in quote) and any(quote in s for s in sources):
+        return quote
+    return None
+
+
 def merge(raw, sources, prior=None):
     if not isinstance(raw, dict):
         raise ValueError("素材理解须返回 JSON 对象。")
@@ -221,6 +239,10 @@ def merge(raw, sources, prior=None):
                 # OCR breaks may divide one sentence. Return the actual span,
                 # never an approximation produced by the model.
                 match = _span(value, sources, punctuation=field == "directives")
+                if not match and rid and field == "lines" and not split:
+                    match = _replacement_quote(originals[rid], value, sources)
+                    if match:
+                        story_trace.record("understand", "restored_quote")
                 if not match:
                     raise ValueError(
                         f"{key} 必须逐字摘录本轮原文，不改标点。请核对：{value[:60]}"
@@ -243,6 +265,9 @@ def merge(raw, sources, prior=None):
                 rows.insert(rows.index(tails.get(rid, previous[rid])) + 1, fragment)
                 tails[rid] = fragment
             elif rid:
+                if field == "lines" and _punctuation_only(originals[rid]) and not _punctuation_only(row["text"]):
+                    # The previous suggestion was for a silent punctuation cue.
+                    row.setdefault("delivery", "")
                 if field == "directives":
                     # The old quote may include a superseded action. Only expose
                     # the new sourced text downstream; keep history on the old turn.
@@ -273,7 +298,22 @@ def merge(raw, sources, prior=None):
     return checked(data)
 
 
-def interpret(connector, text, image_text="", style=None, prior=None):
+def _check_bubbles(bubbles, lines):
+    """Opaque sender IDs and role names must describe the same grouping."""
+    if len(lines) != len(bubbles):
+        raise ValueError("每条气泡对应一条原话，纯标点也须单列。")
+    owners, senders = {}, {}
+    for n, (b, line) in enumerate(zip(bubbles, lines), 1):
+        sender, who = b["sender"], line["speaker"]
+        if line["text"] != " ".join(b["text"].splitlines()):
+            raise ValueError(f"第 {n} 条请逐字摘录该气泡正文。")
+        owner = owners.setdefault(sender, who)
+        if owner != who or senders.setdefault(who, sender) != sender:
+            story_trace.record("understand", "sender_conflict", bubble=n)
+            raise ValueError(f"请按气泡的 sender 分组。第 {n} 条与相同代号的气泡属于同一人，不同代号必须分开。")
+
+
+def interpret(connector, text, image_text="", style=None, prior=None, *, entries=None, bubbles=None):
     from .autodraft import _json_object
 
     style = style or {}
@@ -308,13 +348,30 @@ def interpret(connector, text, image_text="", style=None, prior=None):
                 return merge({"lines": lines, "directives": []}, sources)
     if prior:
         payload["当前有效清单"] = checked(prior)
+        if entries:
+            payload["当前剧情条目"] = entries
+    if bubbles:
+        payload["图片气泡"] = bubbles
+        story_trace.record("understand", "bubbles", count=len(bubbles),
+                           senders=len({b["sender"] for b in bubbles}))
     messages = [
         {
             "role": "system",
             "content": _READ
+            + ("\n图片气泡和图片原文是同一素材。sender 仅用于分组，speaker 和 listener 用中文剧情身份（如提问者、回应者），不要直接填写字母代号。"
+               "不根据语气推翻发送者。逐个气泡依序写入 lines，纯标点也保留发送者。"
+               if bubbles else "")
             + (
                 "\n"
                 + _DELTA
+                + "作者所说的第几条指当前剧情条目中的幕和条，不是发言编号。先根据该条人物和表演定位对应原话。"
+                "区分在条目内加对白与在条目之后另加对白。给某条单人动作配台词时，除非作者点名更换说话人，"
+                "通常沿用当前人物。若是尚未确认的纯标点反应，归属以原发言表中的发送者为准，不能延续初稿错配。对此类定位要求用 speech 保存作者原文依据。"
+                "若原素材的纯标点回复已演为无声动作，作者为这个反应补上台词时，用 replace 指向原标点行，"
+                "text 只摘录本轮实际要说的话，不把旧标点拼在新台词前后。delivery 只填说话语气，不沿用无声动作描述。"
+                "条目上的候选标点来自原话顺序。核实它是否对应此反应。若对应，即使人物不同也必须用 replace 替换其 id，"
+                "除非作者明确指定换人，否则沿用该回复的原发送者。不能既保留该标点又追加一条新发言。"
+                "若是独立新增发言则另列一条，不替换无关原话。"
                 + "若原先误把多人对话识别成一条，拆出的每条都填相同的 replace 旧编号，逐字引用旧台词中的连续原话，别把叙述标记当台词。"
                 if prior
                 else ""
@@ -323,24 +380,46 @@ def interpret(connector, text, image_text="", style=None, prior=None):
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     for attempt in range(2):
+        story_trace.record("understand", attempt=attempt+1, revision=bool(prior))
         raw = connector.invoke(messages, temperature=0.2, max_tokens=2200)
         try:
             data = _json_object(raw)
-            return merge(data, sources, prior)
+            merged = merge(data, sources, prior)
+            if bubbles and not prior and payload["演法"] in ("auto", "dialogue", "scene") and not merged["directives"]:
+                _check_bubbles(bubbles, merged["lines"])
+            story_trace.record("understand", "validated", attempt=attempt+1,
+                               lines=len(merged["lines"]), directives=len(merged["directives"]))
+            return merged
         except ValueError as exc:
+            story_trace.record("understand", "error" if attempt else "retry", attempt=attempt+1, exc=exc)
             if attempt:
                 raise ValueError(
-                    "素材理解未能核对原文，已保留输入。" + str(exc)
+                    "助手没能从修改意见中准确区分原文和新要求。当前稿和输入已保留，请重试。"
+                    if prior else "助手没能准确核对素材原文。输入已保留，请重试。"
                 ) from exc
             messages.extend(
                 [
                     {"role": "assistant", "content": str(raw)[:4500]},
                     {
                         "role": "user",
-                        "content": str(exc) + " 请重新阅读，只返回完整的本轮增量。",
+                        "content": str(exc) + " 请重新阅读，只返回完整的本轮增量。"
+                        + ("新台词只取本轮连续原话。旧内容通过 replace 编号定位，禁止把旧内容和新台词拼成一句。"
+                           if prior else ""),
                     },
                 ]
             )
+
+
+def check_replies(lines, events):
+    """A pending reaction belongs to the sender even before its delivery is chosen."""
+    cues = Counter((r["speaker"], r["text"]) for r in lines if _punctuation_only(r["text"]))
+    if not cues:
+        return
+    actual = Counter((e["actor"], e["text"]) for e in events if e["type"] == "dialogue")
+    if cues - actual:
+        who, text = next(iter(cues - actual))
+        story_trace.record("events", "missing_reaction")
+        raise ValueError(f"请保留{who}的「{text}」为本人独立的待确认 dialogue，不要改成动作或交给其他人物。")
 
 
 def check_locks(reading, events):
@@ -432,6 +511,21 @@ def coverage(rows, events):
             )
         )
     return audit
+
+
+def annotate_cues(entries, lines, events):
+    """Offer a unique in-order cue to the reader, never infer the author's edit."""
+    audit = coverage(lines, events)
+    for i, row in enumerate(audit):
+        if row["event"] or not _punctuation_only(row["text"]):
+            continue
+        left = audit[i-1]["event"] if i else 0
+        right = audit[i+1]["event"] if i+1 < len(audit) else len(events)+1
+        if (i and not left) or right != left + 2 or events[left]["type"] != "action":
+            continue
+        for entry in entries:
+            if entry["事件"] == left + 1:
+                entry["候选标点"] = {"id": row["id"], "text": row["text"]}
 
 
 def event_cuts(rows, points):

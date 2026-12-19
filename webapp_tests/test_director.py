@@ -107,7 +107,7 @@ def test_story_request_prompts_unlock_in_one_call(monkeypatch):
             calls.append(messages)
             return '{"blocked":"story"}'
     monkeypatch.setattr(autodraft, "_connector", Connector)
-    with pytest.raises(ValueError, match="允许修改剧情"):
+    with pytest.raises(ValueError, match="返回剧情"):
         story_revision.revise(phone_call(), {"instruction":"把最后一句改成再见"})
     assert len(calls) == 1
 

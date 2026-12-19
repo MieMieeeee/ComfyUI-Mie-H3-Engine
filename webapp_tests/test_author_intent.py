@@ -109,6 +109,70 @@ def test_malformed_understanding_never_relabels_quotes():
         material.interpret(c, "小明问我是谁")
 
 
+def test_chat_image_tracks_senders_including_punctuation(monkeypatch):
+    from webapp.services import story_outline
+    monkeypatch.setattr(story_outline, "check_image_data_url", lambda _: None)
+    bubbles = [dict(sender=s, text=t) for s, t in zip("ABBA", ["真的？", "真的", "还有呢", "？ ？ ？"])]
+    def reading(speakers):
+        return dict(lines=[dict(speaker=s, text=b["text"]) for s,b in zip(speakers,bubbles)])
+    model = Model(dict(bubbles=bubbles), reading("甲乙乙乙"), reading("甲乙乙甲"))
+    model.invoke = lambda messages, **kw: json.dumps(next(model.outputs))
+    result = story_outline.understand(model, [dict(content="按图写作")], "image")
+    assert result["image_text"] == "真的？\n真的\n还有呢\n？ ？ ？"
+    assert [r["speaker"] for r in result["material"]["lines"]] == list("甲乙乙甲")
+
+
+def test_reaction_owner_and_pending_marks_checked_before_first_draft():
+    rows = [dict(speaker="甲", text="真的？"), dict(speaker="乙", text="嗯"), dict(speaker="甲", text="？？？")]
+    events = [dict(type="dialogue", actor=r["speaker"], text=r["text"]) for r in rows]
+    material.check_replies(rows, events)
+    for wrong in [dict(type="action", actor="乙", text="困惑"), dict(events[-1], actor="乙")]:
+        with pytest.raises(ValueError, match="甲"):
+            material.check_replies(rows, events[:-1] + [wrong])
+
+
+def test_edit_spoken_reaction_uses_current_quote_not_old_marks():
+    before = material.merge(dict(lines=[dict(speaker="乙", text="？ ？ ？")]), ["？ ？ ？"])
+    edit = "在第4条加一句对白：哈？"
+    line = dict(speaker="乙", replace="l1", text="？ ？ ？ 哈？")
+    result = material.interpret(Model(dict(lines=[line])), edit, prior=before)
+    assert [(r["id"], r["text"]) for r in result["lines"]] == [("l1", "哈？")]
+    assert before["lines"][0]["text"] == "？ ？ ？"
+    # An explicitly quoted combination is authoritative. Never guess a new
+    # quote for an unassigned line, or silently choose a different word.
+    assert material.merge(dict(lines=[line]), [line["text"]], before)["lines"][0]["text"] == line["text"]
+    for bad in (dict(line, text="？ ？ ？ 啥？"), dict(line, replace=None)):
+        with pytest.raises(ValueError):
+            material.merge(dict(lines=[bad]), [edit], before)
+
+
+def test_revision_reader_sees_actual_action_and_retries_unsourced_line():
+    from webapp.services import story_outline
+    prior = material.merge(dict(lines=[dict(speaker="甲", text="……")]), ["……"])
+    outline = dict(roles=[dict(name="甲")], intent=prior,
+                   events=[dict(actor="甲", type="action", text="愣住")])
+    c = Model(dict(lines=[dict(speaker="甲", text="…… 什么？")]),
+              dict(lines=[dict(speaker="甲", replace="l1", text="什么？")]))
+    result = story_outline.understand(c, [dict(content="……"), dict(outline=outline),
+                                          dict(content="第1条加一句：什么？")])
+    assert c.calls[0][0]["当前剧情条目"][0]["内容"] == "愣住"
+    assert c.calls[0][0]["当前剧情条目"][0]["候选标点"] == dict(id="l1", text="……")
+    assert result["material"]["lines"][0]["text"] == "什么？"
+
+
+def test_mark_candidate_is_context_only_and_requires_one_action_between_quotes():
+    lines = material.merge(dict(lines=[dict(speaker="甲", text=t)
+                                       for t in ("喂", "？？？", "在吗")]), ["喂？？？在吗"])["lines"]
+    action = dict(actor="乙", type="action", text="皱眉")
+    for gap in ([], [action], [action, action]):
+        events = [dict(actor="甲", type="dialogue", text="喂"), *gap,
+                  dict(actor="甲", type="dialogue", text="在吗")]
+        entries = [{"事件": i+1} for i in range(len(events))]
+        material.annotate_cues(entries, lines, events)
+        assert [row["事件"] for row in entries if "候选标点" in row] == ([2] if len(gap) == 1 else [])
+    assert lines[1]["speaker"] == "甲" and lines[1]["text"] == "？？？"
+
+
 def test_net_floor_does_not_shorten_other_shots():
     board = {
         "timing_mode": "net_v1",

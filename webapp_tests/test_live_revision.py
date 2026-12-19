@@ -68,21 +68,34 @@ def test_discussion_to_application(case, tmp_path):
 
         composer.fill(first)
         submit("生成剧情", "chat", "outline")
-        base, _ = submit("确认剧情，自动分镜", "auto", "first")
+        base, _ = submit("先看分镜，调整拍法", "auto", "first")
         if case == "call":
             composer.fill("只增加镜头调度，第二句中近景，第三、四句特写。保留四句原话，人物和场景完全不变。")
             cuts, _ = submit("生成修改建议", "auto", "camera")
             assert lines(cuts["json"]) == lines(base["json"])
             assert any(s.get("camera_cuts") for s in cuts["json"]["shots"])
             button("采纳修改").click()
-        page.get_by_label("允许修改剧情").check()
-        for n, turn in enumerate(changes):
+        button("返回剧情").click()
+        story_change = {"call": "改为两人在各自家中手持手机打电话。最后一句人物A先愣住再回应。保留四句原话。",
+                        "questions": changes[-1], "benz": changes[0]}[case]
+        composer.fill(story_change)
+        submit("修改剧情", "chat", "story-change")
+        changed, _ = submit("先看分镜，调整拍法", "auto", "rebuilt")
+        assert lines(changed["json"]) == lines(base["json"])
+        camera_changes = {
+            "call": ["先单拍人物A说第一句，再单拍人物B说第二、三句。",
+                     "最后一句才用叠化进入左右分屏，左侧人物B，右侧人物A。只调整画面，表演不变。"],
+            "benz": [changes[-1]], "questions": ["只把第三句提问切为特写。"],
+        }[case]
+        for n, turn in enumerate(camera_changes):
             composer.fill(turn)
             submit("先讨论", "chat", f"talk{n}")
         page.reload(wait_until="networkidle")
-        page.get_by_label("允许修改剧情").check()
         result, req = submit("生成修改建议", "auto", "revised")
-        assert len(req["discussion"]["turns"]) == len(changes) * 2
+        assert len(req["discussion"]["turns"]) == len(camera_changes) * 2
+        if case == "call":
+            composer.fill("保持已有分屏和切镜，只在第三句前切为特写。")
+            result, _ = submit("生成修改建议", "auto", "insert")
         asset = result["json"]
         assert lines(asset) == lines(base["json"])
         events = [e for s in asset["shots"] for e in s["events"]]
@@ -108,9 +121,9 @@ def test_discussion_to_application(case, tmp_path):
             assert any(c["framing"] == "close_up" for s in asset["shots"] for c in s.get("camera_cuts", []))
         if case == "questions":
             assert len(lines(asset)) == 5 and len(actions) == 5 and "哈欠" in actions[2]["text"]
-            before = [e for s in base["json"]["shots"] for e in s["events"] if e["type"] == "action"]
-            assert actions[:2] + actions[3:] == before[:2] + before[3:]
-        page.locator(".writing-review").screenshot(path=dest / f"{case}-diff.png")
+            before = [e for s in changed["json"]["shots"] for e in s["events"] if e["type"] == "action"]
+            assert actions == before
+        page.locator(".script-chat-preview .writing-review").screenshot(path=dest / f"{case}-diff.png")
         button("采纳修改").click()
         name = "讨论验收-" + case
         page.get_by_label("剧本名称", exact=True).fill(name)

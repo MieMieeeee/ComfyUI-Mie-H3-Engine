@@ -144,12 +144,24 @@ def test_custom_history_round_trip(context):
 
 def test_indexed_evidence_is_recovered_only_from_the_right_turn(monkeypatch):
     from webapp.services import author_review
-    from test_author_review import responses, story
-    history = [dict(role="user", content="点头。说原话。"), dict(role="assistant", outline=story())]
-    row = dict(turn=1, event=1, status="ok", note="保留原话", evidence_id="1-2")
-    replies = responses(monkeypatch, dict(checks=[dict(row, evidence_id="2-1")]), dict(checks=[row]))
+    from test_author_review import story
+    import json
+
+    history = [dict(role="user", content="点头。"), dict(role="assistant", outline=story()),
+               dict(role="user", content="说原话。"), dict(role="assistant", outline=story())]
+    replies = []
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            groups = json.loads(messages[1]["content"])["作者要求"]
+            a, b = [g["要求"] for g in groups]
+            replies.append(messages[-1]["content"])
+            return json.dumps(dict(checks=[
+                dict(event=1, status="ok", note="动作", evidence_id=a),
+                dict(event=2, status="ok", note="保留原话", evidence_id=b if len(replies)>1 else "2-1")]))
+    monkeypatch.setattr(author_review.autodraft,"_connector",Connector)
     report = author_review.story(story(), history)
-    assert len(replies)==2 and report["checks"][0]["evidence"]=="说原话。"
+    assert len(replies)==2 and report["checks"][1]["evidence_id"] in replies[1]
+    assert [(r["turn"],r["evidence"]) for r in report["checks"]] == [(1,"点头。"),(2,"说原话。")]
 
 
 def test_arranger_retries_wrong_speaker_timing(monkeypatch):

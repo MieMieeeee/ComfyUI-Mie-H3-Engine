@@ -64,7 +64,7 @@ SYSTEM += CONNECTION_RULES + """
 修改与上一镜的连接用 connections 数组，例如 {"connections":[{"shot":2,"connection":{"mode":"audio_only","reason":"画面换场，继续上一镜的旁白。"}}]}。
 只填要修改的镜号，首镜不能指定。拆合分镜时用新镜号。修改连接不改剧情、时长和镜内景别。"""
 
-LOCKED = "剧情已锁定。要修改人物、场景、动作或对白，请勾选「允许修改剧情」再提交。"
+LOCKED = "设计拍法时剧情已锁定。要改人物、场景、动作或对白，请点击「返回剧情」修改。"
 
 
 def _entries(items, key, value, allowed):

@@ -60,6 +60,53 @@ def board(lines):
     }
 
 
+def test_cached_phone_outline_fits_after_craft_tags_cast(monkeypatch, tmp_path):
+    from webapp import config
+
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    raw = "Split screen: Character 1 holds a phone in a cozy left living room, Character 2 holds a phone in the right living room."
+    assert len(raw) == 119 and len(contract.character_refs(raw)) == 123
+    scene = dict(name="两家客厅分屏", en=raw, blocking={"人物A":"左侧", "人物B":"右侧"})
+    src = board([a, b, c, d])
+    events = [dict(actor=names[int(e["character"][-1])-1], type="dialogue", text=e["text"])
+              for e in src["shots"][0]["events"]]
+    draft = dict(roles=roles, scenes=[scene], events=events)
+    confirmed = story_outline.board_inputs(draft)
+    src["event_locations"] = confirmed["event_locations"]
+    result = contract.validate_v2(contract.tag_cast(src))
+    en = result["event_locations"]["event_001"]["en"]
+    assert all(cue in en for cue in ("Split screen", "<Character 1>", "<Character 2>", "left", "right"))
+    assert scene["en"] == raw
+    assert story_outline._complete_declarations(None, [scene], roles, {})[0]["en"] == en
+
+    class Shorten:
+        def invoke(self, messages, **kwargs):
+            missing = json.loads(messages[1]["content"])["待修字段"]
+            assert list(missing["两家客厅分屏"]) == ["en"]
+            return json.dumps({"fields":{"两家客厅分屏":{"en":"Split screen: Character 1 left, Character 2 right, phones in living rooms at dusk."}}})
+
+    monkeypatch.setattr(autodraft, "_connector", Shorten)
+    scene["en"] = "Split screen: Character 1 left living room,Character 2 right living room,both holding phones up,evening,fixed wide shot"
+    restored = story_outline.board_inputs(draft)
+    location = restored["event_locations"]["event_001"]
+    assert "fixed camera" in location["en"] and "wide shot" in location["en"]
+    assert len(location["en"]) <= 120 and location["blocking"] == scene["blocking"]
+    assert confirmed["events"] == restored["events"]
+    unchanged = copy.deepcopy(draft)
+    monkeypatch.setattr(Shorten, "invoke", lambda *args, **kwargs: "{}")
+    with pytest.raises(ValueError, match="两家客厅分屏.*剧情已保留"):
+        story_outline.board_inputs(draft)
+    assert draft == unchanged
+
+
+def test_revision_keeps_normalized_location_after_adding_layout():
+    place = story_revision._scene(dict(name="客厅", en="The warmly lit living room with a window on the left and a wooden shelf near the door in the background",
+                                       blocking={"人物A":"左", "人物B":"右"}, split={"left":"人物A","right":"人物B"},
+                                       framing="medium_shot"), roles)
+    assert place["en"].startswith("Split screen") and place["en"].endswith("medium shot")
+    assert len(place["en"]) <= 120
+
+
 def test_inline_performance_keeps_dialogue_and_independent_edits():
     from webapp.services import story_revision, story_outline
     src = board([a,b,c,d])

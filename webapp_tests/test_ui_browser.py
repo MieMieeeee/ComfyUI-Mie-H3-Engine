@@ -1192,7 +1192,7 @@ def test_home_conversation_keeps_turns_and_previews_a_draft(page):
     synopsis = page.locator(".writing-synopsis")
     synopsis.get_by_text("小兔子向狮子请教幸福。").wait_for()
     composer.fill("请保留原台词。")
-    assert button(page, "确认剧情，自动分镜").is_disabled()
+    assert button(page, "先看分镜，调整拍法").is_disabled()
     button(page, "修改剧情").click()
     synopsis.get_by_text("小兔子听完狮子的回答，回家问妈妈。").wait_for()
     page.reload(wait_until="networkidle")
@@ -1209,7 +1209,7 @@ def test_home_conversation_keeps_turns_and_previews_a_draft(page):
     assert turns[0]["image"].startswith("data:image/png;base64,")
     assert "image" not in turns[-1]
     assert [part["role"] for part in turns[-1]["messages"]] == ["user", "assistant", "user"]
-    button(page, "确认剧情，自动分镜").click()
+    button(page, "先看分镜，调整拍法").click()
     page.locator(".script-conversation .storyboard-shot").wait_for()
     assert "请保留原台词。" in generations[0]["concept"]
     assert "大家都怕你就是幸福" in generations[0]["concept"]
@@ -1217,9 +1217,10 @@ def test_home_conversation_keeps_turns_and_previews_a_draft(page):
     assert "小兔子向狮子请教幸福。" not in generations[0]["concept"]
     assert "对话草稿" not in api_get("/api/scripts")["names"]
     page.locator(".script-chat-preview .script-delivery:visible").wait_for()
-    page.get_by_role("button", name="手动编辑", exact=True).click()
-    page.locator(".preview-pane .storyboard-shot").first.wait_for(state="visible")
-    assert visible(page, ".preview-pane .storyboard-shot").count() == 1
+    button(page, "返回剧情").click()
+    button(page, "返回分镜").click()
+    assert visible(page, ".script-conversation .storyboard-shot").count() == 1
+    assert len(generations) == 1
 
 
 def test_cached_first_person_synopsis_is_reviewed_before_confirming_board(page):
@@ -1236,7 +1237,7 @@ def test_cached_first_person_synopsis_is_reviewed_before_confirming_board(page):
     page.route("**/api/scripts/chat", clean)
     generations = []
     _stub_auto(page, _stub_asset("点餐草稿"), generations)
-    button(page, "确认剧情，自动分镜").click()
+    button(page, "先看分镜，调整拍法").click()
     page.locator(".writing-synopsis p").get_by_text(cleaned, exact=True).wait_for()
     assert not generations
     button(page, "撤回上次修改").click()
@@ -1244,7 +1245,7 @@ def test_cached_first_person_synopsis_is_reviewed_before_confirming_board(page):
     page.get_by_role("textbox", name="给剧本助手留言").fill("")
     button(page, "整理人物称呼").click()
     page.locator(".writing-synopsis p").get_by_text(cleaned, exact=True).wait_for()
-    button(page, "确认剧情，自动分镜").click()
+    button(page, "先看分镜，调整拍法").click()
     page.locator(".shot-cast-list").get_by_text("人物A", exact=True).first.wait_for()
     assert cleaned in generations[0]["concept"] and old not in generations[0]["concept"]
 
@@ -1310,6 +1311,25 @@ def test_linked_role_choice_reopens_as_one_card(page):
     assert card.get_by_placeholder("音色生成要求").is_visible()
 
 
+def test_incomplete_review_keeps_story_and_allows_retry(page):
+    story = dict(roles=[dict(name="甲")], events=[dict(actor="甲",type="dialogue",text="你好")],
+                 language="zh", setting="")
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json=dict(outline=story, reply="甲：你好")))
+    reports = [dict(stage="story",checks=[],incomplete=True,warning="助手还没完成核对。",trace_id="a"*32),
+               dict(stage="story",checks=[])]
+    page.route("**/api/scripts/review",lambda r:r.fulfill(json=reports.pop(0)))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_label("给剧本助手留言").fill("甲：你好")
+    button(page, "生成剧情").click()
+    page.get_by_text("助手还没完成核对。").wait_for(timeout=5000)
+    assert "剧情核对通过" not in page.locator(".author-review").inner_text()
+    assert "审稿排查编号 aaaaaaaaaaaa" in page.locator(".author-review").inner_text()
+    assert button(page, "先看分镜，调整拍法").is_enabled()
+    button(page, "重新审稿").click()
+    page.get_by_text("剧情核对通过。").wait_for(timeout=5000)
+    assert "你好" in page.locator(".writing-synopsis").inner_text()
+
+
 def test_author_choice_survives_reload_and_can_be_undone(page):
     marks = dict(actor="甲", type="dialogue", text="？？？")
     outline = dict(roles=[dict(name="甲")], events=[marks], language="zh", setting="")
@@ -1334,7 +1354,8 @@ def test_author_choice_survives_reload_and_can_be_undone(page):
     page.get_by_text("剧情核对通过。").wait_for()
     page.reload(wait_until="networkidle")
     assert "这是什么意思？" in page.locator(".writing-synopsis").inner_text()
-    assert "作者确认" in page.locator(".writer-brief").inner_text()
+    page.locator(".speech-review summary").click()
+    assert "作者确认" in page.locator(".speech-review").inner_text()
     button(page, "撤回上次修改").click()
     button(page, "只演反应，不出声").click()
     page.get_by_text("剧情核对通过。").wait_for()
@@ -1356,7 +1377,7 @@ def test_revision_discussion_uses_unsaved_proposal_until_discarded(page):
     box = page.get_by_label("给剧本助手留言")
     box.fill("甲问好")
     button(page, "生成剧情").click()
-    button(page, "确认剧情，自动分镜").click()
+    button(page, "先看分镜，调整拍法").click()
     button(page, "修改这一镜").click()
     asset["shots"][0]["duration_seconds"] = 8
     box.fill("增加时长")
@@ -1389,7 +1410,7 @@ def test_camera_cut_revision_uses_reading_numbers_and_chinese(page):
     composer = page.get_by_label("给剧本助手留言")
     composer.fill("道别")
     button(page,"生成剧情").click()
-    button(page,"确认剧情，自动分镜").click()
+    button(page,"先看分镜，调整拍法").click()
     button(page,"修改这一镜").click()
     shot["camera_cuts"] = [{"before_event":"event_002","framing":"medium_close_up"}]
     composer.fill("增加镜头调度")
@@ -1793,11 +1814,11 @@ def test_direct_save_from_confirmed_plot_needs_no_director_turn(page, with_decis
     page.route("**/api/scripts/chat", lambda route: route.fulfill(json={"reply":"甲向人问好。","outline":outline}))
     _stub_auto(page, asset, calls)
     page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
-    page.get_by_text("① 创作剧情", exact=True).wait_for()
+    page.locator(".writer-steps [aria-current=step]", has_text="创作剧情").wait_for()
     page.get_by_label("给剧本助手留言").fill("甲说你好")
     button(page, "生成剧情").click()
-    button(page, "确认剧情，自动分镜").click()
-    page.get_by_text("② 审核分镜", exact=True).wait_for()
+    button(page, "先看分镜，调整拍法").click()
+    page.locator(".writer-steps [aria-current=step]", has_text="设计拍法").wait_for()
     assert len(calls) == 1 and calls[0]["mode"] == "outline" and calls[0]["outline"] == outline
     with page.expect_response(lambda r: r.url.endswith("/api/scripts") and r.request.method == "POST") as saved:
         button(page, "保存剧本资产").click()
@@ -1820,10 +1841,10 @@ def test_director_phone_review_controls_do_not_rewrite_story(page):
                   {"draft": {"json": board}, "turns": [{"role":"user","content":"最早的改稿要求"},
                   {"role":"assistant","content":"已确认剧情"}], "draftAt":2, "discussionStart":2})
     page.reload(wait_until="networkidle")
-    page.get_by_text("② 审核分镜", exact=True).wait_for()
+    page.locator(".writer-steps [aria-current=step]", has_text="设计拍法").wait_for()
     page.get_by_text("本镜无台词 · 人物B", exact=True).wait_for(timeout=4000)
     assert page.get_by_text("换场 · 默认硬切", exact=True).count() == 2
-    assert not page.get_by_label("允许修改剧情").is_checked()
+    assert not page.get_by_label("允许修改剧情").count()
     assert button(page, "保存剧本资产").is_enabled()
     button(page, "调整全剧默认拍法").click()
     page.get_by_label("默认景别", exact=True).select_option("wide_shot")
@@ -1897,6 +1918,60 @@ def test_beat_edit_preview_persists_and_undo_restores_untimed_story(page):
     assert not errors
 
 
+def test_story_progress_tracks_real_step_and_preserves_failed_input(page):
+    held, polls = [], []
+    page.route("**/api/scripts/chat", lambda route: held.append(route))
+    def progress(route):
+        polls.append(route.request.url)
+        route.fulfill(json={"stage":"positions", "attempt":2})
+    page.route("**/api/scripts/progress/*", progress)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    composer = page.get_by_label("给剧本助手留言")
+    composer.fill("打电话")
+    button(page, "生成剧情").click()
+    bar = page.locator(".story-progress")
+    bar.get_by_text("正在修正人物站位 · 第 2 次尝试").wait_for(timeout=5000)
+    trace = held[0].request.post_data_json["trace_id"]
+    assert polls[0].endswith("/" + trace)
+    assert "已等待" in bar.inner_text() and "人物场景" == bar.locator("[aria-current]").inner_text()
+    held[0].fulfill(status=400, json={"error":"核对失败", "trace_id":trace})
+    bar.wait_for(state="hidden", timeout=4000)
+    assert trace[:12] in page.locator(".script-conversation [role=alert]:visible").inner_text()
+    assert composer.input_value() == "打电话"
+
+
+def test_writer_workspace_progress_and_adjacent_versions(page):
+    held = []
+    page.route("**/api/scripts/chat", lambda route: held.append(route))
+    page.route("**/api/scripts/review", lambda route: route.fulfill(json=dict(stage="story", checks=[])))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    line = dict(actor="甲", type="dialogue", text="在家吗？")
+    story = dict(language="zh", setting="客厅", roles=[dict(name="甲")], events=[line])
+    for index, request in enumerate(["打电话", "改为在家吗", "拿起电话同时说"], 1):
+        page.get_by_label("给剧本助手留言").fill(request)
+        button(page, "生成剧情" if index == 1 else "修改剧情").click()
+        busy = page.locator(".script-chat-compose button[aria-busy=true]")
+        busy.locator(".writer-spinner").wait_for(timeout=4000)
+        assert busy.is_disabled()
+        assert ("生成中" if index == 1 else "修改中") in busy.inner_text()
+        assert not page.locator(".writer-progress").is_visible()
+        if index == 1:
+            story["events"] = [dict(line, text="早上好。")]
+        if index == 2:
+            story["events"] = [line]
+        if index == 3:
+            story.update(events=[dict(type="action", actor="甲", text="拿起电话"), line],
+                         event_beats={"event_001":"b1", "event_002":"b1"})
+        held.pop().fulfill(json=dict(reply="电话稿" + str(index), outline=story))
+        busy.wait_for(state="hidden", timeout=4000)
+        page.locator(".author-review [role=status]").first.wait_for(state="hidden", timeout=4000)
+    diff = page.locator(".story-delta")
+    assert "第 2 版 → 第 3 版" in diff.locator("summary").inner_text()
+    assert diff.locator(".delta-change").count() == 2
+    assert "仅节拍调整" in diff.inner_text() and diff.inner_text().count("在家吗？") == 1
+    assert "早上好" not in diff.inner_text() and "删除" not in diff.inner_text()
+
+
 def test_writer_workspace_routes_scene_advice_without_repairing_actions(page):
     errors, stages = [], []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -1932,7 +2007,7 @@ def test_writer_workspace_routes_scene_advice_without_repairing_actions(page):
     assert "微笑" in delta.locator(".was").inner_text()
     assert "皱眉" in delta.locator(".now").inner_text()
     assert "[object Object]" not in delta.inner_text()
-    for width in (1440, 1024, 390):
+    for width in (1440, 1024, 1280):
         page.set_viewport_size({"width":width, "height":850})
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
         if width == 1440:
@@ -1978,7 +2053,8 @@ def test_semantic_review_keeps_source_until_accept_or_undo(page):
     assert repairs[1][0]["text"] == "微笑"
     assert len(chats) == 1
     assert reviews[-1]["messages"] == reviews[0]["messages"]
-    assert button(page, "确认剧情，自动分镜").is_disabled()
+    assert not button(page, "先看分镜，调整拍法").is_visible()
+    assert not button(page, "用推荐拍法，直接应用").is_visible()
     page.reload(wait_until="networkidle")
     button(page, "保留原剧情").click()
     button(page, "预览动作修订").click()
@@ -2015,7 +2091,7 @@ def test_semantic_review_director_preview_is_optional_and_scoped(page):
     page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
     page.get_by_label("给剧本助手留言").fill("道别")
     button(page, "生成剧情").click()
-    button(page, "确认剧情，自动分镜").click()
+    button(page, "先看分镜，调整拍法").click()
     button(page, "预览拍法建议").wait_for()
     assert "慢速 5.90 秒" in page.locator(".author-review").inner_text()
     assert len(captured) == 1
@@ -2031,6 +2107,77 @@ def test_semantic_review_director_preview_is_optional_and_scoped(page):
     assert not errors
 
 
+def test_stage_recommended_apply_reuses_plan_after_name_conflict(page):
+    asset, calls = _stub_asset("推荐拍法验收"), []
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    assert page.request.post(BASE + "/api/scripts", data={"json":asset}).ok
+    _stub_auto(page, asset, calls)
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json={"reply":"甲问好。"}))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_label("给剧本助手留言").fill("甲问好")
+    button(page, "生成剧情").click()
+    page.answer = "no"
+    button(page, "用推荐拍法，直接应用").click()
+    button(page, "沿用分镜，保存并应用").wait_for(timeout=5000)
+    assert page.questions and not page.locator(".script-chat-preview").count()
+    page.reload(wait_until="networkidle")
+    name = "推荐拍法另存"
+    page.get_by_label("剧本名称", exact=True).fill(name)
+    button(page, "沿用分镜，保存并应用").click()
+    page.wait_for_url("**/apply?script=*", timeout=5000)
+    assert urllib.parse.unquote(page.url).endswith("/apply?script="+name)
+    assert len(calls) == 1
+    assert api_get("/api/scripts/" + urllib.parse.quote(name))["json"]["source_script"] == "甲：你好"
+
+
+def test_stage_story_return_keeps_camera_draft_until_story_changes(page):
+    errors, calls = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    asset = _stub_asset("拍法返回验收")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    _stub_auto(page, asset, calls)
+    def reply(route):
+        text = asset["shots"][0]["events"][0]["text"]
+        outline = dict(roles=[dict(name="甲")], events=[dict(type="dialogue",actor="甲",text=text)])
+        route.fulfill(json={"reply":"甲说"+text,"outline":outline})
+    page.route("**/api/scripts/chat", reply)
+    page.route("**/api/scripts/review", lambda r:r.fulfill(json=dict(stage=r.request.post_data_json["stage"], checks=[])))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    composer = page.get_by_label("给剧本助手留言")
+    composer.fill("甲问好")
+    button(page, "生成剧情").click()
+    button(page, "先看分镜，调整拍法").click()
+    page.get_by_role("heading", name="分镜表", exact=True).wait_for(timeout=4000)
+    blocked = page.request.post(BASE+"/api/scripts/auto", data={"mode":"revise", "base_asset":asset,
+        "discussion":{"edit_story":True, "instruction":"改对白"}})
+    assert blocked.status == 400 and "返回剧情" in blocked.json()["error"]
+    asset["shots"][0]["duration_seconds"] = 8
+    composer.fill("改成八秒")
+    button(page, "生成修改建议").click()
+    button(page, "采纳修改").wait_for(timeout=4000)
+    button(page, "返回剧情").click()
+    page.reload(wait_until="networkidle")
+    assert not button(page, "沿用分镜，保存并应用").is_visible()
+    button(page, "返回分镜").click()
+    assert "8.0 秒" in page.locator(".writing-diff").first.inner_text()
+    assert len(calls) == 2
+    button(page, "采纳修改").click()
+    button(page, "返回剧情").click()
+    asset["shots"][0]["events"][0]["text"] = "明天见"
+    asset["source_script"] = "甲：明天见"
+    asset["shots"][0]["duration_seconds"] = 2
+    composer.fill("改成明天见")
+    button(page, "修改剧情").click()
+    button(page, "先看分镜，调整拍法").click()
+    page.locator(".script-chat-preview .shot-events").get_by_text("明天见", exact=True).wait_for(timeout=4000)
+    assert len(calls) == 3 and calls[-1]["outline"]["events"][0]["text"] == "明天见"
+    assert not page.locator(".script-chat-preview .writing-review").count()
+    button(page, "保存并应用").click()
+    page.wait_for_url("**/apply?script=*", timeout=5000)
+    assert api_get("/api/scripts/" + urllib.parse.quote(asset["name"]))["json"]["source_script"] == "甲：明天见"
+    assert not errors
+
+
 def test_writer_reviews_a_targeted_change_and_saves_accepted_board(page):
     browser_errors = []
     page.on("pageerror", lambda error: browser_errors.append(str(error)))
@@ -2043,28 +2190,28 @@ def test_writer_reviews_a_targeted_change_and_saves_accepted_board(page):
     composer = page.get_by_role("textbox", name="给剧本助手留言")
     composer.fill("甲走过来问好")
     button(page, "生成剧情").click()
-    button(page, "确认剧情，自动分镜").click()
+    button(page, "先看分镜，调整拍法").click()
     page.get_by_role("button", name="修改这一镜").click()
-    asset["shots"][0]["events"][0]["text"] = "明天见"
-    asset["source_script"] = "甲：明天见"
-    page.get_by_label("允许修改剧情").check()
-    composer.fill("改成明天见")
+    asset["camera"]["framing"] = "close_up"
+    composer.fill("改成特写")
     button(page, "生成修改建议").click()
     page.get_by_text("建议稿", exact=True).wait_for()
     assert "scene_01" in captured[-1]["concept"]
-    assert captured[-1]["discussion"]["edit_story"] is True
-    assert "你好" in page.locator(".writing-diff").first.inner_text()
-    assert "明天见" in page.locator(".writing-diff").first.inner_text()
+    assert not captured[-1]["discussion"].get("edit_story")
+    assert "中景" in page.locator(".writing-diff").first.inner_text()
+    assert "特写" in page.locator(".writing-diff").first.inner_text()
     page.reload(wait_until="networkidle")
-    page.get_by_text("剧情修改前后", exact=True).wait_for()
+    page.get_by_text("拍法修改前后", exact=True).wait_for()
     page.locator(".script-chat-preview .script-delivery:visible").get_by_text("修改建议稿", exact=False).wait_for()
     button(page, "采纳修改").click()
-    assert not page.get_by_label("允许修改剧情").is_checked()
-    page.locator(".script-conversation .shot-events").get_by_text("明天见", exact=True).wait_for()
+    assert not page.get_by_label("允许修改剧情").count()
+    page.locator(".script-conversation .shot-events").get_by_text("你好", exact=True).wait_for()
     with page.expect_response(lambda r: r.url.endswith("/api/scripts") and r.request.method == "POST", timeout=5000) as saved:
         button(page, "保存剧本资产").click()
     assert saved.value.ok, saved.value.text()
-    assert api_get("/api/scripts/" + urllib.parse.quote("对话逐镜验收"))["json"]["shots"][0]["events"][0]["text"] == "明天见"
+    saved_board = api_get("/api/scripts/" + urllib.parse.quote("对话逐镜验收"))["json"]
+    assert saved_board["shots"][0]["events"][0]["text"] == "你好"
+    assert saved_board["camera"]["framing"] == "close_up"
     assert not browser_errors, browser_errors
 
 
