@@ -51,16 +51,6 @@ def _image_bytes(source):
     return base64.b64decode(image.split(",", 1)[1])
 
 
-def portrait_crop(source, region):
-    with Image.open(io.BytesIO(_image_bytes(source))) as image:
-        w,h = image.size
-    if w < 3:
-        raise ValueError("图片过窄，无法按三视图裁切")
-    i = ("left","middle","right").index(region)
-    x = w*i//3
-    return dict(x=x, y=0, width=w*(i+1)//3-x, height=h)
-
-
 def input_image(item):
     source = item["source"]
     crop = item["preprocess"].get("crop")

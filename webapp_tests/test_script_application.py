@@ -1016,8 +1016,9 @@ def test_tela_edit_uses_selected_image_and_keeps_reference_on_retry(client, appl
     preview = save(client,application,first,action="reference",slot_id=key,
                    changes={key:dict(mode="existing",ref=source,region="left")}).get_json()
     assert client.get(application).get_json()["choices"] == {}
-    with Image.open(config.COMFYUI_ROOT/"input"/preview["ref"]) as crop:
-        assert crop.size == (8,32)
+    assert preview["ref"] == source  # Even a legacy region must use the full portrait.
+    with Image.open(config.COMFYUI_ROOT/"input"/preview["ref"]) as portrait:
+        assert portrait.size == (24,32)
     request = dict(mode="interactive",prompt="换为蓝色围裙",base_ref=preview["ref"])
     current = save(client,application,first,action="generate",slot_id=key,changes={key:request}).get_json()
     assert calls[0]["3"]["inputs"]["image"] == preview["ref"]
@@ -1149,3 +1150,24 @@ def test_layout_edit_text_only_middle_role_does_not_consume_picture(client, appl
     assert "右侧远离镜头" in text.split("<Picture 3> 是" + names["character_3"])[1].split("。")[0]
     assert "<Picture 4>" not in text
     assert [n["inputs"]["image"] for n in graph.values() if n["class_type"] == "LoadImage"] == [base, left, right]
+
+
+def test_saved_portrait_region_reopens_as_full_image_without_rewriting_file(client, application):
+    key = "portrait:character_1"
+    source = upload(client, "green")
+    draft = client.get(application).get_json()
+    saved = save(client, application, draft, changes={key:dict(mode="existing", ref=source)}).get_json()
+    path = app._path(saved["board_hash"], saved["title"])
+    legacy = json.loads(path.read_text("utf-8"))
+    legacy["choices"][key]["region"] = "right"
+    original = json.dumps(legacy).encode()
+    path.write_bytes(original)
+
+    opened = client.get(application).get_json()
+    assert path.read_bytes() == original
+    assert opened["restored_portraits"] and not opened["confirmed"]
+    assert "region" not in opened["choices"][key]
+    binding = next(b for b in opened["bindings"] if b["slot_id"] == key)
+    assert binding["source"]["ref"] == source and "crop" not in binding["preprocess"]
+    assert save(client, application, opened).status_code == 200
+    assert not client.get(application).get_json()["restored_portraits"]

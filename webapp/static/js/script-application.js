@@ -42,7 +42,8 @@ function scriptApplication() {
       unverified:"描述待核对",free:"H3 自由生成",pending:"素材待准备"},
     mode:"quick", sceneOpen:false, timelineOpen:false, actIndex:0, sceneIndex:0,
     presets:[], capabilities:null, picker:null, search:"", separate:{}, large:"",
-    playback:null, playing:false, job:null, jobTimer:null, checking:false,
+    playback:null, playing:false, job:null, jobTimer:null, checking:false, watchId:0,
+    videoTimer:null, videoAttempt:0, videoState:"", videoVersion:0,
     cuts:{}, seeds:{}, quality:"preview",
     transitions:{hard_cut:"硬切",video_only:"画面续接",audio_only:"声音续接",audio_video:"音画续接"},
     labels: {skipped:"已交给 H3", pending:"待准备", generating:"生成中", review:"待确认",
@@ -378,10 +379,10 @@ function scriptApplication() {
         }
       } catch(e) { this.error = e.message; }
     },
-    destroy() { clearTimeout(this.identityTimer);clearTimeout(this.timer); clearTimeout(this.jobTimer);this.stopPlayback(); },
+    destroy() { clearTimeout(this.identityTimer);clearTimeout(this.timer); this.resetJobWatch();this.stopPlayback(); },
     async load(fromHistory=null) {
       clearTimeout(this.timer);
-      clearTimeout(this.jobTimer);this.job=null;this.stopPlayback();this.actIndex=0;this.sceneIndex=0;
+      this.resetJobWatch();this.job=null;this.stopPlayback();this.actIndex=0;this.sceneIndex=0;
       this.mode="quick";this.sceneOpen=this.timelineOpen=false;this.separate={};
       this.batch = false;
       this.data = null;
@@ -633,30 +634,73 @@ function scriptApplication() {
       this.busy=true;this.notice="正在向 ComfyUI 提交制作任务…";
       try {
         const url=this.endpoint.replace("?","/render?");
-        this.job=await api.post(url,{board_hash:saved.board_hash,revision:saved.revision,input_hash:saved.input_hash,
+        const submitted=await api.post(url,{board_hash:saved.board_hash,revision:saved.revision,input_hash:saved.input_hash,
           plan_sha256:saved.preflight.plan_sha256,quality,preview_job});
+        this.resetJobWatch();
+        this.job=submitted;
         try {localStorage.setItem(this.endpoint,this.job.job_id)} catch { /* Tracking still works in this tab. */ }
         this.$nextTick(()=>this.$refs.result?.scrollIntoView({block:"nearest"}));
         this.notice="";this.watch(this.job.job_id,this.endpoint);
       } catch(e) {this.error=e.message;this.notice="方案已保留"}
       finally {this.busy=false}
     },
-    async watch(id,key) {
+    resetJobWatch() {
+      this.watchId++;
+      clearTimeout(this.jobTimer);
+      clearTimeout(this.videoTimer);
+      this.videoAttempt=0;this.videoVersion=0;this.videoState="";this.checking=false;
+    },
+    async watch(id,key,refresh=false) {
+      const token=++this.watchId;
       clearTimeout(this.jobTimer);
       try {
         const result=await api.get("/api/render/"+encodeURIComponent(id));
-        if(key!==this.endpoint)return;
+        if(token!==this.watchId || key!==this.endpoint)return;
         if(result.status==="unknown"){sessionStorage.removeItem(key);localStorage.removeItem(key);this.job=null;return}
         this.job=result;this.checking=false;
+        if(result.status==="success") {
+          if(refresh)this.videoVersion=Date.now();
+          this.videoState="loading";
+          if(!this.videoUrl)return this.videoFailed();
+          // A stalled request need not fire a media error.
+          clearTimeout(this.videoTimer);
+          this.videoTimer=setTimeout(()=>this.videoFailed(),15000);
+          return;
+        }
         if(!this.running)return;
-      } catch(e) {if(key!==this.endpoint)return;this.checking=true}
+      } catch(e) {
+        if(token!==this.watchId || key!==this.endpoint)return;
+        if(this.job?.status==="success")return this.videoFailed();
+        this.checking=true;
+      }
       this.jobTimer=setTimeout(()=>this.watch(id,key),3500);
+    },
+    videoReady(el) {
+      if(!el.isConnected || el.getAttribute("src")!==this.videoUrl || !el.videoWidth)return;
+      clearTimeout(this.videoTimer);
+      this.videoState="ready";
+    },
+    videoFailed(el) {
+      if(this.job?.status!=="success" || (el && (!el.isConnected || el.getAttribute("src")!==this.videoUrl)))return;
+      clearTimeout(this.videoTimer);
+      if(this.videoAttempt>=3){this.videoState="failed";return}
+      this.videoState="retry";
+      this.videoTimer=setTimeout(()=>this.reloadVideo(),[1000,2000,4000][this.videoAttempt]);
+    },
+    reloadVideo(manual=false) {
+      if(this.job?.status!=="success")return;
+      clearTimeout(this.videoTimer);
+      this.videoState="loading";
+      this.videoAttempt=manual?0:this.videoAttempt+1;
+      this.watch(this.job.job_id,this.endpoint,true);
     },
     get videoUrl(){
       // The output scan can find an MP4 while SaveVideo is still muxing it.
       if(this.job?.status!=="success")return "";
       const path=this.job?.deliverable?.relpath;
-      return path ? "/media/"+path.split("/").map(encodeURIComponent).join("/") : "";
+      if(!path)return "";
+      const url="/media/"+path.replaceAll("\\","/").split("/").filter(Boolean).map(encodeURIComponent).join("/");
+      return this.videoVersion ? url+"?retry="+this.videoVersion : url;
     },
   };
 }

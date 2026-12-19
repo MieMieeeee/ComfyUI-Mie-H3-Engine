@@ -412,9 +412,6 @@ def _binding(slot, choice):
     _profile(slot, choice, item, meta)
     status = "review" if mode == "interactive" and not choice.get("accepted") else "ready"
     preprocess = {}
-    if slot["kind"] == "portrait" and choice.get("region"):
-        from webapp.services.application_media import portrait_crop
-        preprocess["crop"] = portrait_crop(source, choice["region"])
     return dict(item, asset_id="asset_"+digest([source,preprocess])[:20], source=source,
                 preprocess=preprocess, status=status)
 
@@ -554,7 +551,7 @@ def _change(previous, new):
         selection.update({k:v for k,v in new.items() if k in keys or k.startswith(("figure_","appearance_")) and k!="figure_media"})
         if (selection.get("ref") or selection.get("name")) and not selection.get("job"):
             selection["_attach_description"] = True
-    same_media = all(previous.get(k,"")==selection.get(k,"") for k in ("name","ref","region"))
+    same_media = all(previous.get(k,"")==selection.get(k,"") for k in ("name","ref"))
     if same_media and selection.get("ref"):
         for k in ("dependencies","word_dependencies","visual_inputs"):
             if k in previous:
@@ -578,12 +575,9 @@ def _selection_change(previous, new):
     if mode == "text":
         return {"mode":"text"}
     if mode == "existing":
-        region = new.get("region", "")
-        if region not in ("", "left", "middle", "right"):
-            raise ValueError("无法识别角色参考区域")
         if new.get("ref"):
-            return dict(mode=mode, ref=new["ref"], region=region)
-        return dict(mode=mode, name=new.get("name", ""), region=region)
+            return dict(mode=mode, ref=new["ref"])
+        return dict(mode=mode, name=new.get("name", ""))
     if mode not in ("auto", "interactive"):
         raise ValueError("未知资产选择方式")
     prompt = new.get("prompt", "")
@@ -709,6 +703,13 @@ def application(name, title, request=None):
         draft["overrides"] = list(overrides.values())
         revision = digest(saved)
         choices, times = saved.get("choices", {}), saved.get("times", {})
+        # Normalize legacy choices only in this draft. The saved revision and
+        # the original confirmed handoff stay unchanged until the next save.
+        draft["restored_portraits"] = []
+        for key, choice in choices.items():
+            region = choice.pop("region", None)
+            if region and key in slots and slots[key]["kind"] == "portrait":
+                draft["restored_portraits"].append(slots[key]["label"])
         cuts, seeds = saved.get("cuts", {}), saved.get("seeds", {})
         if not saved:
             cuts = _recommended_cuts(draft["acts"])
@@ -757,7 +758,7 @@ def application(name, title, request=None):
             if action == "identities":
                 return dict(identities=_identities(draft), input_hash=draft["input_hash"])
             if action == "reference":
-                # Resolve the selected original, including any three-view crop, without saving the draft.
+                # Resolve the full selected original, without saving the draft.
                 item = next((b for b in draft["bindings"] if b["slot_id"] == request.get("slot_id")), None)
                 if not item or item["kind"] == "voice" or not item.get("source"):
                     raise ValueError("请先选择或生成一张图片")

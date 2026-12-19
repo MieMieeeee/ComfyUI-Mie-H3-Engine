@@ -119,13 +119,6 @@
             @click="redraw(row)">按最新选角和布景重画</button>
         </div>
       </template>
-      <template x-if="row.choice.mode==='existing' && row.kind==='portrait' && (row.choice.name||row.choice.ref)">
-        <select class="input" :aria-label="row.label+'的裁切区域'" :value="row.choice.region||''"
-          @change="edit(row,{name:row.choice.name||'',ref:row.choice.ref||'',region:$event.target.value})">
-          <option value="">使用整图</option><option value="left">三视图 · 左栏</option>
-          <option value="middle">三视图 · 中栏</option><option value="right">三视图 · 右栏</option>
-        </select>
-      </template>
       <template x-if="['portrait','voice','scene'].includes(row.kind) && (row.choice.mode==='text' || row.choice.name || row.choice.ref)">
         <details :open="row.choice.mode==='text'" class="ap-profile">
           <summary x-text="partName(row)+'描述 · 仅限本方案'"></summary>
@@ -257,14 +250,16 @@
         <div class="ap-line"><button class="btn" x-show="recommendations.length" @click="recommend()">按建议选择</button>
           <button class="btn" @click="selectMode('quick')">跳过建议</button></div>
       </div></template>
+      <section class="ap-cast" aria-label="选择演员">
       <div class="ap-line ap-section"><h3>选择演员</h3><small class="muted">可选 · 点击头像挑选演员</small></div>
+      <p class="small warn" x-show="data.restored_portraits?.length" x-text="'已恢复使用整张角色图，请核对' + (data.restored_portraits || []).join('、') + '的形象与构图。'"></p>
       <div class="ap-actors">
         <template x-for="card in actors" :key="card.slot_id">
           <article class="apply-slot ap-actor">
             <div class="ap-line">
               <button class="ap-face" :aria-label="'为'+card.label+'挑选演员'" @click="openPicker(card)" :disabled="card.status==='generating'">
                 <template x-if="card.kind==='portrait' && preview(card.parts[0])">
-                  <img :class="card.parts[0].choice.region||''" :src="preview(card.parts[0])" :alt="card.label">
+                  <img :src="preview(card.parts[0])" :alt="card.label">
                 </template>
                 <span x-show="card.kind!=='portrait'||!preview(card.parts[0])" x-text="card.kind==='voice'?'♫':'＋'"></span>
               </button>
@@ -284,6 +279,7 @@
           </article>
         </template>
       </div>
+      </section>
       <section class="ap-fold">
         <button class="ap-toggle" :aria-expanded="sceneOpen" @click="sceneOpen=!sceneOpen">
           <span>场景与构图</span><small x-text="data.scenes.length+' 个场景'"></small>
@@ -331,7 +327,7 @@
                   <div class="ap-line"><template x-for="id in act.present" :key="id">
                     <div class="ap-avatar">
                       <template x-if="slotRow('portrait:'+id) && preview(slotRow('portrait:'+id))">
-                        <img :src="preview(slotRow('portrait:'+id))" :class="slotRow('portrait:'+id).choice.region||''" :alt="roleName(id)">
+                        <img :src="preview(slotRow('portrait:'+id))" :alt="roleName(id)">
                       </template>
                       <span x-text="roleName(id)"></span>
                     </div>
@@ -529,7 +525,16 @@
     <progress x-show="running"></progress>
     <small x-show="edited||data?.revision!==job.params?.application_revision">上次提交的版本</small>
     <p class="err" x-text="job.error"></p>
-    <template x-if="videoUrl"><video controls :src="videoUrl" preload="metadata"></video></template>
+    <template x-if="job.status==='success'"><div class="ap-result">
+      <div class="ap-line" x-show="videoState!=='ready'">
+        <span x-show="videoState!=='failed'" x-text="videoState==='retry'?'视频暂时无法读取，正在重试…':'正在加载视频…'"></span>
+        <span class="warn" x-show="videoState==='failed'">制作已完成，视频暂时无法播放。可以重新加载，无需重新渲染。</span>
+        <button class="btn" x-show="videoState==='failed'" @click="reloadVideo(true)">重新加载视频</button>
+        <a x-show="videoState==='failed' && videoUrl" :href="videoUrl" target="_blank" rel="noopener">单独打开视频 ↗</a>
+      </div>
+      <template x-if="videoUrl"><video controls playsinline preload="auto" x-show="videoState==='ready'"
+        @loadeddata="videoReady($el)" @error="videoFailed($el)" :src="videoUrl"></video></template>
+    </div></template>
   </section></template>
   <dialog x-ref="light" class="ap-modal" @click="$refs.light.close()"><img :src="large||null" alt="参考图预览"></dialog>
   <dialog x-ref="gallery" class="ap-modal">

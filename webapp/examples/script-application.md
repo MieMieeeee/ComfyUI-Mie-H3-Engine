@@ -35,7 +35,7 @@
 | 获取已确认的剧本与绑定 | GET 同一地址追加 `&confirmed=1`，尚未确认或素材失效时返回 409 |
 | 调用编译接口核对每幕 | GET 同一地址追加 `&confirmed=1&preview=1`，只取编译模块的 audit，不提交渲染 |
 
-changes 以 slot_id 为键，每个值包含 mode，已有资产另填 name，上传的文件填 ref。角色三视图可选 region 为 left、middle、right，交接时换算为像素区域。上传音频产生 input_audio 来源。交互生成可填写 prompt。action 支持 save、generate、poll、approve、confirm。generate 不带 slot_id 时只提交依赖就绪的自动项，带 slot_id 时生成指定项。approve 用于确认指定候选。旧镜头横跨多个场景时，仅在方案副本中按幕拆开，必须通过 times 按幕 ID 补齐秒数。旧工作流仍从原制作页进入。
+changes 以 slot_id 为键，每个值包含 mode，已有资产另填 name，上传的文件填 ref。应用角色时使用整图。旧方案的 region 不再参与裁切，恢复整图后需重新核对。上传音频产生 input_audio 来源。交互生成可填写 prompt。action 支持 save、generate、poll、approve、confirm。generate 不带 slot_id 时只提交依赖就绪的自动项，带 slot_id 时生成指定项。approve 用于确认指定候选。旧镜头横跨多个场景时，仅在方案副本中按幕拆开，必须通过 times 按幕 ID 补齐秒数。旧工作流仍从原制作页进入。
 
 ## 生成预设的接入条件
 

@@ -1616,6 +1616,11 @@ def test_application_image_edit_preserves_voice_and_reopens(page):
     page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]), wait_until="networkidle")
     page.get_by_label("甲的处理方式",exact=True).select_option("existing")
     page.get_by_label("甲的资产",exact=True).select_option("演员改图测试")
+    assert page.locator("select[aria-label$=的裁切区域]").count() == 0
+    assert page.locator(".ap-actor img").first.evaluate("el=>getComputedStyle(el).objectFit") == "contain"
+    for fold in page.locator(".ap-toggle").all():
+        assert fold.evaluate("el=>getComputedStyle(el,'::after').content") not in ('"＋"', '"+"', '"−"')
+        assert fold.evaluate("el=>getComputedStyle(el.parentElement).borderRadius") != "0px"
     button(page,"用这张图修改").click()
     page.get_by_text("Tela H3 Image · 修改参考图",exact=True).wait_for()
     page.get_by_label("甲 · 形象的生成要求",exact=True).fill("修改外套颜色")
@@ -4144,3 +4149,56 @@ def test_review_speech_turns_are_editable_before_storyboard(page):
     button(page,'写入修改意见').click()
     assert '店长' in box.input_value() and '早！' in box.input_value()
     assert not errors
+
+
+def test_application_recovers_late_video_without_resubmission(page, tmp_path):
+    import shutil
+    import subprocess
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg needed for a playable video")
+    movie = tmp_path / "final.webm"
+    subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "color=c=green:s=96x54:r=12",
+                    "-t", "1", "-c:v", "libvpx", str(movie)], check=True)
+    asset = _stub_asset("迟到的预览")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    assert page.request.post(BASE+"/api/scripts", data={"json":asset}).ok
+    submitted, polls, reads = [], [], []
+    def submit(route):
+        submitted.append(route.request.post_data_json)
+        route.fulfill(json=dict(job_id="late" if len(submitted)==1 else "second", status="queued"))
+    def poll(route):
+        polls.append(route.request.url)
+        req = submitted[-1]
+        result = dict(job_id="late" if len(submitted)==1 else "second", status="success",
+                      params=dict(quality=req["quality"], application_revision=req["revision"],
+                                  input_hash=req["input_hash"],plan_sha256=req["plan_sha256"],first_take="f"*64))
+        if len(polls)>1:
+            result["deliverable"] = dict(relpath=result["job_id"]+"/final.webm")
+        route.fulfill(json=result)
+    def media(route):
+        reads.append(route.request.url)
+        if len(reads)==1:
+            return route.fulfill(status=404)
+        route.fulfill(path=movie, content_type="video/webm")
+    page.route("**/api/script-applications/*/render?*", submit)
+    page.route("**/api/render/late", poll)
+    page.route("**/media/late/**", media)
+    page.route("**/api/render/second", poll)
+    page.route("**/media/second/**", lambda r: r.fulfill(status=404))
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]), wait_until="networkidle")
+    button(page,"直接开始制作").click()
+    page.wait_for_function("document.querySelector('.ap-job video')?.duration > 0", timeout=12000)
+    assert len(submitted) == 1 and len(reads) >= 2 and reads[0] != reads[1]
+    assert not page.get_by_role("button", name="重新加载视频").is_visible()
+
+    button(page, "复用这版一采，直接二采放大").click()
+    retry = page.get_by_role("button", name="重新加载视频")
+    retry.wait_for(timeout=15000)
+    assert not page.locator(".ap-job video").is_visible()
+    assert submitted[-1]["quality"] == "standard" and submitted[-1]["preview_job"] == "late"
+    page.route("**/media/second/**", media)
+    retry.click()
+    page.wait_for_function("document.querySelector('.ap-job video')?.duration > 0", timeout=8000)
+    assert "/media/second/" in page.locator(".ap-job video").get_attribute("src")
+    assert len(submitted) == 2
