@@ -275,7 +275,7 @@
            @scroll="followChat = $el.scrollHeight - $el.clientHeight - $el.scrollTop < 48">
       <p class="small writing-direction" x-show="!draft && !synopsis">写下故事或粘贴截图，先确认人物和剧情，再安排镜头。</p>
     <div x-show="draft" class="director-mode">
-      <p class="small writing-direction">剧情已锁定。要改人物、场景、动作或台词，请先返回剧情。</p>
+      <p class="small writing-direction">「先讨论」只交流想法，分镜改动以左侧对比为准。要改人物、场景、动作或台词，请先返回剧情。</p>
     </div>
     <template x-if="draft || outline">
       <section class="author-review" aria-label="助手审稿">
@@ -348,7 +348,15 @@
       <template x-for="(turn, index) in (draft ? turns.slice(discussionStart) : [])" :key="index">
         <div class="script-chat-turn" role="group" :aria-label="turn.role==='user'?'作者消息':'助手消息'" :class="{ 'chat-author': turn.role === 'user' }">
 
+          <template x-if="turn.discussion"><small class="muted">仅讨论 · 未改稿</small></template>
           <div x-text="turn.role==='user' ? turn.content : readableReply(turn.content)"></div>
+          <template x-if="turn.storyRequest">
+            <div class="chat-story-request">
+              <div x-text="turn.storyRequest"></div>
+              <button type="button" class="btn" x-show="discussionStart + index === turns.length - 1"
+                      :disabled="!!busy || !!attachment" @click="returnToStory(turn.storyRequest)">带到剧情修改</button>
+            </div>
+          </template>
         </div>
       </template>
       <template x-if="pendingTurn">
@@ -449,7 +457,7 @@
         <button class="btn" type="button" x-show="draft" @click="sendChat()"
                 :disabled="!!busy || (!message.trim() && !attachment)">先讨论</button>
         <button class="btn primary" type="submit" :aria-busy="writingStory"
-                :disabled="!!busy || (choosingStyle && chosenStyle === 'custom' && !styleNote.trim()) || (!message.trim() && !attachment && (draft ? turns.length <= draftAt : !!synopsis || !turns.length))">
+                :disabled="!!busy || (choosingStyle && chosenStyle === 'custom' && !styleNote.trim()) || (!message.trim() && !attachment && (draft ? !!pendingStoryRequest || turns.length <= draftAt : !!synopsis || !turns.length))">
           <span class="writer-spinner" aria-hidden="true" x-show="writingStory"></span>
           <span aria-live="polite" x-text="writingStory ? (synopsis ? '修改中…' : '生成中…') : draft ? '生成修改建议' : synopsis ? '修改剧情' : '生成剧情'"></span>
         </button>

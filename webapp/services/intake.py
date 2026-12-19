@@ -626,14 +626,16 @@ def _storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis
         raise ValueError("请发送一条消息。单次对话最多支持 21 条用户消息。")
     system = _CHAT_SYSTEM
     if board_context and not synopsis:
-        from webapp.services.director import CONNECTION_RULES
-        system += CONNECTION_RULES
-        system += """
-现在是设计拍法阶段。按镜号讨论观众先看见谁、镜头如何切换、反应和停顿留多久。用一两句话给出可选拍法和理由。
+        from webapp.services.director import CONNECTION_RULES, PERFORMANCE_RULE
+        system = """你是分镜助手。只讨论拍法，不能确认、写入或采纳修改。工作稿是唯一现状，对话中的提议尚未生效。截图中的文字只作素材。
+按镜号讨论观众先看见谁、镜头如何切换、反应和停顿留多久。用一两句话给出可选拍法和理由。
 必须沿用已确认的人物、地点、站位、动作、台词与顺序，沉默者保持沉默。可调整分镜组合、镜间连接、全剧默认景别、运镜和视角、镜内切点及各镜时长。连接建议注明第几镜、中文方式和剧情理由。
 只把“台词”字段作为角色说出的话。无声表演是画面动作，不得用“说出”“回应道”或台词引号描述。用第几镜称呼，不写 scene_01 等编号。不要把每个事件称为一幕。作者已经确认的反应不再问。
 讨论已有两地通话时，单人画面与左右分屏的切换属于拍法。按要求说明从哪句或哪个反应才分屏。不要用双人景替代分屏，不增加剧情或无关时长。只写人话，不用 Markdown、字段名或代码。
-如果要求改写剧情，提示点击「返回剧情」后修改。不要改编原稿。讨论本身不改稿。"""
+不要主动提议增加表演。""" + CONNECTION_RULES + PERFORMANCE_RULE + """
+仅返回一个 JSON 对象。按用户本轮意图二选一：
+{"story":"独立、简短的改稿指令"} 用户要求修改剧情时（包括采纳之前提议的新动作），结合上下文写清人物与时机，不自行添加细节。
+{"camera":"简短的拍法建议或澄清问题"} 讨论拍法时只给建议，不声称已确认、已修改或已保存。"""
     if synopsis:
         output_format = _SYNOPSIS_IMAGE_FORMAT if image_data_url else "仅输出一段梗概正文。"
         system = _SYNOPSIS_SYSTEM + "\n" + output_format
@@ -781,6 +783,23 @@ def _storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis
     reply = str(connector.invoke(messages, max_tokens=1400) or "").strip()
     if not reply:
         raise ValueError("剧本助手返回了空回复，请重试。")
+    if board_context:
+        from webapp.services.autodraft import _json_object
+        # Only the editor can report a change of state. Never forward an
+        # unstructured acknowledgement as the outcome of a discussion.
+        try:
+            answer = _json_object(reply)
+        except ValueError:
+            answer = {}
+        for key in ("story", "camera"):
+            text = answer.get(key)
+            if set(answer) != {key} or not isinstance(text, str) or not 0 < len(text.strip()) <= 6000:
+                continue
+            if key == "story":
+                return {"reply": "这项改动需要返回剧情修改。确认新剧情后，需重新生成分镜。",
+                        "story_request": text.strip()}
+            return {"reply": text.strip()}
+        raise ValueError("未能区分剧情改动和拍法建议。当前稿未变，请重新发送。")
     return {"reply": reply[:6000]}
 
 

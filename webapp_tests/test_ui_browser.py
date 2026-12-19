@@ -4235,6 +4235,7 @@ def test_chat_visual_choices_and_pending_messages(page):
     assert box.input_value()=="" and log.get_by_text("让画面稳定些",exact=True).count()==1
     pending.pop().fulfill(json={"reply":"保持固定机位。"})
     log.get_by_text("保持固定机位。").wait_for()
+    assert log.get_by_text("仅讨论 · 未改稿").is_visible()
     assert log.get_by_text("让画面稳定些",exact=True).count()==1
     assert log.locator("strong").count()==0
     bubbles = log.locator(".script-chat-turn:visible")
@@ -4267,3 +4268,48 @@ def test_chat_visual_choices_and_pending_messages(page):
     button(page,"标准成片").click()
     assert "1152 × 2048" in page.locator(".ap-quality").inner_text()
     assert api_get("/api/scripts/"+urllib.parse.quote(asset["name"]))["json"]["look"]=="可爱 3D 卡通"
+
+
+def test_discussion_hands_new_performance_back_to_story_without_changing_pending_camera_edit(page):
+    asset, calls = _stub_asset(), []
+    _stub_auto(page, asset, calls)
+    request = "最后一句后让甲眨眼一次。"
+
+    def talk(route):
+        if route.request.post_data_json["mode"] == "discuss":
+            route.fulfill(json=dict(reply="请返回剧情修改。", story_request=request))
+        else:
+            route.fulfill(json=dict(reply="甲问好", outline=dict(roles=[dict(name="甲")],
+                events=[dict(type="dialogue", actor="甲", text="你好")])))
+
+    page.route("**/api/scripts/chat", talk)
+    page.route("**/api/scripts/review", lambda r: r.fulfill(json=dict(stage=r.request.post_data_json["stage"], checks=[])))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    box = page.get_by_label("给剧本助手留言")
+    box.fill("甲问好")
+    button(page, "生成剧情").click()
+    button(page, "先看分镜，调整拍法").click()
+    button(page, "修改这一镜").wait_for()
+    asset["shots"][0]["duration_seconds"] = 10.1
+    box.fill("延长镜头")
+    button(page, "生成修改建议").click()
+    diff = page.locator(".writing-diff").first
+    diff.get_by_text("10.1 秒", exact=False).wait_for()
+    before = diff.inner_text()
+    box.fill("加个眨眼")
+    button(page, "先讨论").click()
+    button(page, "带到剧情修改").wait_for(timeout=4000)
+    assert diff.inner_text() == before and button(page, "生成修改建议").is_disabled()
+    assert request in page.locator(".script-chat-log").inner_text()
+    page.reload(wait_until="networkidle")
+    button(page, "带到剧情修改").click()
+    button(page, "修改剧情").wait_for()
+    assert box.input_value() == request
+    box.fill("")
+    button(page, "返回分镜").click()
+    button(page, "采纳修改").wait_for()
+    assert diff.inner_text() == before and len(calls) == 2
+    button(page, "采纳修改").click()
+    button(page, "带到剧情修改").click()
+    button(page, "修改剧情").wait_for()
+    assert box.input_value() == request

@@ -585,6 +585,16 @@ textarea.input.code {
   border-radius: 9px; overflow-wrap: anywhere;
 }
 .script-chat-turn > div { white-space: pre-wrap; }
+.script-chat-turn .chat-story-request {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  white-space: normal;
+}
+.chat-story-request > div { white-space: pre-wrap; }
 .script-chat-turn.chat-author { align-self: flex-end; background: var(--color-info-bg); }
 
 .script-chat-compose .panel-head-actions { margin-top: 6px; }

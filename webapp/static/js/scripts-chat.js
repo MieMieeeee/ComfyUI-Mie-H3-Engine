@@ -729,6 +729,7 @@ function scriptConversation(looks = {}) {
         if (result.image_text) user.image_text = result.image_text;
         this.pendingTurn = "";
         this.turns = [...this.turns, user, { role: "assistant", content: result.reply, namedRoles: !this.draft,
+          ...(this.draft ? {discussion:true, storyRequest:result.story_request} : {}),
           ...(result.material ? {material: result.material} : {}),
           ...(result.outline ? {outline: result.outline} : {}) }];
         this.message = "";
@@ -791,7 +792,10 @@ function scriptConversation(looks = {}) {
     get defaultTitle() {
       return this.series ? "独立短片 " + (this.series.index + 1) : "对话草稿";
     },
-    returnToStory() {
+    get pendingStoryRequest() {
+      return this.draft && this.turns.length > this.draftAt && this.turns.at(-1)?.storyRequest;
+    },
+    returnToStory(request = "") {
       if (!this.draft || this.busy || this.attachment) return;
       const discussion = this.turns.slice(this.discussionStart);
       const offset = this.draftAt - this.discussionStart;
@@ -816,11 +820,13 @@ function scriptConversation(looks = {}) {
       this.parked = {basis:this.storyKey, discussion, offset, message:this.message, target:this.target,
                      draft:this.draft, proposal:this.proposal, previous:this.previous};
       this.discussionStart = this.draftAt = 0;
-      this.target = this.chatError = this.message = "";
+      this.target = this.chatError = "";
+      this.message = request;
       this.draft = this.proposal = this.previous = this.reviewPending = null;
       this.quickOpen = false;
       this.stashChat();
       this.showStage();
+      if (request) this.$nextTick(() => this.$refs.composer.focus());
     },
     showStage() {
       this.$nextTick(() => this.$refs.steps.scrollIntoView({block:"nearest"}));
@@ -871,7 +877,7 @@ function scriptConversation(looks = {}) {
         if (this.chatError) return;
       }
       const instruction = this.message.trim();
-      if (!instruction && this.turns.length <= (this.draft ? this.draftAt : 0)) return;
+      if (!instruction && (this.pendingStoryRequest || this.turns.length <= (this.draft ? this.draftAt : 0))) return;
       this.chatError = "";
       if (!this.draft && this.canResume && !apply) {
         this.resumeBoard();

@@ -47,6 +47,8 @@ def complete_connections(board):
         shot["connection"] = dict(mode=mode, reason=reason)
     return board
 
+PERFORMANCE_RULE = "新增、删除或改变角色的动作、表情、台词属于修改剧情，即使是无声的小动作。只调整已有表演的拍法或留白才属于分镜。"
+
 SYSTEM = """你负责已确认剧本的分镜。剧情已锁定，人物、实际地点、表演、对白和顺序沿用。画面可以裁切，单人画面与分屏可以互换，包括把全程分屏改为末尾才分屏。这是可执行的拍法，禁止因此返回 blocked。
 按用户最新指令和已采纳的讨论给出最小拍法差异。只返回 JSON，省略无关项，禁止返回剧本或改写文字。
 {"camera":{"framing":"medium_shot","movement":"locked","perspective":"observer"},
@@ -60,7 +62,7 @@ timing 用镜号（整数），秒数为该镜总时长，给已有表演留时�
 优先识别分屏调整。若调整已有两地通话的单人画面/分屏切换时，保持地点、人物和表演不变，单独返回 {"visits":[{"start":1,"name":"甲的客厅","en":"Living room","blocking":{"甲":"坐在沙发上"},"blocking_en":{"甲":"seated on the sofa"}},{"start":2,"name":"两地分屏","en":"Two separate living rooms","blocking":{"甲":"左屏沙发上","乙":"右屏桌旁"},"blocking_en":{"甲":"left panel on the sofa","乙":"right panel by the desk"},"split":{"left":"甲","right":"乙"}}]}。
 visits 覆盖全剧，从事件1开始，每次换画面才新建一项，start 为原稿全局事件编号。每个单人画面只列本地可见人物，同一人连续说话合并。仅分屏段有 split，左右人物按实际原名写。最后一幕才分屏时，前面按发言人切单人画面，最后反应或最后一句才开始分屏。严禁用 two_shot 代替两地分屏。绝不另加事件、时长、进出场。地点 en 只写简短英文环境。
 若用户要求改剧情或拍法无法表示，只返回 {"blocked":"story"} 或 {"blocked":"camera"}，不要擅自替换为其他修改。"""
-SYSTEM += CONNECTION_RULES + """
+SYSTEM += PERFORMANCE_RULE + CONNECTION_RULES + """
 修改与上一镜的连接用 connections 数组，例如 {"connections":[{"shot":2,"connection":{"mode":"audio_only","reason":"画面换场，继续上一镜的旁白。"}}]}。
 只填要修改的镜号，首镜不能指定。拆合分镜时用新镜号。修改连接不改剧情、时长和镜内景别。"""
 

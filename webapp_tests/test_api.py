@@ -1901,3 +1901,32 @@ def test_a_film_lands_on_its_work(plugin_root, monkeypatch):
     data = runner.jobs(grouped=True)
     work = data["groups"][0]
     assert work["film"] == "live_storyboards/film_run/film.mp4"
+
+
+def test_board_discussion_separates_story_requests_from_shooting_advice(client, monkeypatch):
+    from webapp.services import intake
+
+    answers = iter(['{"story":"最后一句后让大鱼眨眼一次。"}',
+                    '{"camera":"可以延长一秒，留出反应时间。"}',
+                    '已确认，动作已经添加。'])
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            assert "大鱼" in messages[-1]["content"]
+            return next(answers)
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+
+    def discuss(text):
+        return client.post("/api/scripts/chat", json=dict(
+            mode="discuss", board_context='{"人物":["大鱼","小鱼"]}',
+            messages=[dict(role="user", content=text)]))
+
+    action = discuss("加个眨眼").get_json()
+    assert action["story_request"] == "最后一句后让大鱼眨眼一次。"
+    assert "返回剧情" in action["reply"] and "已确认" not in action["reply"]
+    advice = discuss("结尾再多留一秒如何？").get_json()
+    assert advice == {"reply":"可以延长一秒，留出反应时间。"}
+    invalid = discuss("加个动作")
+    assert invalid.status_code == 400
+    assert "已确认" not in invalid.get_json()["error"]
