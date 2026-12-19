@@ -160,6 +160,7 @@
           </template>
         </details>
       </template>
+      <small class="ap-accent" x-show="row.pictureWarning" x-text="row.pictureWarning"></small>
       <small class="err" x-show="row.detail" x-text="row.detail"></small>
       <button class="ap-link" x-show="row.kind==='voice' && row.choice.name && samples['character/'+row.choice.name]?.loaded && !preview(row)"
         @click="edit(row,{mode:'h3'})">该演员没有声样 · 音色改用自由生成</button>
@@ -173,7 +174,7 @@
     </div>
   </template>
   <button class="btn primary" x-show="card.canApprove" @click="send('approve',card.slot_id)"
-    x-text="card.status==='stale' && card.kind==='composition'?'已核对，保留这张构图':'确认使用'"></button>
+    x-text="card.status==='stale'?(card.kind==='composition'?'已核对，保留这张构图':'已核对，保留这张图'):'确认使用'"></button>
 </div>
 {% endmacro %}
 {% block content %}
@@ -264,7 +265,12 @@
         </label>
         <div><small>快速预览</small><b x-text="previewSize"></b></div>
         <div><small>标准成片</small><b x-text="finalSize"></b></div>
-        <small class="muted">只影响本制作方案。画风和画幅会用于新生成的构图与视频，已有参考图保留原样，可按需重画。</small>
+        <small class="muted">只影响本制作方案。切换画风或尺寸不会自动重画。</small>
+        <template x-for="row in pictureNotices" :key="row.slot_id">
+          <small role="status"><span class="ap-accent" x-text="row.label+' · '+row.pictureWarning"></span>
+            <span x-text="row.status==='stale'?'请核对后保留或重新生成。':'请留意参考图与新设置是否匹配，可继续使用。'"></span>
+          </small>
+        </template>
       </section>
       <section class="ap-cast" aria-label="选择演员">
       <div class="ap-line ap-section"><h3>选择演员</h3><small class="muted">可选 · 点击头像挑选演员</small></div>

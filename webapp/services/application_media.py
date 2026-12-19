@@ -364,7 +364,7 @@ def _generate(draft, slots, items, explicit):
             prompt_id = comfy.submit(graph)["prompt_id"]
             if items[key]["kind"]=="composition" and choice.get("ref"):
                 choice.setdefault("previous_layout", dict(choice))
-            for field in ("ref","error","dependencies","word_dependencies","visual_inputs","accepted"):
+            for field in ("ref","error","dependencies","word_dependencies","visual_inputs","picture_basis","accepted"):
                 choice.pop(field, None)
             for field in list(choice):
                 if field.startswith(("figure_", "appearance_")) or field in ("profile_media","_attach_description"):
@@ -403,6 +403,7 @@ def advance(draft, action, target):
                 choice.pop("dependencies", None)
                 choice.pop("word_dependencies", None)
                 choice.pop("visual_inputs", None)
+                choice.pop("picture_basis", None)
                 choice.pop("previous_layout", None)
                 choice["accepted"] = True
             continue

@@ -1213,3 +1213,74 @@ def test_project_look_and_dimensions_drive_each_sampling_path(client, applicatio
     assert "42" not in refine
     reset = save(client,application,d,visual_style="",video_size="960x544").get_json()
     assert reset["script"] == initial["script"] and not reset["confirmed"]
+
+
+@pytest.mark.parametrize("key", ["scene:bakery","composition:bakery","first_frame:scene_01","last_frame:scene_01"])
+def test_generated_picture_keeps_render_options_until_approved(client,application,tela_images,monkeypatch,key):
+    from PIL import Image
+    submitted=[]
+    monkeypatch.setattr(comfy,"submit",lambda graph: submitted.append(graph) or {"prompt_id":"abc"})
+    output=config.COMFYUI_ROOT/"output"
+    output.mkdir(parents=True,exist_ok=True)
+    Image.new("RGB",(64,32),"red").save(output/"test.png")
+    monkeypatch.setattr(comfy,"history",lambda _:{"outputs":{"2":{"images":[{"type":"output","filename":"test.png"}]}}})
+    d=client.get(application).get_json()
+
+    def go(action,**kwargs):
+        res=save(client,application,d,action=action,slot_id=key,**kwargs)
+        assert res.status_code==200, res.get_json().get('error')
+        return res.get_json()
+
+    def status():
+        return next(b['status'] for b in d['bindings'] if b['slot_id']==key)
+
+    d=go("generate",visual_style="可爱 3D 卡通",changes={key:dict(mode="interactive",prompt="一张剧照")})
+    d=go("save",video_size="544x960")
+    assert status()=="generating"
+    d=go("poll")
+    assert status()=="stale"
+    assert d["picture_changes"][key]=={"size":["960x544","544x960"]}
+    d=go("approve",expected_input_hash=d["input_hash"])
+    assert status()=="ready" and not d["picture_changes"]
+    d=go("confirm")
+    d=go("save",visual_style="写实电影")
+    assert status()=="stale" and not d["confirmed"]
+    assert d["picture_changes"][key]=={"look":["可爱 3D 卡通","写实电影"]}
+    assert save(client,application,d,action="confirm").status_code==400
+    assert len(submitted)==1
+    d=go("generate")
+    d=go("poll")
+    assert status()=="review" and not d["picture_changes"] and len(submitted)==2
+    d=go("approve")
+    assert go("confirm")["confirmed"]
+
+
+def test_upload_and_portrait_picture_options_are_advisory(client,application):
+    d=client.get(application).get_json()
+    choices={k:dict(mode="existing",ref=upload(client,color)) for k,color in (("scene:bakery","red"),("portrait:character_1","blue"))}
+    d=save(client,application,d,changes=choices,action="save").get_json()
+    d=save(client,application,d,video_size="544x960",action="confirm").get_json()
+    assert d.get("confirmed") and list(d["picture_changes"])==["scene:bakery"], d.get("error")
+    d=save(client,application,d,visual_style="写实电影",action="confirm").get_json()
+    assert d["confirmed"] and set(d["picture_changes"])==set(choices)
+    assert "size" not in d["picture_changes"]["portrait:character_1"]
+
+
+def test_legacy_picture_checks_saved_options_before_first_new_save(client,application):
+    key = "composition:bakery"
+    original = client.get(application).get_json()
+    saved = save(client,application,original,changes={key:dict(mode="existing",ref=upload(client))},
+                 visual_style="水彩绘本",video_size="768x768").get_json()
+    path = app._path(saved["board_hash"], saved["title"])
+    data = json.loads(path.read_text(encoding="utf-8"))
+    choice = data["choices"][key]
+    choice.pop("picture_basis")
+    choice.update(mode="auto",prompt="原构图")
+    app.write_json(path, data)
+    previous = client.get(application).get_json()
+    assert previous["picture_changes"] == {}
+    changed = save(client,application,previous,action="save",video_size="544x960").get_json()
+    assert changed["picture_changes"][key] == {"size":["768x768","544x960"]}
+    assert changed["dependency_changes"][key] == ["视频尺寸"]
+    restored = save(client,application,changed,action="save",video_size="768x768").get_json()
+    assert restored["dependency_changes"] == {} and restored["picture_changes"] == {}

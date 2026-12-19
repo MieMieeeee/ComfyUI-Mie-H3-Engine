@@ -439,6 +439,15 @@ def _media_mark(item, cache):
     return digest([cache[key], item.get("preprocess")])
 
 
+def _picture_settings(kind, choice, look, size):
+    if kind == "voice" or not (choice.get("ref") or choice.get("job") or choice.get("name")):
+        return {}
+    selected = {"look": look or ""}
+    if kind in ("scene", "composition", "first_frame", "last_frame"):
+        selected["size"] = size
+    return selected
+
+
 def _review_dependencies(draft, slot, choice, item, deps, words, bindings, labels):
     key = slot["slot_id"]
     old_media = choice.setdefault("dependencies", deps)
@@ -465,6 +474,9 @@ def _review_dependencies(draft, slot, choice, item, deps, words, bindings, label
         if layout:
             draft["layout_changes"].setdefault(key, []).append(dict(
                 label=label, image=image, text=text, before=before.get(dep), after=visual.get(dep)))
+    changes = draft["picture_changes"].get(key)
+    if changes and choice.get("mode") in ("auto", "interactive") and slot["kind"] != "portrait":
+        changed.extend("全片画风" if field == "look" else "视频尺寸" for field in changes)
     if changed:
         draft["dependency_changes"][key] = changed
         item["status"] = "stale"
@@ -475,6 +487,7 @@ def _fill(draft, choices, times):
     labels = {s["slot_id"]:s["label"] for s in draft["slots"]}
     draft["dependency_changes"] = {}
     draft["layout_changes"] = {}
+    draft["picture_changes"] = {}
     media, descriptions, cache = {}, {}, {}
     for slot in draft["slots"]:
         key = slot["slot_id"]
@@ -502,6 +515,12 @@ def _fill(draft, choices, times):
             item["profile_note"] = "构图已更换，请重新确认人物位置。"
         deps = {dep:media[dep] for dep in slot["depends_on"]}
         words = {dep:descriptions[dep] for dep in slot["depends_on"]}
+        current = _picture_settings(slot["kind"], choice, draft["script"].get("look"), draft.get("video_size","960x544"))
+        if current:
+            baseline = choice.setdefault("picture_basis", current)
+            delta = {k: [baseline.get(k), v] for k, v in current.items() if baseline.get(k) != v}
+            if delta:
+                draft["picture_changes"][key] = delta
         if choice.get("ref") or choice.get("job"):
             _review_dependencies(draft, slot, choice, item, deps, words, bindings, labels)
         media[key] = digest([mark, deps])
@@ -552,6 +571,8 @@ def _change(previous, new):
         if (selection.get("ref") or selection.get("name")) and not selection.get("job"):
             selection["_attach_description"] = True
     same_media = all(previous.get(k,"")==selection.get(k,"") for k in ("name","ref"))
+    if same_media and "picture_basis" in previous:
+        selection["picture_basis"] = previous["picture_basis"]
     if same_media and selection.get("ref"):
         for k in ("dependencies","word_dependencies","visual_inputs"):
             if k in previous:
@@ -710,6 +731,14 @@ def application(name, title, request=None):
             region = choice.pop("region", None)
             if region and key in slots and slots[key]["kind"] == "portrait":
                 draft["restored_portraits"].append(slots[key]["label"])
+        # Older drafts have no per-image stamp. Compare against the last
+        # saved options, never the new values arriving in this request.
+        for key, choice in choices.items():
+            if key in slots and "picture_basis" not in choice:
+                basis = _picture_settings(slots[key]["kind"], choice,
+                    saved.get("visual_style") or script.get("look"), saved.get("video_size", visual_options.DEFAULT_SIZE))
+                if basis:
+                    choice["picture_basis"] = basis
         cuts, seeds = saved.get("cuts", {}), saved.get("seeds", {})
         if not saved:
             cuts = _recommended_cuts(draft["acts"])
@@ -724,8 +753,9 @@ def application(name, title, request=None):
             check = (request.get("action") == "confirm" and (
                 "expected_input_hash" in request or any(c.get("name") for c in choices.values()))) or (
                 request.get("action") == "approve" and "expected_input_hash" in request)
-            if check and changes:
+            if check:
                 base = copy.deepcopy(draft)
+                visual_options.configure(base, saved.get("visual_style",""), saved.get("video_size", visual_options.DEFAULT_SIZE))
                 _resolve(base, copy.deepcopy(choices), times, cuts, seeds)
                 _check_inputs(base, request)
             cuts, seeds = request.get("cuts", cuts), request.get("seeds", seeds)
@@ -755,8 +785,6 @@ def application(name, title, request=None):
         _resolve(draft, choices, times, cuts, seeds)
         if request is not None:
             action = request.get("action", "save")
-            if check and not changes:
-                _check_inputs(draft, request)
             if action == "confirm" and request.get("reviewed_input_hash", draft["input_hash"]) != draft["input_hash"]:
                 raise Conflict("预览后素材或描述已变动，请重新核对本次外貌。")
             if action == "identities":

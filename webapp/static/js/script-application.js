@@ -91,6 +91,18 @@ function scriptApplication() {
       }
       this.audit=[];
     },
+    pictureWarning(choice) {
+      const basis=choice.picture_basis;
+      if(!basis || !choice.ref && !choice.name)return "";
+      const changes=[];
+      const look=this.visualStyle || this.data.original_look || "";
+      if(basis.look!==look)changes.push("画风 "+(basis.look||"随剧本")+" → "+(look||"随剧本"));
+      if(basis.size && basis.size!==this.videoSize)changes.push("尺寸 "+basis.size+" → "+this.videoSize);
+      return changes.join("，");
+    },
+    get pictureNotices(){
+      return this.rows.filter(r=>r.pictureWarning);
+    },
     get rows() {
       if (!this.data) return [];
       const slots = this.data.slots.concat((this.data.overrides||[]).filter(o=>!this.data.slots.some(s=>s.slot_id===o.slot_id)));
@@ -99,12 +111,17 @@ function scriptApplication() {
         const local = !!s.shot_id && ["voice","composition"].includes(s.kind);
         const choice = this.changes[key] || this.data.choices[key] || {mode:local?"inherit":"h3"};
         const binding = this.data.bindings.find(b=>b.slot_id===key);
-        const status = this.changes[key] ? (["inherit","h3"].includes(choice.mode) ? "skipped" : choice.mode==="text" ?
+        const previous=this.data.choices[key];
+        const same=previous && choice.mode===previous.mode && choice.ref===previous.ref && choice.name===previous.name;
+        const pictureWarning=same ? this.pictureWarning(previous) : "";
+        let status = this.changes[key] ? (["inherit","h3"].includes(choice.mode) ? "skipped" : choice.mode==="text" ?
           (choice.description_en?.trim() || /^[A-Za-z]/.test(choice.description||"") ? "ready":"pending") : choice.name||choice.ref?"ready":"pending") : binding?.status || "skipped";
+        if(pictureWarning && s.kind!=="portrait" && ["auto","interactive"].includes(choice.mode) &&
+           ["ready","review"].includes(status)) status="stale";
         const asset=this.samples[(s.role_id?"character/":"scene/")+choice.name];
         const pending = choice.name && choice.media_only!=="yes" && !choice.description && !choice.description_en &&
           (s.kind==="voice" ? asset?.voicePending : asset?.imagePending);
-        return {...s, choice, status, local, unverified:this.changes[key] ? !!pending : binding?.unverified,
+        return {...s, choice, status, local, pictureWarning, unverified:this.changes[key] ? !!pending : binding?.unverified,
           detail:this.changes[key] ? (pending?(s.kind==="voice"?"音色描述待核对，本次仅用声样。":"图片描述待核对，本次仅用图片。"):"") : binding?.error||binding?.profile_note,
           options:s.role_id ? this.data.characters : this.data.environments,
           canGenerate:this.data.presets.includes(s.kind) || this.presets.includes(s.kind),
@@ -330,6 +347,7 @@ function scriptApplication() {
     layoutReview(row) {
       const deps=row.choice.dependencies||{};
       if(row.status==="stale"){
+        if(row.pictureWarning)return "核对构图后可保留，也可按当前设置重画。";
         const changed=this.data.dependency_changes?.[row.slot_id]||[];
         return (changed.length?changed.join("、"):"参考素材")+"已变更。核对后可确认沿用，或按当前选角重新生成。";
       }
