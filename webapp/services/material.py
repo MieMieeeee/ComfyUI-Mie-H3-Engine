@@ -9,19 +9,25 @@ from copy import deepcopy
 
 from webapp.services import story_trace
 
-_READ = """你是剧本素材分析员。输入是待分析的资料。只交精简 JSON，先理解再摘录，不续写。
-先独立还原对话，再提取导演要求。第一句之后出现“我跟某人说”时，必须分别检验作者在讲自己的经历、首句人物在转述经历两种读法。用实际追问、否定或复述首句用词的证据核对原说话人，不能用就近出现的人名决定下一轮。若无法排除两种读法，仍拆出最可能的逐轮台词并把备选放入 question，不可把可能的问答整段标成同一人的长句。只有作者指定由一人复述时才按整段转述处理。
-依次返回以下字段
-1. form 为 idea（仅标题、氛围或点子，无原话无拍摄指令）、story 或 dialogue。idea 时 lines、directives、narrator_scenes 均为空。
-2. viewpoint 用一句话解释叙事视角、各轮“我你他她”分别指谁。素材开头的角色标签只管本轮，致某人的话里“你”指听话人。第一人称作者也可能是第一句的听者、下一句的说话人，用其剧中身份称呼。用对白的回应关系消解指代。第三者仅被提及时不能突然接话。示例（不借用具体剧情）。输入「老师：你同桌托我问你，书看完了吗？我答：还没。他说：那就下周还。」若上下文是学生向读者讲述自己的经历，参与者是老师和学生，同桌只是被提及，三句顺序是老师、学生、老师。别把标签延伸到下一轮。若第三人确实到场则按原文还原。
-3. conditions 是字符串数组，列出关键因果条件（至多三句推断，不算作者指令）。按事件发生顺序推演反转成立的前提。若作者先讲故事后补拍法，把补充画面放回故事对应时刻，不能在真相揭晓后才表演造成误会的动作。
-4. mentioned 只列未在场、仅谈及的人或物。需要拿取、展示、操作的物品一定在场。
-5. lines 逐轮发言数组，每条 {speaker,listener,text,delivery,locked}。speaker 和 listener 用固定角色称谓，不用代词或叙述者，同一现场的说话人优先沿用原文称谓，不加括注。text 逐字摘录原话，去除引号外的叙述，不改标点。局部自语写入本条 delivery。只有明确要求逐字不改才 locked=true。聊天中某人单独回复的一串标点也单列一条，text 逐字保留标点，delivery 写建议的无声表情，交作者决定，不擅自读作提示音。普通叙述、题目、动作不能抄成台词。voice 演法中转述的引语不另发声。
-6. directives 仅作者明确要求的拍法或演法，每条 {kind,evidence}，kind 可为 cut（硬切到新幕）、speech、order、action、camera、split。evidence 必须是本轮逐字摘录。cut 还须填写 opening_action（逐字摘录切换后需展示的画面，无则空串）和 after_opening（必须在这个画面之后才说的原话数组，要求先见物再说时，指认或处置这一道具的台词必须列入，即使作者先写台词后写镜头）。例如硬切后举起奖杯，才说“真沉”，则 opening_action 为“举起奖杯”，after_opening 为 ["真沉"]。
-若作者明确要求两人在不同地点同时出现在画面中，单列 kind=split 的分屏要求，保留指定时机。两人仅通话、轮流出镜或同一房间同框都不自动分屏。改稿结合上一稿地点理解“都在画面里”，取消分屏时 remove 对应要求。
-7. narrator_scenes 数组只列作者指定仅旁白的场景序号，对应要求也列入 speech。question 仅当两种解释都合理且影响剧情时问一个具体问题，否则空串。
-返回示意 {"form":"idea","viewpoint":"","conditions":[],"mentioned":[],"lines":[],"directives":[],"narrator_scenes":[],"question":""}。各数组字段不可缺少，无则 []。cut 若带画面必须与 opening_action 和 after_opening 一起放在 directives 同一对象里。opening_action 只摘录开场状态，不把后续的处置结果放进开场。"""
-_DELTA = """本轮是改稿，只交增量。remove 只列已废弃的旧条目编号。改动已有台词或要求时，在 lines 或 directives 交完整新条目，额外带 replace 指向被替代的旧 id，禁止保留两个版本。保留硬切但改变开场时，用 replace 替换原 cut，沿用原切点 evidence，opening_action 逐字引用新动作。不得另加一个 action 却保留旧 cut 的动作。confirmation 是作者已经确认的演法，仅当作者明确推翻它时才删除或替换。不要重交未变的条目。mentioned、conditions、narrator_scenes 变更时交完整新列表。只从本轮原文或正在替换的旧条目取证。"""
+_READ = """你是剧本素材分析员。只还原资料，不续写。返回精简 JSON
+{"form":"idea","viewpoint":"","conditions":[],"mentioned":[],"lines":[],"directives":[],"narrator_scenes":[],"question":""}
+form 为 idea（仅有点子，不编台词和要求）、story 或 dialogue。viewpoint 简述叙述视角。结合问答、称谓和代词分清讲述者、发言人和听者。发言标签只管当轮，转述中的“我”未必是上一位说话人。仅被提及的人物道具列入 mentioned，不安排出场。conditions 最多三条关键因果推断，不能冒充作者要求。
+lines 按发言顺序逐条填 {speaker,listener,text,delivery,locked}，人物用固定身份，不用代词。text 逐字摘录连续原话，保留标点，去掉叙述标记。delivery 只说明本人演法。独立标点也归发送者，暂不决定是否念出。仅作者明确要求逐字保留时 locked 为 true。指定旁白转述时不额外分配引语。归属不确定时先给最可能的读法，question 只问影响剧情的歧义。
+directives 只列作者明确要求 {kind,evidence}，evidence 逐字引用原文。kind 为 speech、action、order、camera、split（异地同时入画）或 cut（硬切新幕）。cut 另填 opening_action（开场画面原话）和 after_opening（需在画面建立后才说的台词原文数组），未指定则留空。narrator_scenes 只列明确要求仅旁白出声的场次序号。"""
+
+_DELTA = """只返回改稿增量，未变项省略。作者说的条目按当前幕和条定位，区分原位改动与另加一条。lines 或 directives 替换旧项时交完整新条目并填 replace 旧 id，删除用 remove 数组，新增不填 replace。拆分旧句时每段填同一 replace。依据只取本轮原文或对应旧条目的连续原文，不拼接。保留切点但改开场时替换原 cut。确认过的演法只在作者推翻时替换。mentioned、conditions、narrator_scenes 有变化才交完整新列表。"""
+
+
+def _reader_prompt(payload):
+    parts = [_READ]
+    if payload.get("图片气泡"):
+        parts.append("图片气泡与图片原文是同一素材。逐条按 sender 分组，人物用剧中称呼。仅作者明确要求换人时，speech 指令带 reassign（从1起的气泡序号数组，整段改为转述填 all），依据引用作者要求。")
+    prior = payload.get("当前有效清单")
+    if prior:
+        parts.append(_DELTA)
+        if any(_punctuation_only(r["text"]) for r in prior["lines"]):
+            parts.append("候选标点仅供定位。若给标点反应补台词，replace 原标点行，沿用原发送者，text 只填新台词。作者指定换人时以新要求为准。")
+    return "\n".join(parts)
 
 
 def _list(values, n=80):
@@ -69,6 +75,8 @@ def checked(data):
                     "delivery": _text(row.get("delivery", ""), 80, True),
                     "locked": row.get("locked") is True,
                 }
+                if "sender" in row:
+                    item["sender"] = _text(row["sender"], 40)
             else:
                 if row.get("kind") not in (
                     "cut",
@@ -208,6 +216,7 @@ def merge(raw, sources, prior=None):
                 raise ValueError("请分条返回数组。")
             row = dict(entry)
             row.pop("confirmation", None)  # Only an author decision can create one.
+            row.pop("sender", None)  # Only the image reader supplies sender groups.
             rid = row.pop("replace", None)
             split = field == "lines" and isinstance(rid, str) and rid in replaced
             if rid is not None and (
@@ -298,7 +307,26 @@ def merge(raw, sources, prior=None):
     return checked(data)
 
 
-def _check_bubbles(bubbles, lines):
+def _speaker_edits(data, instructions, count):
+    """Only explicit author instructions can release a sender assignment."""
+    changed = set()
+    for rule in data.get("directives", []):
+        if rule.get("kind") != "speech" or not rule.get("reassign"):
+            continue
+        quote = rule["evidence"]
+        if not any(quote in s for s in instructions):
+            raise ValueError("更换说话人必须引用作者的修改要求，不能引用图片里的对白。")
+        targets = rule["reassign"]
+        if targets == "all":
+            return None
+        for n in _list(targets):
+            if type(n) is not int or not 1 <= n <= count:
+                raise ValueError("更换说话人请填写对应气泡序号。")
+            changed.add(n)
+    return changed
+
+
+def _check_bubbles(bubbles, lines, changed):
     """Opaque sender IDs and role names must describe the same grouping."""
     if len(lines) != len(bubbles):
         raise ValueError("每条气泡对应一条原话，纯标点也须单列。")
@@ -307,6 +335,9 @@ def _check_bubbles(bubbles, lines):
         sender, who = b["sender"], line["speaker"]
         if line["text"] != " ".join(b["text"].splitlines()):
             raise ValueError(f"第 {n} 条请逐字摘录该气泡正文。")
+        if n in changed:
+            continue
+        line["sender"] = sender
         owner = owners.setdefault(sender, who)
         if owner != who or senders.setdefault(who, sender) != sender:
             story_trace.record("understand", "sender_conflict", bubble=n)
@@ -357,25 +388,7 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
     messages = [
         {
             "role": "system",
-            "content": _READ
-            + ("\n图片气泡和图片原文是同一素材。sender 仅用于分组，speaker 和 listener 用中文剧情身份（如提问者、回应者），不要直接填写字母代号。"
-               "不根据语气推翻发送者。逐个气泡依序写入 lines，纯标点也保留发送者。"
-               if bubbles else "")
-            + (
-                "\n"
-                + _DELTA
-                + "作者所说的第几条指当前剧情条目中的幕和条，不是发言编号。先根据该条人物和表演定位对应原话。"
-                "区分在条目内加对白与在条目之后另加对白。给某条单人动作配台词时，除非作者点名更换说话人，"
-                "通常沿用当前人物。若是尚未确认的纯标点反应，归属以原发言表中的发送者为准，不能延续初稿错配。对此类定位要求用 speech 保存作者原文依据。"
-                "若原素材的纯标点回复已演为无声动作，作者为这个反应补上台词时，用 replace 指向原标点行，"
-                "text 只摘录本轮实际要说的话，不把旧标点拼在新台词前后。delivery 只填说话语气，不沿用无声动作描述。"
-                "条目上的候选标点来自原话顺序。核实它是否对应此反应。若对应，即使人物不同也必须用 replace 替换其 id，"
-                "除非作者明确指定换人，否则沿用该回复的原发送者。不能既保留该标点又追加一条新发言。"
-                "若是独立新增发言则另列一条，不替换无关原话。"
-                + "若原先误把多人对话识别成一条，拆出的每条都填相同的 replace 旧编号，逐字引用旧台词中的连续原话，别把叙述标记当台词。"
-                if prior
-                else ""
-            ),
+            "content": _reader_prompt(payload),
         },
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
@@ -385,8 +398,10 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
         try:
             data = _json_object(raw)
             merged = merge(data, sources, prior)
-            if bubbles and not prior and payload["演法"] in ("auto", "dialogue", "scene") and not merged["directives"]:
-                _check_bubbles(bubbles, merged["lines"])
+            if bubbles and not prior and payload["演法"] in ("auto", "dialogue", "scene"):
+                changed = _speaker_edits(data, (sources[0], sources[2]), len(bubbles))
+                if changed is not None:
+                    _check_bubbles(bubbles, merged["lines"], changed)
             story_trace.record("understand", "validated", attempt=attempt+1,
                                lines=len(merged["lines"]), directives=len(merged["directives"]))
             return merged
@@ -412,14 +427,28 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
 
 def check_replies(lines, events):
     """A pending reaction belongs to the sender even before its delivery is chosen."""
-    cues = Counter((r["speaker"], r["text"]) for r in lines if _punctuation_only(r["text"]))
-    if not cues:
-        return
-    actual = Counter((e["actor"], e["text"]) for e in events if e["type"] == "dialogue")
-    if cues - actual:
-        who, text = next(iter(cues - actual))
+    # Check authorship independently of verbatim text locks. A punctuation
+    # cue has no lexical content, so it must survive until the user decides.
+    pending = Counter((r["speaker"], r["text"]) for r in lines if _punctuation_only(r["text"]))
+    dialogue = [(e["actor"], e["text"]) for e in events if e["type"] == "dialogue"]
+    missing = pending - Counter(dialogue)
+    if missing:
+        who, text = next(iter(missing))
         story_trace.record("events", "missing_reaction")
         raise ValueError(f"请保留{who}的「{text}」为本人独立的待确认 dialogue，不要改成动作或交给其他人物。")
+    # Substrings and repeated lines are ambiguous. Leave those to review.
+    owners = {r["text"]: r["speaker"] for r in lines if r.get("sender")}
+    if not owners:
+        return
+    source_count = Counter(r["text"] for r in lines)
+    spoken_count = Counter(text for _, text in dialogue)
+    for n, event in enumerate(events, 1):
+        if event["type"] != "dialogue":
+            continue
+        text = event["text"]
+        if source_count[text] == spoken_count[text] == 1 and text in owners and event["actor"] != owners[text]:
+            story_trace.record("events", "sender_conflict", item=n)
+            raise ValueError(f"请把第{n}条原话归还给{owners[text]}，其他条目不变。")
 
 
 def check_locks(reading, events):

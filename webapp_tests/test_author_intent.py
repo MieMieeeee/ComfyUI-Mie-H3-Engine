@@ -673,3 +673,43 @@ def test_unchanged_action_decision_is_scoped_to_its_evidence(monkeypatch):
     assert author_review.story(updated, turns)["checks"][0]["status"] == "ok"
     updated["events"][0]["text"] = "低头微笑"
     assert author_review.story(updated, turns)["checks"][0]["status"] == "ask"
+
+
+@pytest.mark.parametrize("kind", ["camera", "split", "action", "order", "speech"])
+def test_directing_notes_do_not_change_chat_owners(kind):
+    bubbles = [dict(sender=s, text=t) for s,t in zip("XYYX", ["钥匙呢", "在门上", "别拔", "……"])]
+    note = "用近景" if kind == "camera" else "调整表演"
+    def answer(people):
+        return dict(lines=[dict(speaker=s,text=b["text"]) for s,b in zip(people,bubbles)],
+                    directives=[dict(kind=kind,evidence=note)])
+    c = Model(answer("甲乙乙乙"), answer("甲乙乙甲"))
+    read = material.interpret(c, note, "\n".join(b["text"] for b in bubbles), bubbles=bubbles)
+    assert [line["speaker"] for line in read["lines"]] == list("甲乙乙甲")
+    events = [dict(type="dialogue",actor=r["speaker"],text=r["text"]) for r in read["lines"]]
+    events[1]["actor"] = "甲"
+    with pytest.raises(ValueError, match="乙"):
+        material.check_replies(material.checked(read)["lines"], events)
+
+
+def test_chat_reassignment_is_scoped_and_requires_author_evidence():
+    bubbles = [dict(sender=s, text=t) for s,t in zip("ABAA", ["哪天", "周末", "周六", "！"])]
+    note = "第三句交给乙"
+    def answer(people):
+        return dict(lines=[dict(speaker=s,text=b["text"]) for s,b in zip(people,bubbles)],
+                    directives=[dict(kind="speech",evidence=note,reassign=[3])])
+    c = Model(answer("甲乙乙乙"),answer("甲乙乙甲"))
+    result = material.interpret(c,note,"哪天\n周末\n周六\n！",bubbles=bubbles)
+    assert [r["speaker"] for r in result["lines"]] == list("甲乙乙甲")
+    bad = answer("甲乙乙甲")
+    bad["directives"][0].update(evidence="周六")
+    with pytest.raises(ValueError):
+        material.interpret(Model(bad,bad),"按图写作","哪天\n周末\n周六\n！",bubbles=bubbles)
+
+
+def test_partial_or_repeated_text_does_not_prove_a_sender_swap():
+    rows = [dict(speaker="甲", sender="X", text="好"), dict(speaker="乙", sender="Y", text="你好")]
+    events = [dict(type="dialogue", actor="甲", text="可以"), dict(type="dialogue", actor="乙", text="你好")]
+    assert material.coverage(rows, events)[0]["note"]
+    material.check_replies(rows, events)
+    # A reply reassigned by the author and an unchanged one can have the same text.
+    material.check_replies(rows[:1], [dict(type="dialogue", actor=actor, text="好") for actor in "乙甲"])

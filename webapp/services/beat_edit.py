@@ -212,17 +212,10 @@ def arrange(outline, messages):
             draft[field] = {(eid(i) if field=="sustained_actions" else m[eid(i)]):
                             (eid(v) if field=="sustained_actions" else v) for i,v in rows}
         validate(draft)
-        for i, row in enumerate(draft["events"], 1):
-            if (row["type"] == "action" and not row.get("actors")
-                    and re.search(r"(?:压低|提高|放低)(?:了)?(?:声音|嗓音|音量)|笑着(?:说|开口)", row["text"])
-                    and "说完" not in row["text"]):
-                if (i < len(m) and draft["events"][i]["type"] == "dialogue"
-                        and draft["events"][i]["actor"] == row["actor"] and m[eid(i)] != m[eid(i+1)]):
-                    raise ValueError(f"第{i}条是本人第{i+1}条发言的语气，请把{i+1}加入 join_previous，不要与上一位人物并拍。")
         return draft
     return _ask(RULES+"\n保留上一稿中未要求变动的同拍、持续和停顿，按新事件序号输出。",
                 dict(上一稿时间安排=previous,作者要求=[t.get("content","") for t in messages if t.get("role")=="user"],
-                           事件表=_reading_refs(o),事件=dict(enumerate(o["events"],1))),parse)
+                           事件表=_reading_refs(o),事件=dict(enumerate(o["events"],1))),parse,stage="beats")
 
 
 def repair_directions(board):

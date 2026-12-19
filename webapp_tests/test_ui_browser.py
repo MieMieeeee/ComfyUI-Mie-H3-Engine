@@ -3416,7 +3416,7 @@ def test_a_generated_role_can_stay_text_only_or_add_a_reference(page):
         BASE + "/api/assets/character/" + urllib.parse.quote(name.input_value())
     ).status == 404
     page.get_by_label("描述", exact=True).fill("戴红围巾的小兔")
-    page.get_by_label("音色描述（角色必填）", exact=True).fill("youthful cheerful voice")
+    page.get_by_role("textbox", name="音色描述（角色必填）", exact=True).fill("youthful cheerful voice")
     page.locator('input[type=file][accept="image/*"]').set_input_files(
         {"name": "rabbit.png", "mimeType": "image/png", "buffer": png_bytes()})
     page.get_by_role("button", name="💾 保存", exact=True).click()

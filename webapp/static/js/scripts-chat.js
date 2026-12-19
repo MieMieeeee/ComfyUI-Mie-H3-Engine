@@ -3,8 +3,9 @@ const STORY_STEPS = {
   image: [0, "识读图片文字"], understand: [0, "理解素材与发言归属"],
   cast: [1, "确定人物和场景"], places: [1, "设置场景与站位"], place_fields: [1, "补齐场景信息"],
   performance: [1, "整理表演要求"], events: [2, "编排动作与对白"], positions: [1, "修正人物站位"],
+  cue_translation: [2, "核对语气与同步动作"],
   audit: [3, "核对原文和剧情"], revise: [3, "按核对意见修订"], fantasy: [3, "设计内心戏"],
-  beats: [3, "编排同步动作与对白"], review: [3, "编排同步动作与对白"],
+  beats: [3, "编排同步动作与对白"], review: [3, "核对剧情与作者要求"], camera: [3, "核对分镜与拍法"],
 };
 
 const SCRIPT_STYLES = {

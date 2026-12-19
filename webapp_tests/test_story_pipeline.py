@@ -678,3 +678,109 @@ def test_position_target_follows_global_cast_and_source(en):
     ).replace("Character 2", "Character 3")
     assert out["blocking_en"]["兔子妈妈"] == "Facing Character 1"
     assert scene_row["blocking_en"]["小兔子"] == en
+
+
+def test_beat_retry_does_not_become_review(client, monkeypatch, tmp_path):
+    import sqlite3
+    from webapp.services import intake, autodraft
+    outline = dict(roles=[dict(name="船长")], events=[dict(type="dialogue",actor="船长",text="靠岸。")])
+    monkeypatch.setattr(intake,"storyboard_chat",lambda *a,**kw:dict(outline=outline))
+    class Provider:
+        def __init__(self): self.responses = iter(['{}','{"join_previous":[]}'])
+        def invoke(self,*args,**kwargs): return next(self.responses)
+    monkeypatch.setattr(autodraft,"_connector", Provider)
+    trace = "cd"*16
+    r = client.post("/api/scripts/chat",json=dict(mode="synopsis",messages=[dict(role="user",content="靠岸")],
+                     trace_id=trace,arrange_beats=True))
+    assert r.status_code == 200 and not r.json.get("beat_warning")
+    assert client.get("/api/scripts/progress/"+trace).json == dict(stage="beats",attempt=2)
+    with sqlite3.connect(tmp_path/"story-diagnostics.sqlite3") as db:
+        starts = db.execute("select stage,attempt from story_steps where event='start' and trace=?", (trace,)).fetchall()
+    assert starts == [("request",1),("beats",1),("beats",2)]
+
+
+def test_diagnostics_initializes_once_and_trims_in_batches(client, tmp_path):
+    from contextlib import closing
+    from flask import g
+    import time
+    from webapp.services import story_trace as trace
+    with client.application.test_request_context("/"):
+        g.story_trace = "d"*32
+        g.story_start = time.monotonic()
+        trace.record("request")
+        with closing(trace._db()) as db, db:
+            assert db.execute("pragma journal_mode").fetchone()[0] == "wal"
+            assert db.execute("pragma user_version").fetchone()[0] == 1
+            db.execute("INSERT INTO story_steps(id) VALUES(5098)")
+        trace.record("events")
+        with closing(trace._db()) as db:
+            assert db.execute("SELECT count(*) FROM story_steps WHERE id=1").fetchone()[0] == 1
+        trace.record("events", "reply")
+        with closing(trace._db()) as db:
+            assert db.execute("SELECT count(*) FROM story_steps WHERE id=1").fetchone()[0] == 0
+        assert trace.progress(g.story_trace) == {"stage":"events","attempt":1}
+
+
+def test_bad_cue_english_only_repairs_broken_fields():
+    class Provider:
+        def invoke(self, messages, **kw):
+            assert "包裹" not in messages[1]["content"]
+            return '{"translations":["quietly","smiling"]}'
+    rows = [dict(type="dialogue", actor="旅客", text="包裹到了。",
+                 delivery=dict(text="低声", en="低声"), during=dict(text="微笑"))]
+    result = story_outline._repair_cue_english(Provider(), rows, [dict(name="旅客")])
+    assert result[0] == dict(rows[0], delivery=dict(text="低声", en="quietly"), during=dict(text="微笑",en="smiling"))
+    assert "en" not in rows[0]["during"]
+    assert story_outline._repair_cue_english(None, result, []) is result
+
+
+def test_chat_image_to_confirmed_reaction_with_camera_request(client, monkeypatch):
+    from webapp.services import autodraft, story_outline
+    note = "只用固定机位"
+    pair = ["读者", "店主"]
+    texts = ["书找到了吗？", "找到了。", "还夹着借条。", "！"]
+    actors = [pair[i] for i in (0, 1, 1, 0)]
+    bubbles = [dict(sender=s, text=t) for s,t in zip("XYYX", texts)]
+    reading = dict(lines=[dict(speaker=a, text=t) for a,t in zip(actors, texts)],
+                   directives=[dict(kind="camera", evidence=note)])
+    place = dict(name="书店", en="A bookstore", blocking=dict(zip(pair, ["左侧", "右侧"])))
+    events = [line(a,t) for a,t in zip(actors, texts)]
+    wrong = events[:-1] + [line("店主", "！")]
+    replies = iter([dict(bubbles=bubbles), reading,
+                    dict(roles=[dict(name=n) for n in pair], setting="书店", scenes=[place]),
+                    dict(events=wrong), dict(events=events), dict(issue=""), dict(join_previous=[])])
+    class Model:
+        def invoke(self, *args, **kwargs):
+            return json.dumps(next(replies))
+    monkeypatch.setattr(autodraft, "_connector", Model)
+    monkeypatch.setattr(story_outline, "check_image_data_url", lambda _: None)
+    turn = dict(role="user", content=note)
+    chat = "/api/scripts/chat"
+    read = client.post(chat, json=dict(mode="synopsis", phase="understand", messages=[turn], image="test"))
+    assert read.status_code == 200, read.json
+    turn.update(reading=read.json["material"], image_text=read.json["image_text"])
+    draft = client.post(chat, json=dict(mode="synopsis", messages=[turn], arrange_beats=True))
+    assert draft.status_code == 200, draft.json
+    outline = draft.json["outline"]
+    assert outline["events"] == events and not draft.json.get("beat_warning")
+    choice = dict(event=4, source="！", actor="读者", type="dialogue", text="糟了！")
+    result = client.post("/api/scripts/review", json=dict(stage="confirm_reading", outline=outline, choice=choice))
+    assert result.status_code == 200, result.json
+    assert result.json["outline"]["events"] == events[:-1] + [line("读者", "糟了！")]
+    assert next(replies, None) is None
+
+
+def test_prompt_extensions_follow_structured_context_not_dialogue_keywords():
+    from webapp.services import author_review as review
+    payload = {"原文": "编剧说过分屏，想问怎么改稿。"}
+    story = {"events": [line("观众", payload["原文"])]}
+    simple = {"lines": [], "directives": []}
+    assert material._reader_prompt(payload) == material._READ
+    assert story_outline._cast_prompt(simple, None) == story_outline._CAST
+    assert review._review_prompt(story, simple, []) == review._STORY
+
+    revision = {"当前有效清单": simple}
+    assert material._DELTA in material._reader_prompt(revision)
+    split = dict(simple, directives=[dict(kind="split")])
+    assert story_outline._CAST_SPLIT in story_outline._cast_prompt(split, None)
+    assert review._review_prompt(story, split, []) != review._STORY

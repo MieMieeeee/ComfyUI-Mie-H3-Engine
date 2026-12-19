@@ -721,7 +721,6 @@ def create_app() -> Flask:
                                             synopsis=data.get("mode") == "synopsis")
             if data.get("arrange_beats") is True and result.get("outline"):
                 from webapp.services import beat_edit
-                story_trace.record("beats")
                 try:
                     result["outline"] = beat_edit.arrange(result["outline"], data["messages"])
                 except Exception as exc:

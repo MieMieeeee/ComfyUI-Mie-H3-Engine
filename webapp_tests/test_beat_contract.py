@@ -164,13 +164,13 @@ def test_indexed_evidence_is_recovered_only_from_the_right_turn(monkeypatch):
     assert [(r["turn"],r["evidence"]) for r in report["checks"]] == [(1,"点头。"),(2,"说原话。")]
 
 
-def test_arranger_retries_wrong_speaker_timing(monkeypatch):
+def test_arranger_retries_overlapping_dialogue(monkeypatch):
     from test_author_review import responses
     plan = dict(roles=[dict(name=n,presence="on_screen",initially_visible=True) for n in ("甲","乙")],
                 events=[dict(actor="甲",type="dialogue",text="真的吗？"),
                         dict(actor="乙",type="action",text="压低声音，笑着说"),
                         dict(actor="乙",type="dialogue",text="真的。")])
-    replies = responses(monkeypatch, dict(join_previous=[2]), dict(join_previous=[3]))
+    replies = responses(monkeypatch, dict(join_previous=[2,3]), dict(join_previous=[3]))
     o = beat_edit.arrange(plan, [dict(role="user",content="两个人交谈")])
     assert len(replies) == 2
     assert list(o["event_beats"].values()) == ["b1","b2","b2"]
@@ -198,3 +198,13 @@ def test_enter_tag_in_action_is_rejected():
     with pytest.raises(ValueError, match="把类型写进"):
         story_outline.checked(dict(roles=[dict(name="甲",presence="on_screen",initially_visible=True)],
                                    events=[dict(actor="甲",type="action",text="enter：走到窗前")] ))
+
+
+def test_standalone_action_can_finish_before_dialogue(monkeypatch):
+    from test_author_review import responses
+    plan = dict(roles=[dict(name="主持人", presence="on_screen", initially_visible=True)],
+                events=[dict(actor="主持人",type="action",text="把收音机调低，再示意观众提高音量"),
+                        dict(actor="主持人",type="dialogue",text="准备好了吗？")])
+    calls = responses(monkeypatch, dict(join_previous=[]))
+    result = beat_edit.arrange(plan, [dict(role="user",content="先招手再问话")])
+    assert len(calls) == 1 and list(result["event_beats"].values()) == ["b1","b2"]

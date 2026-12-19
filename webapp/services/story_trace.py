@@ -20,6 +20,19 @@ def _db():
     return sqlite3.connect(root / "story-diagnostics.sqlite3", timeout=.25)
 
 
+def _initialize(db):
+    # This database is diagnostic only. Keep existing rows on first upgrade.
+    try:
+        db.execute("PRAGMA journal_mode=WAL").fetchone()
+    except sqlite3.OperationalError:
+        pass  # Some filesystems only support the default journal.
+    db.execute("CREATE TABLE IF NOT EXISTS story_steps (id INTEGER PRIMARY KEY, "
+               "created TEXT DEFAULT CURRENT_TIMESTAMP, trace TEXT, stage TEXT, "
+               "event TEXT, attempt INTEGER, elapsed_ms INTEGER, detail TEXT)")
+    db.execute("CREATE INDEX IF NOT EXISTS story_trace_idx ON story_steps(trace,id)")
+    db.execute("PRAGMA user_version=1")
+
+
 def _failure(exc):
     # Use a source location instead of arbitrary model output, dialogue or URLs.
     tb = exc.__traceback__
@@ -41,6 +54,8 @@ def _failure(exc):
 def record(stage, event="start", *, attempt=1, exc=None, **facts):
     if not has_request_context() or not getattr(g, "story_trace", None):
         return
+    if stage == "review":
+        stage = getattr(g, "review_kind", stage)
     now = time.monotonic()
     if event == "start":
         g.story_stage = stage
@@ -53,13 +68,12 @@ def record(stage, event="start", *, attempt=1, exc=None, **facts):
     detail = json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
     try:
         with closing(_db()) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS story_steps (id INTEGER PRIMARY KEY, "
-                       "created TEXT DEFAULT CURRENT_TIMESTAMP, trace TEXT, stage TEXT, "
-                       "event TEXT, attempt INTEGER, elapsed_ms INTEGER, detail TEXT)")
-            db.execute("CREATE INDEX IF NOT EXISTS story_trace_idx ON story_steps(trace,id)")
-            db.execute("INSERT INTO story_steps(trace,stage,event,attempt,elapsed_ms,detail) "
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                _initialize(db)
+            cursor = db.execute("INSERT INTO story_steps(trace,stage,event,attempt,elapsed_ms,detail) "
                        "VALUES (?,?,?,?,?,?)", (g.story_trace,stage,event,attempt,elapsed,detail))
-            db.execute("DELETE FROM story_steps WHERE id <= (SELECT MAX(id)-5000 FROM story_steps)")
+            if cursor.lastrowid % 100 == 0:
+                db.execute("DELETE FROM story_steps WHERE id <= ?", (cursor.lastrowid - 5000,))
     except (OSError, sqlite3.Error):
         logging.getLogger(__name__).warning("Cannot store story step %s %s", g.story_trace, stage)
     if event in ("failed", "error", "retry", "ignored", "complete"):
@@ -78,6 +92,9 @@ def track(func):
         token = data.get("trace_id")
         g.story_trace = token if valid(token) else secrets.token_hex(16)
         g.story_start = time.monotonic()
+        if review:
+            g.review_kind = {"story": "review", "camera": "camera", "repair_actions": "repair",
+                             "beat_edit": "beat_edit"}.get(data.get("stage"), "review") if isinstance(data.get("stage"), str) else "review"
         record("review_request" if review else "request", image=bool(data.get("image")), size=request.content_length,
                understand=data.get("phase") == "understand")
         try:
