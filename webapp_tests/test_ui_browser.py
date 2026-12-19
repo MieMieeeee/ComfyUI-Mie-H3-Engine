@@ -4202,3 +4202,68 @@ def test_application_recovers_late_video_without_resubmission(page, tmp_path):
     page.wait_for_function("document.querySelector('.ap-job video')?.duration > 0", timeout=8000)
     assert "/media/second/" in page.locator(".ap-job video").get_attribute("src")
     assert len(submitted) == 2
+
+
+def test_chat_visual_choices_and_pending_messages(page):
+    asset = _stub_asset("画风与消息回归")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    calls, pending = [], []
+    _stub_auto(page,asset,calls)
+    def chat(route):
+        if route.request.post_data_json.get("mode") == "discuss":
+            pending.append(route)
+        else:
+            route.fulfill(json={"reply":"甲向人问好。","outline":{"roles":[{"name":"甲"}],
+                "events":[{"actor":"甲","type":"dialogue","text":"你好"}]}})
+    page.route("**/api/scripts/chat",chat)
+    page.route("**/api/scripts/review",lambda r:r.fulfill(json=dict(checks=[])))
+    page.goto(BASE+"/scripts?chat=1", wait_until="networkidle")
+    page.set_default_timeout(6500)
+    box = page.get_by_label("给剧本助手留言")
+    box.fill("甲说你好")
+    button(page,"生成剧情").click()
+    look = page.get_by_role("combobox", name="全片画风", exact=True)
+    look.select_option("可爱 3D 卡通")
+    button(page,"先看分镜，调整拍法").click()
+    page.locator(".writer-steps [aria-current=step]", has_text="设计拍法").wait_for()
+    page.reload(wait_until="networkidle")
+    assert look.input_value() == "可爱 3D 卡通"
+    log = page.get_by_role("log",name="对话记录")
+    box.fill("让画面稳定些")
+    button(page,"先讨论").click()
+    log.get_by_text("正在回复…").wait_for()
+    assert box.input_value()=="" and log.get_by_text("让画面稳定些",exact=True).count()==1
+    pending.pop().fulfill(json={"reply":"保持固定机位。"})
+    log.get_by_text("保持固定机位。").wait_for()
+    assert log.get_by_text("让画面稳定些",exact=True).count()==1
+    assert log.locator("strong").count()==0
+    bubbles = log.locator(".script-chat-turn:visible")
+    assert bubbles.count()==2
+    assert bubbles.nth(0).bounding_box()["x"]>bubbles.nth(1).bounding_box()["x"]
+    assert len(set(bubbles.evaluate_all("els=>els.map(el=>getComputedStyle(el).backgroundColor)")))==2
+    box.fill("保留原来的灯光")
+    button(page,"先讨论").click()
+    log.get_by_text("正在回复…").wait_for()
+    pending.pop().fulfill(status=400,json={"error":"连接中断"})
+    playwright_api.expect(box).to_have_value("保留原来的灯光")
+    assert log.get_by_text("保留原来的灯光").count()==0
+    page.route("**/api/scripts/auto",lambda r:pending.append(r))
+    button(page,"生成修改建议").click()
+    log.get_by_text("正在生成修改建议…").wait_for()
+    assert box.input_value()=="" and log.get_by_text("保留原来的灯光").count()==1
+    pending.pop().fulfill(status=400,json={"error":"断开连接"})
+    playwright_api.expect(box).to_have_value("保留原来的灯光")
+    box.fill("")
+    button(page,"保存并应用").click()
+    page.wait_for_url("**/apply?*")
+    assert api_get("/api/scripts/"+urllib.parse.quote(asset["name"]))["json"]["look"]=="可爱 3D 卡通"
+    size = page.get_by_label("视频尺寸",exact=True)
+    size.select_option("576x1024")
+    look.select_option("日系动漫")
+    button(page,"保存方案").click()
+    page.get_by_text("方案已保存",exact=True).wait_for()
+    page.reload(wait_until="networkidle")
+    assert size.input_value()=="576x1024" and look.input_value()=="日系动漫"
+    button(page,"标准成片").click()
+    assert "1152 × 2048" in page.locator(".ap-quality").inner_text()
+    assert api_get("/api/scripts/"+urllib.parse.quote(asset["name"]))["json"]["look"]=="可爱 3D 卡通"

@@ -1171,3 +1171,45 @@ def test_saved_portrait_region_reopens_as_full_image_without_rewriting_file(clie
     assert binding["source"]["ref"] == source and "crop" not in binding["preprocess"]
     assert save(client, application, opened).status_code == 200
     assert not client.get(application).get_json()["restored_portraits"]
+
+
+def test_project_look_and_dimensions_drive_each_sampling_path(client, application, pie, tela_images, monkeypatch):
+    from webapp.services import application_render as ar, application_media, visual_options
+    initial = client.get(application).get_json()
+    original = json.dumps(pie["script"])
+    for bad in (dict(visual_style="unrecognized"), dict(video_size="1024x23")):
+        assert save(client, application, initial, **bad).status_code == 400
+    response = save(client,application,initial,action="confirm",visual_style="可爱 3D 卡通",video_size="576x1024")
+    assert response.status_code == 200, response.json
+    d = client.get(application).get_json()
+    assert d["confirmed"] and d["original_look"] == initial["script"].get("look", "")
+    assert d["visual_style"] == "可爱 3D 卡通" and d["video_size"] == "576x1024"
+    assert json.dumps(pie["script"]) == original and d["board_hash"] == initial["board_hash"]
+    doc = app.handoff(d)
+    english = visual_options.LOOKS[d["visual_style"]]
+    assert all(english in shot["prompt"] for shot in ar.compile_application(doc).plan["shots"])
+    for kind in ("composition", "scene", "first_frame","last_frame"):
+        slot = next(s for s in d["slots"] if s["kind"] == kind)
+        g,_ = application_media._prepare(slot,d,{}, {b["slot_id"]:b for b in d["bindings"]})
+        node = g["1"]["inputs"]
+        assert d["visual_style"] in node["prompt"] and "横向剧照" not in node["prompt"]
+        assert (node["width"],node["height"]) == (1152,2048)
+
+    monkeypatch.setattr(ar, "validate_for_segments", lambda *args: None)
+    info = {"EmptyMiniMaxH3LatentAV":{}, "MiniMaxH3LatentUpscaleWithModel":{}}
+    for stage in ("first","second"):
+        graph = json.loads((config.REPO_ROOT/"examples"/f"tela_segment_{stage}.api.json").read_text("utf8"))
+        info.update({n["class_type"]:{"input":{"optional":{}}} for n in graph.values()})
+    info["MieH3SegmentFirstPass"]["input"]["optional"]["require_origin"] = ["BOOLEAN"]
+    info["MieH3TelaScriptApplication"]["description"] = "h3_origin_v1 media_hash_v1"
+    info["MieH3SegmentSecondPass"]["input"]["optional"]["expected_plan_sha256"] = ["STRING"]
+    def size(g,node):
+        return tuple(g[node]["inputs"][k] for k in ("width","height"))
+    preview = ar.graph_for(doc,"demo",info)
+    full = ar.graph_for(doc,"demo",info,quality="standard")
+    refine = ar.graph_for(doc,"demo",info,quality="standard",take_id="a"*64)
+    assert size(preview,"50") == size(full,"50") == (576,1024)
+    assert size(refine,"50") == size(full,"60") == (1152,2048)
+    assert "42" not in refine
+    reset = save(client,application,d,visual_style="",video_size="960x544").get_json()
+    assert reset["script"] == initial["script"] and not reset["confirmed"]

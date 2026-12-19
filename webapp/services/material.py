@@ -8,12 +8,14 @@ from collections import Counter
 from copy import deepcopy
 
 from webapp.services import story_trace
+from webapp.services.visual_options import LOOKS
 
 _READ = """你是剧本素材分析员。只还原资料，不续写。返回精简 JSON
 {"form":"idea","viewpoint":"","conditions":[],"mentioned":[],"lines":[],"directives":[],"narrator_scenes":[],"question":""}
 form 为 idea（仅有点子，不编台词和要求）、story 或 dialogue。viewpoint 简述叙述视角。结合问答、称谓和代词分清讲述者、发言人和听者。发言标签只管当轮，转述中的“我”未必是上一位说话人。仅被提及的人物道具列入 mentioned，不安排出场。conditions 最多三条关键因果推断，不能冒充作者要求。
 lines 按发言顺序逐条填 {speaker,listener,text,delivery,locked}，人物用固定身份，不用代词。text 逐字摘录连续原话，保留标点，去掉叙述标记。delivery 只说明本人演法。独立标点也归发送者，暂不决定是否念出。仅作者明确要求逐字保留时 locked 为 true。指定旁白转述时不额外分配引语。归属不确定时先给最可能的读法，question 只问影响剧情的歧义。
-directives 只列作者明确要求 {kind,evidence}，evidence 逐字引用原文。kind 为 speech、action、order、camera、split（异地同时入画）或 cut（硬切新幕）。cut 另填 opening_action（开场画面原话）和 after_opening（需在画面建立后才说的台词原文数组），未指定则留空。narrator_scenes 只列明确要求仅旁白出声的场次序号。"""
+directives 只列作者明确要求 {kind,evidence}，evidence 逐字引用原文。kind 为 speech、action、order、camera、split（异地同时入画）或 cut（硬切新幕）。cut 另填 opening_action（开场画面原话）和 after_opening（需在画面建立后才说的台词原文数组），未指定则留空。narrator_scenes 只列明确要求仅旁白出声的场次序号。
+作者明确指定全片画风才另填 visual_style 和 style_evidence（逐字引用作者要求）。画风仅选匹配的预设，不能从对白、现实场景或题材推断。仅改全片画风时另填 style_only=true。预设为""" + "、".join(LOOKS)
 
 _DELTA = """只返回改稿增量，未变项省略。作者说的条目按当前幕和条定位，区分原位改动与另加一条。lines 或 directives 替换旧项时交完整新条目并填 replace 旧 id，删除用 remove 数组，新增不填 replace。拆分旧句时每段填同一 replace。依据只取本轮原文或对应旧条目的连续原文，不拼接。保留切点但改开场时替换原 cut。确认过的演法只在作者推翻时替换。mentioned、conditions、narrator_scenes 有变化才交完整新列表。"""
 
@@ -122,6 +124,9 @@ def checked(data):
     )
     result["viewpoint"] = _text(data.get("viewpoint", ""), 500, True)
     result["question"] = _text(data.get("question", ""), 180, True)
+    if isinstance(data.get("visual_style"), str) and data["visual_style"] in LOOKS:
+        result["visual_style"] = data["visual_style"]
+        result["style_evidence"] = _text(data.get("style_evidence"), 6000)
     result["resolved"] = not result["question"]
     return result
 
@@ -177,6 +182,15 @@ def merge(raw, sources, prior=None):
     ):
         raise ValueError("仅可撤销已有条目 id。")
     data = {**old, **raw}
+    # The middle source is OCR. A line inside an image cannot change the film's look.
+    style, quote = raw.get("visual_style"), raw.get("style_evidence")
+    if (not isinstance(style, str) or style not in LOOKS
+            or not isinstance(quote, str) or not quote.strip()
+            or not any(quote in s for s in sources[:1] + sources[2:])):
+        for key in ("visual_style", "style_evidence"):
+            data.pop(key, None)
+            if key in old:
+                data[key] = old[key]
     if not any(
         k in raw
         for k in (
@@ -187,6 +201,7 @@ def merge(raw, sources, prior=None):
             "mentioned",
             "question",
             "narrator_scenes",
+            "visual_style",
         )
     ):
         raise ValueError("请返回素材理解 JSON，含 lines 和 directives 数组。")
@@ -398,6 +413,11 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
         try:
             data = _json_object(raw)
             merged = merge(data, sources, prior)
+            if (prior and not image_text and data.get("style_only") is True
+                    and merged.get("visual_style") and merged["visual_style"] == data.get("visual_style")
+                    and data.get("style_evidence") == sources[0]
+                    and not any(data.get(k) for k in ("lines", "directives", "remove", "narrator_scenes"))):
+                merged["style_only"] = True
             if bubbles and not prior and payload["演法"] in ("auto", "dialogue", "scene"):
                 changed = _speaker_edits(data, (sources[0], sources[2]), len(bubbles))
                 if changed is not None:

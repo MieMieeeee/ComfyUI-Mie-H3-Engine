@@ -21,7 +21,7 @@ function scriptApplication() {
       } catch(e){if(key===this.planKey)this.error=e.message}
       finally {this.reviewingImage=""}
     },
-    get planKey(){return JSON.stringify([this.identityKey,this.times,this.seeds,this.cuts])},
+    get planKey(){return JSON.stringify([this.identityKey,this.times,this.seeds,this.cuts,this.visualStyle,this.videoSize])},
     get preflight(){return this.checkedPlan?.key===this.planKey ? this.checkedPlan.report : null},
     scheduleCheck(key){
       clearTimeout(this.checkTimer);
@@ -44,7 +44,9 @@ function scriptApplication() {
     presets:[], capabilities:null, picker:null, search:"", separate:{}, large:"",
     playback:null, playing:false, job:null, jobTimer:null, checking:false, watchId:0,
     videoTimer:null, videoAttempt:0, videoState:"", videoVersion:0,
-    cuts:{}, seeds:{}, quality:"preview",
+    cuts:{}, seeds:{}, quality:"preview", visualStyle:"", videoSize:"960x544",
+    get previewSize(){return this.videoSize.replace("x"," × ")},
+    get finalSize(){return this.videoSize.split("x").map(n=>2*Number(n)).join(" × ")},
     transitions:{hard_cut:"硬切",video_only:"画面续接",audio_only:"声音续接",audio_video:"音画续接"},
     labels: {skipped:"已交给 H3", pending:"待准备", generating:"生成中", review:"待确认",
              ready:"已就绪", stale:"需重新确认", failed:"失败"},
@@ -52,7 +54,8 @@ function scriptApplication() {
       return "/api/script-applications/" + encodeURIComponent(this.name) + "?title=" + encodeURIComponent(this.title);
     },
     get edited() {
-      return JSON.stringify(this.imageReviews)!==JSON.stringify(this.data?.image_reviews || {}) ||
+      return this.visualStyle!==(this.data?.visual_style||"") || this.videoSize!==(this.data?.video_size||"960x544") ||
+        JSON.stringify(this.imageReviews)!==JSON.stringify(this.data?.image_reviews || {}) ||
         !!Object.keys(this.changes).length || ["times","cuts","seeds"].some(k =>
         JSON.stringify(this[k]) !== JSON.stringify(this.data?.[k] || {}));
     },
@@ -407,6 +410,8 @@ function scriptApplication() {
       this.audit = data.audit||[];
       this.auditBindings = data.bindings;
       this.data = data;
+      this.visualStyle=data.visual_style||"";
+      this.videoSize=data.video_size||"960x544";
       for (const s of data.slots) this.loadSample(s, data.choices[s.slot_id]?.name);
       this.changes = {};
       this.times = {...data.times};
@@ -577,6 +582,7 @@ function scriptApplication() {
       return {board_hash:this.data.board_hash, revision:this.data.revision, changes:this.changes,
         ...(["confirm","approve"].includes(action)?{expected_input_hash:this.data.input_hash,expected_slot_hashes:this.data.slot_hashes,
           reviewed_input_hash:this.identityPreview?.key===this.identityKey?this.identityPreview.input_hash:undefined}:{}),
+        visual_style:this.visualStyle,video_size:this.videoSize,
         times:this.times,cuts:this.cuts,seeds:this.seeds,action,slot_id,image_reviews:this.imageReviews};
     },
     async send(action, slot_id) {

@@ -959,6 +959,10 @@ def understand(connector, turns, image=None):
         intent.annotate_cues(entries, previous["intent"]["lines"], previous["events"])
     reading = intent.interpret(connector, text, source, last.get("performance"), prior,
                                entries=entries, bubbles=bubbles)
+    if reading.pop("style_only", False) and prior:
+        previous["intent"] = dict(previous["intent"], visual_style=reading["visual_style"],
+                                  style_evidence=reading["style_evidence"])
+        return dict(reply=paragraph(previous), outline=previous, material=previous["intent"], image_text=source)
     return dict(material=reading,image_text=source)
 
 

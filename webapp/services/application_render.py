@@ -4,6 +4,7 @@ import re
 import uuid
 
 from webapp import config
+from webapp.services.visual_options import DEFAULT_SIZE, dimensions
 from webapp.services import comfy, library, progress, runner, runname, history
 from webapp.services import script_application as applications
 from tela_production import compile_application, validate_for_segments
@@ -25,6 +26,10 @@ def graph_for(document, name, info, seed=WEB_SEED, *, quality="preview", take_id
         return json.loads(path.read_text("utf8"))
     graph = template("first")
     export = template("second")
+    size = document.get("video_size", DEFAULT_SIZE)
+    for stage, refined in ((graph, False), (export, True)):
+        width, height = dimensions(size, refined)
+        stage["50"]["inputs"].update(width=width, height=height)
     if take_id:
         if not re.fullmatch("[a-f0-9]{64}", take_id):
             raise ValueError("一采存档编号无效")
@@ -96,6 +101,8 @@ def submit(name, title, data):
         effective = runner._effective_run_name(name, "", attempt)
         runner._refuse_a_duplicate(effective, name)
         quality = data.get("quality", "preview")
+        size = document.get("video_size", DEFAULT_SIZE)
+        width, height = dimensions(size, quality=="standard")
         info = comfy.object_info()
         take_id = None
         if data.get("preview_job"):
@@ -103,6 +110,7 @@ def submit(name, title, data):
             params = source.get("params") or {}
             if (source.get("status") != "success" or source.get("script") != name
                     or params.get("quality") != "preview" or params.get("application_title") != title
+                    or (params.get("width",960), params.get("height",544)) != dimensions(size)
                     or params.get("application_revision") != draft["revision"]
                     or params.get("input_hash") != draft["input_hash"]):
                 raise applications.Conflict("一采与当前方案不一致，请使用标准成片重新检查各幕缓存。")
@@ -123,8 +131,8 @@ def submit(name, title, data):
                       role_assets={b["role_id"]:b["source"]["name"] for b in document["bindings"]
                                    if b["kind"]=="portrait" and b.get("source",{}).get("name")},
                       scene_asset="",snapshot_dir="",continued=False,
-                      params=dict(width=1920 if quality=="standard" else 960,
-                                  height=1088 if quality=="standard" else 544, steps=6,
+                      params=dict(width=width, height=height, steps=6,
+                                  visual_style=document["script"].get("look", ""),
                                   refine_steps=3 if quality=="standard" else 0, quality=quality,
                                   preview_job=data.get("preview_job"), input_hash=draft["input_hash"], application_title=title,
                                   plan_sha256=report["plan_sha256"], preflight=report,

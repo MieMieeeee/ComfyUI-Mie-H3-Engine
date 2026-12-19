@@ -682,7 +682,7 @@ def _preview_plan(draft):
 
 def application(name, title, request=None):
     """Save deltas against an immutable script version. Never trust client job/result fields."""
-    from webapp.services import application_media
+    from webapp.services import application_media, visual_options
     script = library.get_storyboard(name)["json"]
     draft = describe(script)
     path = _path(draft["board_hash"], title)
@@ -748,6 +748,10 @@ def application(name, title, request=None):
                         if slots[key]["kind"] == "voice" or not application_media.media_path(changed["base_ref"], False).is_file():
                             raise ValueError("请提供有效的参考图")
                     choices[key] = changed
+        params = request or {}
+        look = params.get("visual_style", saved.get("visual_style", ""))
+        size = params.get("video_size", saved.get("video_size", visual_options.DEFAULT_SIZE))
+        visual_options.configure(draft, look, size)
         _resolve(draft, choices, times, cuts, seeds)
         if request is not None:
             action = request.get("action", "save")
@@ -797,6 +801,10 @@ def application(name, title, request=None):
             elif action != "save":
                 raise ValueError("未知操作")
             saved = dict(title=title, choices=choices, times=times)
+            if look:
+                saved["visual_style"] = look
+            if size != visual_options.DEFAULT_SIZE:
+                saved["video_size"] = size
             reviews = request.get("image_reviews", reviews)
             _preview_plan(draft)
             reviews = selections(draft.get("preflight", {}), reviews)
@@ -848,6 +856,7 @@ def handoff(draft):
                 bindings.append(dict(item, shot_id=shot, slot_id=item["slot_id"]+(f":{i}" if i else "")))
         else:
             bindings.append(item)
-    return dict(schema=SCHEMA, script=draft["script"], scenes=draft["scenes"],
+    canvas = {"video_size": draft["video_size"]} if draft.get("video_size", "960x544") != "960x544" else {}
+    return dict(schema=SCHEMA, script=draft["script"], scenes=draft["scenes"], **canvas,
                 acts=[{k:v for k,v in act.items() if k != "needs_duration"} for act in draft["acts"]],
                 bindings=bindings)

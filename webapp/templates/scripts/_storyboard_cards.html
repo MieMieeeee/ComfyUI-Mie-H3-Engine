@@ -1,5 +1,5 @@
 {% macro scene_heading() %}
-<h5 class="scene-title"><span :class="{'scene-transition':block.transition}" x-text="block.transition || ('场景 ' + block.number)"></span><span x-text="block.title"></span><small class="muted" x-text="block.kind"></small></h5>
+<h5 class="scene-title"><span :class="{'scene-transition':block.transition}" x-text="block.transition || ('场景 ' + block.number)"></span><span x-text="block.title"></span><small class="muted" x-text="block.kind==='现实'?'故事现场':block.kind"></small></h5>
 <p class="scene-act" x-text="'第 ' + block.act + ' 幕'"></p>
 <p class="scene-description" x-show="block.composition" x-text="block.composition"></p>
 <p class="scene-description" x-show="block.description" x-text="block.description"></p>

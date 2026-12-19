@@ -250,6 +250,22 @@
         <div class="ap-line"><button class="btn" x-show="recommendations.length" @click="recommend()">按建议选择</button>
           <button class="btn" @click="selectMode('quick')">跳过建议</button></div>
       </div></template>
+      <section class="ap-picture" aria-label="全片画面设置">
+        <label>全片画风
+          <select class="input" x-model="visualStyle" aria-label="全片画风">
+            <option value="" x-text="data.original_look?'沿用剧本 · '+data.original_look:'沿用剧本与参考图'"></option>
+            {% for name in visual_styles %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>视频尺寸
+          <select class="input" x-model="videoSize" aria-label="视频尺寸">
+            {% for size,label in video_sizes.items() %}<option value="{{ size }}">{{ label }} · {{ size|replace('x',' × ') }}</option>{% endfor %}
+          </select>
+        </label>
+        <div><small>快速预览</small><b x-text="previewSize"></b></div>
+        <div><small>标准成片</small><b x-text="finalSize"></b></div>
+        <small class="muted">只影响本制作方案。画风和画幅会用于新生成的构图与视频，已有参考图保留原样，可按需重画。</small>
+      </section>
       <section class="ap-cast" aria-label="选择演员">
       <div class="ap-line ap-section"><h3>选择演员</h3><small class="muted">可选 · 点击头像挑选演员</small></div>
       <p class="small warn" x-show="data.restored_portraits?.length" x-text="'已恢复使用整张角色图，请核对' + (data.restored_portraits || []).join('、') + '的形象与构图。'"></p>
@@ -291,7 +307,7 @@
             </template>
           </div>
           <div class="ap-line ap-blocking">
-            <b x-text="scene.kind==='fantasy'?'主观幻想':'现实'"></b>
+            <b x-text="scene.kind==='fantasy'?'主观幻想':'故事现场'"></b>
             <template x-for="[id,pos] in Object.entries(scene.blocking)" :key="id">
               <span x-text="roleName(id)+' · '+pos"></span>
             </template>
@@ -322,7 +338,7 @@
               <div class="ap-still">
                 <template x-if="art(act)"><button class="ap-image" @click="large=art(act);$refs.light.showModal()"><img :src="art(act)" alt="本幕画面参考"></button></template>
                 <template x-if="!art(act)"><div class="ap-stage">
-                  <small x-text="actScene(act).kind==='fantasy'?'主观幻想':'现实场景'"></small>
+                  <small x-text="actScene(act).kind==='fantasy'?'主观幻想':'故事现场'"></small>
                   <b x-text="actScene(act).name"></b>
                   <div class="ap-line"><template x-for="id in act.present" :key="id">
                     <div class="ap-avatar">
@@ -498,7 +514,7 @@
             <button :aria-pressed="quality==='preview'" @click="quality='preview'">快速预览</button>
             <button :aria-pressed="quality==='standard'" @click="quality='standard'">标准成片</button>
           </div>
-          <small x-text="quality==='preview'?'960 × 544 · Pika 6 一采，保存后可单独放大':'1920 × 1088 · Pika 6 + TaoMate 3 步二采，保留一采音轨'"></small>
+          <small x-text="quality==='preview'?previewSize+' · Pika 6 一采，保存后可单独放大':finalSize+' · Pika 6 + TaoMate 3 步二采，保留一采音轨'"></small>
         </div>
         <div class="ap-line">
           <button class="btn" @click="send('save')">保存方案</button>
@@ -520,6 +536,7 @@
     <div class="ap-line"><strong x-text="job.title"></strong>
       <span x-text="checking?'正在重新连接…':({queued:'已排队',running:job.params?.quality==='standard'?'正在制作成片':'正在渲染一采',success:job.params?.quality==='standard'?'成片完成':'一采完成',interrupted:'已中断',error:'制作失败'}[job.status])"></span>
       <button class="btn primary" x-show="canRefine" :disabled="busy" @click="start(true)">复用这版一采，直接二采放大</button>
+      <small x-show="job.params?.width && job.params?.height" x-text="(job.params?.width || '')+' × '+(job.params?.height || '')"></small>
       <a href="/history">制作历史 ↗</a>
     </div>
     <progress x-show="running"></progress>

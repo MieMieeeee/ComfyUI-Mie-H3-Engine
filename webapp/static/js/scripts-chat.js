@@ -81,7 +81,7 @@ function scriptStoryDiff(before, after) {
   return changes;
 }
 
-function scriptConversation() {
+function scriptConversation(looks = {}) {
   return {
     turns: [],
     message: "",
@@ -267,7 +267,7 @@ function scriptConversation() {
       if (force) this.followChat = true;
       this.$nextTick(() => {
         const box = this.$refs.dialogBody;
-        if (!box || !this.draft || !this.followChat) return;
+        if (!box || (!this.draft && !this.pendingTurn) || !this.followChat) return;
         box.scrollTop = box.scrollHeight;
       });
     },
@@ -291,7 +291,7 @@ function scriptConversation() {
       const current = () => this.reviewPending === item && this.reviewItem === item;
       try {
         const result = await api.post("/api/scripts/review", item.json
-          ? {stage: "camera", json: item.json, target: this.target, author_intent: item.author_intent || this.outline?.intent}
+          ? {stage: "camera", json: this.styledBoard(item.json), target: this.target, author_intent: item.author_intent || this.outline?.intent}
           : {stage: "story", outline: item.outline, messages: this.reviewHistory(42)});
         if (!item.json && this.turns.length > 42) {
           for (const check of result.checks) {
@@ -355,7 +355,7 @@ function scriptConversation() {
     chatDelivery: null,
     deliveryError: "",
     deliveryVersion: 0,
-    get reviewBoard() { return (this.proposal || this.draft)?.json || null; },
+    get reviewBoard() { return this.styledBoard((this.proposal || this.draft)?.json || null); },
     async checkDelivery(board) {
       const version = ++this.deliveryVersion;
       this.chatDelivery = null;
@@ -372,6 +372,15 @@ function scriptConversation() {
     },
     previous: null,
     draftName: "",
+    lookChoice: null,
+    get visualStyle(){
+      return this.lookChoice ?? this.outline?.intent?.visual_style ?? "";
+    },
+    styledBoard(board){
+      const look=this.visualStyle;
+      if(!board || !look || !Object.hasOwn(looks,look))return board;
+      return {...board,look,execution:{...board.execution,look:looks[look]}};
+    },
     styleId: "",
     styleNote: "",
     series: null,
@@ -465,6 +474,7 @@ function scriptConversation() {
         this.reviewPending = null;
         this.storyProposal = saved.storyProposal || null;
         this.chatError = "";
+        this.lookChoice = saved.lookChoice==="" || Object.hasOwn(looks,saved.lookChoice) ? saved.lookChoice : null;
         this.styleId = Object.hasOwn(SCRIPT_STYLES, saved.styleId) ? saved.styleId : "";
         this.styleNote = saved.styleNote || "";
         this.turns = saved.turns || [];
@@ -486,7 +496,7 @@ function scriptConversation() {
 
     storyState() {
         return {
-          styleId: this.styleId, styleNote: this.styleNote,
+          styleId: this.styleId, styleNote: this.styleNote, lookChoice:this.lookChoice,
           seed: this.chatSeed, target: this.target, proposal: this.proposal, parked: this.parked,
           storyProposal: this.storyProposal,
           storyNotice: this.storyNotice, storyTrace: this.storyTrace,
@@ -509,6 +519,7 @@ function scriptConversation() {
     resetChat() {
       if (this.busy || !window.confirm(this.series ? "开始新对话？所有分条草稿将清空，已保存的资产不受影响。" : "开始新对话？本次对话和对话中的草稿将清空。")) return;
       this.styleId = this.styleNote = "";
+      this.lookChoice = null;
       this.storyNotice = this.storyTrace = "";
       this.series = null;
       this.reviewPending = this.storyProposal = null;
@@ -658,10 +669,12 @@ function scriptConversation() {
       const user = { role: "user", content: (this.target ? "分镜 " + this.target + "：" : "") +
         (text || (attachment ? "请根据这张素材图写作。" : "请把前面的素材整理成剧本梗概。")) };
       if (this.choosingStyle) user.performance = {mode: this.chosenStyle, note: this.styleNote.trim()};
+      const original = this.message;
+      this.message = "";
       this.pendingTurn = user.content;
       this.storyNotice = "";
       const stopProgress = this.draft ? null : this.watchStory(!!attachment);
-      if (this.draft) this.scrollChat(true);
+      this.scrollChat(true);
       try {
         const history = this.draft ? this.turns.slice(this.draftAt).slice(-40) : this.reviewHistory();
         const request = {
@@ -672,6 +685,7 @@ function scriptConversation() {
           board_context: this.draft ? JSON.stringify({
             允许修改剧情: false,
             camera: this.reviewBoard.camera,
+            look: this.reviewBoard.look,
             setting: this.reviewBoard.setting,
             participants: this.reviewBoard.action_participants,
             event_beats: this.reviewBoard.event_beats,
@@ -707,8 +721,13 @@ function scriptConversation() {
         if (!result.reply) throw new Error("没有收到助手回复。");
         this.storyNotice = [result.review_warning, result.beat_warning].filter(Boolean).join(" ");
         this.beatIndex = this.beatEnd = 1;
-        if (!this.draft) this.synopsis = result.reply;
+        if (!this.draft) {
+          if(result.outline?.intent?.style_evidence && result.outline.intent.style_evidence !== this.outline?.intent?.style_evidence)
+            this.lookChoice=null;
+          this.synopsis = result.reply;
+        }
         if (result.image_text) user.image_text = result.image_text;
+        this.pendingTurn = "";
         this.turns = [...this.turns, user, { role: "assistant", content: result.reply, namedRoles: !this.draft,
           ...(result.material ? {material: result.material} : {}),
           ...(result.outline ? {outline: result.outline} : {}) }];
@@ -724,6 +743,7 @@ function scriptConversation() {
         if (!this.draft) this.revealRevision();
         this.scrollChat();
       } catch (error) {
+        this.message = original;
         this.chatError = error.message + (error.traceId ? "（排查编号 " + error.traceId.slice(0,12) + "）" : "");
       } finally {
         stopProgress?.();
@@ -821,7 +841,7 @@ function scriptConversation() {
       this.showStage();
     },
     async saveForApplication(result) {
-      const json = {...result.json, name:this.draftName.trim() || result.json.name};
+      const json = {...this.styledBoard(result.json), name:this.draftName.trim() || result.json.name};
       const confirmed = (result.author_intent || this.activeVersion?.outline?.intent)?.directives || [];
       const note = ["从对话起草", ...confirmed.filter(d=>d.confirmation).map(d=>d.evidence)].join("\n");
       const response = await this.persistScript(json, note, true);
@@ -859,7 +879,12 @@ function scriptConversation() {
       }
       this.applying = apply;
       this.busy = "draft";
-      if (this.draft) this.scrollChat(true);
+      const original = this.message;
+      if (this.draft) {
+        this.pendingTurn = instruction;
+        this.message = "";
+        this.scrollChat(true);
+      }
       const recent = this.turns.slice(this.draft ? this.draftAt : 0);
       const conversation = recent.map((turn) =>
         (turn.role === "user" ? "用户" : "助手建议") + "：" + turn.content).join("\n\n");
@@ -890,6 +915,7 @@ function scriptConversation() {
           target_duration_seconds: this.reviewBoard?.target_duration_seconds,
           audio_mode: this.reviewBoard?.audio_mode || "generated",
         });
+        this.pendingTurn = "";
         if (instruction) this.turns.push({role: "user", content: instruction},
           {role: "assistant", content: this.draft ? "已生成待审核的修改建议。" : "已生成分镜草稿。"});
         this.message = "";
@@ -920,8 +946,10 @@ function scriptConversation() {
         this.reviewStoryOrBoard();
         if (!this.proposal) this.showStage();
       } catch (error) {
+        this.message = original;
         this.chatError = error.message;
       } finally {
+        this.pendingTurn = "";
         this.busy = "";
         this.applying = false;
       }
@@ -988,7 +1016,7 @@ function scriptConversation() {
 
     openChatDraft() {
       if (this.busy || this.proposal || !this.draft || !this.confirmDiscard("打开对话草稿")) return false;
-      const json = {...this.draft.json, name: this.draftName.trim() || this.draft.json.name};
+      const json = {...this.styledBoard(this.draft.json), name: this.draftName.trim() || this.draft.json.name};
       const confirmed = (this.draft.author_intent || this.outline?.intent)?.directives?.filter(d=>d.confirmation) || [];
       const note = [this.chatSeed ? "按对话修订" : "从对话起草", ...confirmed.map(d=>d.evidence)].join("\n");
       this.applyDraftResult(json, this.draft.notes, note);

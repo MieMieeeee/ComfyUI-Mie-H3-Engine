@@ -191,6 +191,12 @@ def _prepare(slot, draft, choice, items):
             if custom else application_presets.defaults(slot["kind"], descriptions))
     if not spec:
         raise ValueError("尚未配置此类素材的生成工作流，可选择已有素材或交给 H3")
+    if not custom and slot["kind"] in ("composition", "scene", "first_frame", "last_frame"):
+        from webapp.services.visual_options import dimensions, DEFAULT_SIZE
+        size = draft.get("video_size", DEFAULT_SIZE)
+        if size != DEFAULT_SIZE:
+            width, height = dimensions(size, standard=True)
+            spec["graph"]["1"]["inputs"].update(width=width, height=height)
     if slot["kind"] == "composition" and not custom:
         prompt = _composition_prompt(slot, draft, choice, items, cast_ids, role_names, refs, spec["captions"])
         return _fill_graph(spec, refs, prompt)
@@ -200,10 +206,10 @@ def _prepare(slot, draft, choice, items):
         if slot["kind"] == "portrait":
             context.append("单个角色正面全身定妆照，背景简洁，面部清晰，身体完整，单一视角，无文字")
         elif slot["kind"] == "scene":
-            context.append("空置布景的环境摄影，平视广角，前景地面开阔，单幅无文字")
+            context.append("空置布景的环境画面，平视广角，前景地面开阔，单幅无文字")
         elif slot["kind"] in ("first_frame", "last_frame"):
             cast = [role_names[r] for r in cast_ids]
-            context.append("一张横向剧照，所有角色处在同一个连贯空间内，视线自然，画面无文字")
+            context.append("一张剧照，所有角色处在同一个连贯空间内，视线自然，画面无文字")
             if cast:
                 context.append(f"共{len(cast)}个角色，各出现一次，清晰可见，互不遮挡："+"、".join(cast))
             else:

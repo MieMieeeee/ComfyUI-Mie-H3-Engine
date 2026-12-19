@@ -29,10 +29,17 @@
 .ap-tabs button,.ap-strip button {color:var(--text-secondary);border:0;background:transparent;padding:8px 19px;border-radius:7px}
 .ap-tabs button[aria-pressed=true],.ap-strip button[aria-pressed=true] {color:var(--theme-accent-300);background:var(--tint);box-shadow:inset 0 0 0 1px var(--theme-accent-500);font-weight:650}
 .ap-tabs button:hover,.ap-strip button:hover {background:var(--bg-card-hover)}
-.ap-cast,.ap-fold,.ap-actions,.ap-job,.ap-check,.ap-suggest {
+.ap-picture,.ap-cast,.ap-fold,.ap-actions,.ap-job,.ap-check,.ap-suggest {
   margin:16px 0;border:1px solid var(--border-strong);border-radius:14px;
   background:var(--bg-card);box-shadow:0 2px 5px #0000000a;
 }
+.ap-picture {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;gap:10px 24px;padding:16px 18px;align-items:center;font-size:14px}
+.ap-picture label,.ap-picture div {display:grid;gap:5px;min-width:0}
+.ap-picture label {font-weight:600}
+.ap-picture select {width:100%;min-width:0;font-weight:400}
+.ap-picture small {color:var(--text-secondary)}
+.ap-picture b {font-variant-numeric:tabular-nums}
+.ap-picture>small {grid-column:1/-1}
 .ap-cast {padding:16px 18px 18px}
 .ap-section {margin:0 0 14px;gap:15px}
 .ap-actors {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(295px,100%),1fr));gap:16px;align-items:stretch}

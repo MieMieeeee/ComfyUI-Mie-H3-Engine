@@ -713,3 +713,20 @@ def test_partial_or_repeated_text_does_not_prove_a_sender_swap():
     material.check_replies(rows, events)
     # A reply reassigned by the author and an unchanged one can have the same text.
     material.check_replies(rows[:1], [dict(type="dialogue", actor=actor, text="好") for actor in "乙甲"])
+
+
+def test_style_only_revision_keeps_story_and_uses_author_evidence(monkeypatch):
+    from webapp.services import story_outline
+    original = "甲：你好"
+    intent = material.merge(dict(lines=[dict(speaker="甲", text="你好")]), [original])
+    old = dict(roles=[dict(name="甲")], events=[dict(type="dialogue", actor="甲", text="你好")],
+               setting="客厅", language="zh", intent=intent)
+    request = "把全片改成可爱的3D动画"
+    change = dict(visual_style="可爱 3D 卡通", style_evidence=request, style_only=True)
+    provider = Model(change)
+    provider.invoke = lambda messages, **kw: json.dumps(next(provider.outputs))
+    result = story_outline.understand(provider, [dict(content=original),dict(outline=old),dict(content=request)])
+    assert result["outline"]["intent"]["visual_style"] == "可爱 3D 卡通"
+    assert result["outline"]["events"] == old["events"] and "visual_style" not in old["intent"]
+    assert "visual_style" not in material.merge(change, ["更改角色站位"], intent)
+    assert "visual_style" not in material.merge(change, ["读图",request,""], intent)

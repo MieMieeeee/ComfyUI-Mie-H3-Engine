@@ -1,4 +1,13 @@
 {% from "scripts/_storyboard_cards.html" import storyboard_cards, scene_heading, scene_events %}
+{% macro look_picker() %}
+<label class="writer-look">全片画风
+  <select class="input" :value="visualStyle" :disabled="!!busy || !!proposal || !!storyProposal"
+          aria-label="全片画风" @change="lookChoice=$event.target.value; stashChat()">
+    <option value="">沿用原画风</option>
+    {% for name in visual_styles %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+  </select>
+</label>
+{% endmacro %}
 {% macro outline_reading(plan) %}
 <div class="scene-timeline" aria-label="按剧情顺序阅读剧本">
 <template x-for="(block, bi) in sceneTimeline({{ plan }}.events, {{ plan }}.setting, {{ plan }}.scenes, {{ plan }}.roles, {{ plan }})" :key="bi">
@@ -10,7 +19,7 @@
 </div>
 {% endmacro %}
 <template x-if="chatOpen">
-  <section class="card script-conversation" x-data="scriptConversation()" aria-label="剧本助手">
+  <section class="card script-conversation" x-data="scriptConversation({{ visual_styles|tojson|forceescape }})" aria-label="剧本助手">
     <div class="card-head">
       <h2 x-text="chatSeed ? '修订剧本' : '创作剧本'"></h2>
       <div class="panel-head-actions">
@@ -117,6 +126,7 @@
           <span x-text="storyProposal ? '待确认 · 基于第 '+versions.length+' 版' : '第 '+versions.length+' 版'"></span>
           <button class="btn subtle writer-jump" type="button" @click="$refs.writerPanel.scrollIntoView()">查看助手</button>
         </div>
+        {{ look_picker() }}
         <template x-if="storyProposal || previousSynopsis">
           <details class="story-delta" :open="!!storyProposal || storyDiff.length > 0 && storyDiff.length <= 2">
             <summary x-text="(storyProposal ? '第 '+versions.length+' 版 → 建议稿' : '第 '+(versions.length-1)+' 版 → 第 '+versions.length+' 版') + (storyDiff.length ? ' · 本次 '+storyDiff.length+' 处变化' : ' · 查看改前剧情')"></summary>
@@ -229,6 +239,7 @@
           <span x-text="'共 ' + reviewShots.length + ' 镜'"></span>
           <button class="btn subtle" type="button" x-show="previous" :disabled="!!busy || !!proposal" @click="undoRevision()">撤回上次采纳</button>
         </div>
+        {{ look_picker() }}
         <div class="script-name-row">
           <label>剧本名称<input class="input writing-title" x-model="draftName" @input="stashChat()" :disabled="!!busy || !!proposal"></label>
           <button class="btn" :disabled="!!busy || !!proposal || !draftName.trim()" @click="finishDraft()">保存剧本资产</button>
@@ -333,17 +344,21 @@
         </template>
       </section>
     </template>
-    <div class="script-chat-log" x-show="draft && (turns.length > discussionStart || pendingTurn)" x-ref="chatLog" role="log" aria-label="对话记录">
-      <template x-for="(turn, index) in turns.slice(discussionStart)" :key="index">
-        <div class="script-chat-turn" :class="{ 'chat-author': turn.role === 'user' }">
-          <strong class="small" x-text="turn.role === 'user' ? '你' : '剧本助手'"></strong>
+    <div class="script-chat-log" x-show="(draft && turns.length > discussionStart) || pendingTurn" x-ref="chatLog" role="log" aria-label="对话记录">
+      <template x-for="(turn, index) in (draft ? turns.slice(discussionStart) : [])" :key="index">
+        <div class="script-chat-turn" role="group" :aria-label="turn.role==='user'?'作者消息':'助手消息'" :class="{ 'chat-author': turn.role === 'user' }">
+
           <div x-text="turn.role==='user' ? turn.content : readableReply(turn.content)"></div>
         </div>
       </template>
-      <div class="script-chat-turn chat-author" x-show="pendingTurn">
-        <strong class="small">你</strong>
-        <div x-text="pendingTurn"></div>
-      </div>
+      <template x-if="pendingTurn">
+        <div class="script-chat-turn chat-author" role="group" aria-label="作者消息">
+          <div x-text="pendingTurn"></div>
+        </div>
+      </template>
+      <template x-if="draft && pendingTurn">
+        <div class="chat-waiting" role="status" x-text="busy==='draft'?'正在生成修改建议…':'正在回复…'"></div>
+      </template>
     </div>
     <template x-if="draft && !proposal">
       <div class="director-controls">

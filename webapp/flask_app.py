@@ -81,6 +81,8 @@ def create_app() -> Flask:
     app.register_blueprint(shot_visual_routes)
     app.register_blueprint(application_routes)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024  # 64 MB uploads
+    from webapp.services.visual_options import LOOKS, SIZES
+    app.jinja_env.globals.update(visual_styles=LOOKS, video_sizes=SIZES)
     app.jinja_env.globals["app_version"] = APP_VERSION
     dependency_error = script_dependency_error()
     app.jinja_env.globals["script_dependency_error"] = dependency_error
