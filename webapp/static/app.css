@@ -771,7 +771,10 @@ textarea.input.code {
   background:var(--bg-card);border-color:var(--border-default);border-radius:3px 15px 15px;
 }
 .writing-dialog .script-chat-turn.chat-author {
-  color:#102f23;background:#b3e8be;border:1px solid #94d7a3;border-radius:15px 3px 15px 15px;
+  color:#f4fff9; background:#215344; border:1px solid #498775; border-radius:15px 3px 15px 15px;
+}
+.writing-dialog .script-chat-turn.chat-author > div {
+  color:inherit;
 }
 .writing-dialog .chat-waiting {font-size:13px;color:var(--text-secondary);align-self:flex-start}
 .writing-dialog .script-chat-log { border-top: 1px solid var(--border-default); }

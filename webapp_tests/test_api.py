@@ -1908,11 +1908,18 @@ def test_board_discussion_separates_story_requests_from_shooting_advice(client, 
 
     answers = iter(['{"story":"最后一句后让大鱼眨眼一次。"}',
                     '{"camera":"可以延长一秒，留出反应时间。"}',
+                    '{"story":"","camera":"切特写。"}',
+                    '{"story":"转身。","camera":" "}',
+                    '{"camera":"已确认，修改完成。"}',
+                    '{"story":"最后一句后停下。"}',
+                    '缺少格式',
+                    '{"camera":"建议延长一秒。"}',
+                    '{"camera":"给特写","story":"加动作"}',
                     '已确认，动作已经添加。'])
 
     class Connector:
         def invoke(self, messages, **kwargs):
-            assert "大鱼" in messages[-1]["content"]
+            assert "大鱼" in messages[1]["content"]
             return next(answers)
 
     monkeypatch.setattr(intake, "_connector", Connector)
@@ -1927,6 +1934,10 @@ def test_board_discussion_separates_story_requests_from_shooting_advice(client, 
     assert "返回剧情" in action["reply"] and "已确认" not in action["reply"]
     advice = discuss("结尾再多留一秒如何？").get_json()
     assert advice == {"reply":"可以延长一秒，留出反应时间。"}
+    assert discuss("切特写").get_json() == {"reply":"切特写。"}
+    assert discuss("转身").get_json()["story_request"] == "转身。"
+    assert discuss("停下").get_json()["story_request"] == "最后一句后停下。"
+    assert discuss("多一秒").get_json() == {"reply":"建议延长一秒。"}
     invalid = discuss("加个动作")
     assert invalid.status_code == 400
     assert "已确认" not in invalid.get_json()["error"]

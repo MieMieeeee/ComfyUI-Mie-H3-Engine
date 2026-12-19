@@ -82,6 +82,9 @@ function scriptStoryDiff(before, after) {
 }
 
 function scriptConversation(looks = {}) {
+  // Keep the exact snapshot owned by this editor. A later save must not
+  // delete a newer draft written by another tab.
+  let cacheKey, snapshot, finished = false;
   return {
     turns: [],
     message: "",
@@ -202,7 +205,7 @@ function scriptConversation(looks = {}) {
       this.pendingPhoto = "";
       this.attachment = null;
     },
-    destroy() { this.clearPhoto(); this.removeAttachment(); },
+    destroy() { this.reviewPending = null; this.clearPhoto(); this.removeAttachment(); },
     addFeedback(text) {
       if (this.busy || this.storyProposal || !text) return;
       this.message = [this.message.trim(),text].filter(Boolean).join("\n");
@@ -457,7 +460,9 @@ function scriptConversation(looks = {}) {
       this.$watch("reviewBoard", board => this.checkDelivery(board));
       this.$watch("storyProposal", proposal => { if (proposal) this.revealRevision(); });
       try {
-        let saved = JSON.parse(localStorage.getItem(this.cacheKey) || "{}");
+        cacheKey = this.cacheKey;
+        snapshot = localStorage.getItem(cacheKey);
+        let saved = JSON.parse(snapshot || "{}");
         if (this.chatSeed && JSON.stringify(this.chatSeed) !== JSON.stringify(saved.seed)) saved = {};
         this.series = saved.series || null;
         this.restoreStory(this.series ? this.series.items[this.series.index] : saved);
@@ -506,11 +511,32 @@ function scriptConversation(looks = {}) {
         };
     },
 
+    finishChat() {
+      finished = true;
+      this.reviewPending = null;
+      try {
+        if (localStorage.getItem(cacheKey) !== snapshot) return;
+        if (this.series) {
+          const {items,index} = this.series;
+          items[index] = {saved:true};
+          const next = items.findIndex(item => !item.saved);
+          if (next >= 0) {
+            localStorage.setItem(cacheKey, JSON.stringify({series:{items,index:next}}));
+            return;
+          }
+        }
+        localStorage.removeItem(cacheKey);
+      } catch { /* The script itself is already saved. */ }
+    },
+
     stashChat() {
+      if (finished) return;
       try {
         const state = this.storyState();
         if (this.series) this.series.items[this.series.index] = state;
-        localStorage.setItem(this.cacheKey, JSON.stringify(this.series ? {series: this.series} : state));
+        const value = JSON.stringify(this.series ? {series: this.series} : state);
+        localStorage.setItem(cacheKey, value);
+        snapshot = value;
       } catch {
         this.chatError = "浏览器暂存空间不足。当前对话仍可继续使用。";
       }
@@ -851,7 +877,10 @@ function scriptConversation(looks = {}) {
       const confirmed = (result.author_intent || this.activeVersion?.outline?.intent)?.directives || [];
       const note = ["从对话起草", ...confirmed.filter(d=>d.confirmation).map(d=>d.evidence)].join("\n");
       const response = await this.persistScript(json, note, true);
-      if (response) window.location.assign("/apply?script=" + encodeURIComponent(response.name));
+      if (response) {
+        this.finishChat();
+        window.location.assign("/apply?script=" + encodeURIComponent(response.name));
+      }
     },
     async applyBoard() {
       if (this.busy || this.proposal || !this.draft || !this.draftName.trim()) return;
@@ -953,7 +982,7 @@ function scriptConversation(looks = {}) {
         if (!this.proposal) this.showStage();
       } catch (error) {
         this.message = original;
-        this.chatError = error.message;
+        this.chatError = error.message + (error.traceId ? "（排查编号 " + error.traceId.slice(0,12) + "）" : "");
       } finally {
         this.pendingTurn = "";
         this.busy = "";
@@ -1033,7 +1062,7 @@ function scriptConversation(looks = {}) {
 
     async finishDraft() {
       if (!this.draftName.trim()) return;
-      if (this.openChatDraft()) await this.save();
+      if (this.openChatDraft() && await this.save()) this.finishChat();
     },
 
     openLockedIntake() {

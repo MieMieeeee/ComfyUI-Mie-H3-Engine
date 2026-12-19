@@ -1581,6 +1581,14 @@ def test_application_checks_layout_and_voice_against_cast(page):
     choices=saved.value.json()["choices"]
     assert choices["voice:character_1"]["media_only"]=="yes"
     assert "media_only" not in choices["portrait:character_1"]
+    size=page.get_by_label("视频尺寸",exact=True)
+    size.select_option("544x960")
+    warnings=page.locator(".ap-picture [role=status]")
+    warnings.first.wait_for()
+    assert warnings.count()==1 and "960x544 → 544x960" in warnings.inner_text()
+    assert "可继续使用" in warnings.inner_text()
+    size.select_option("960x544")
+    playwright_api.expect(warnings).to_have_count(0)
     button(page,"用场景构图修改本幕").click()
     page.get_by_text("Tela H3 Image · 修改参考图",exact=True).wait_for()
     assert page.get_by_alt_text("待修改的参考图").get_attribute("src").endswith(
@@ -1829,6 +1837,10 @@ def test_direct_save_from_confirmed_plot_needs_no_director_turn(page, with_decis
         button(page, "保存剧本资产").click()
     assert saved.value.ok and len(calls) == 1
     assert api_get("/api/scripts/" + urllib.parse.quote(asset["name"]))["json"]["source_script"] == "甲：你好"
+    page.wait_for_function("() => !localStorage.getItem('mie-script-chat:v1')", timeout=4000)
+    button(page, "和 AI 起草").click()
+    button(page, "生成剧情").wait_for()
+    assert page.get_by_label("给剧本助手留言").input_value() == ""
     if with_decision:
         versions = api_get("/api/scripts/" + urllib.parse.quote(asset["name"]) + "/versions")
         assert "作者确认，甲的「？？？」改为「你好」。" in versions["items"][0]["note"]
@@ -2133,6 +2145,9 @@ def test_stage_recommended_apply_reuses_plan_after_name_conflict(page):
     assert urllib.parse.unquote(page.url).endswith("/apply?script="+name)
     assert len(calls) == 1
     assert api_get("/api/scripts/" + urllib.parse.quote(name))["json"]["source_script"] == "甲：你好"
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    button(page, "生成剧情").wait_for()
+    assert page.get_by_label("给剧本助手留言").input_value() == ""
 
 
 def test_stage_story_return_keeps_camera_draft_until_story_changes(page):
@@ -4240,6 +4255,15 @@ def test_chat_visual_choices_and_pending_messages(page):
     assert log.locator("strong").count()==0
     bubbles = log.locator(".script-chat-turn:visible")
     assert bubbles.count()==2
+    luminance, contrast = bubbles.first.evaluate("""el => {
+      const lum = color => color.match(/[0-9]+/g).slice(0,3).reduce((sum,c,i)=>{
+        const v = Number(c)/255;
+        return sum+[.2126,.7152,.0722][i]*(v<=.04045 ? v/12.92 : ((v+.055)/1.055)**2.4);
+      },0);
+      const bg=lum(getComputedStyle(el).backgroundColor);
+      return [bg,(lum(getComputedStyle(el.querySelector('div')).color)+.05)/(bg+.05)];
+    }""")
+    assert luminance < .15 and contrast >= 7
     assert bubbles.nth(0).bounding_box()["x"]>bubbles.nth(1).bounding_box()["x"]
     assert len(set(bubbles.evaluate_all("els=>els.map(el=>getComputedStyle(el).backgroundColor)")))==2
     box.fill("保留原来的灯光")
@@ -4313,3 +4337,54 @@ def test_discussion_hands_new_performance_back_to_story_without_changing_pending
     button(page, "带到剧情修改").click()
     button(page, "修改剧情").wait_for()
     assert box.input_value() == request
+
+
+def test_chat_series_saving_one_opens_next_unsaved_script(page):
+    asset, calls = _stub_asset("独立短片一"), []
+    asset["target_duration_seconds"]=asset["shots"][0]["duration_seconds"]=2
+    _stub_auto(page,asset,calls)
+    page.route("**/api/scripts/chat",lambda r:r.fulfill(json=dict(reply="甲问好")))
+    page.route("**/api/scripts/review",lambda r:r.fulfill(json=dict(stage="camera",checks=[])))
+    page.goto(BASE+"/scripts?chat=1",wait_until="networkidle")
+    box=page.get_by_label("给剧本助手留言")
+    box.fill("第一条短片？\n第二条短片？")
+    button(page,"按行拆成 2 条独立短片").click(timeout=5000)
+    button(page,"生成剧情").click()
+    button(page,"先看分镜，调整拍法").click()
+    with page.expect_response(lambda r:r.url.endswith("/api/scripts") and r.request.method=="POST") as saved:
+        button(page,"保存剧本资产").click()
+    assert saved.value.ok, saved.value.json().get("error")
+    page.wait_for_function("() => JSON.parse(localStorage.getItem('mie-script-chat:v1'))?.series?.index===1",timeout=5000)
+    button(page,"和 AI 起草").click()
+    playwright_api.expect(box).to_have_value("第二条短片？")
+    assert button(page,"第 1 条 · 已保存").is_disabled()
+    page.reload(wait_until="networkidle")
+    playwright_api.expect(box).to_have_value("第二条短片？")
+
+
+def test_chat_storyboard_retry_preserves_image_draft(page):
+    asset = _stub_asset("图片起草失败后重试")
+    calls = []
+    def auto(route):
+        calls.append(route.request.post_data_json)
+        if len(calls)==1:
+            return route.fulfill(status=400,json={"error":"分镜回复中有多余内容，原稿已保留。","trace_id":"123456abcdef7890"})
+        route.fulfill(json={"json":asset,"notes":[]})
+    def chat(route):
+        assert route.request.post_data_json.get("image")
+        route.fulfill(json={"reply":"甲问好。","image_text":"你好","outline":{"roles":[{"name":"甲"}],
+            "events":[{"actor":"甲","type":"dialogue","text":"你好"}]}})
+    page.route("**/api/scripts/chat",chat)
+    page.route("**/api/scripts/review",lambda r:r.fulfill(json=dict(checks=[])))
+    page.route("**/api/scripts/auto",auto)
+    page.goto(BASE+"/scripts?chat=1", wait_until="networkidle")
+    page.set_default_timeout(6500)
+    page.get_by_label("添加素材图片").set_input_files(
+        {"name":"story.png","mimeType":"image/png","buffer":png_bytes()})
+    button(page,"生成剧情").click()
+    button(page,"先看分镜，调整拍法").click()
+    page.get_by_text("排查编号 123456abcdef",exact=False).wait_for()
+    page.reload(wait_until="networkidle")
+    button(page,"先看分镜，调整拍法").click()
+    button(page,"保存剧本资产").wait_for()
+    assert len(calls)==2 and calls[0]["outline"]==calls[1]["outline"]

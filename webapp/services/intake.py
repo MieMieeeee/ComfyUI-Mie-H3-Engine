@@ -780,26 +780,38 @@ def _storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis
                     raise ValueError(f"{reason} 当前梗概和修改意见已保留。") from None
                 messages.extend([{"role": "assistant", "content": reply or "（空回复）"},
                                  {"role": "user", "content": f"{reason} 请修正上一份回复，再交付符合原要求的完整结果。"}])
-    reply = str(connector.invoke(messages, max_tokens=1400) or "").strip()
-    if not reply:
-        raise ValueError("剧本助手返回了空回复，请重试。")
     if board_context:
         from webapp.services.autodraft import _json_object
-        # Only the editor can report a change of state. Never forward an
-        # unstructured acknowledgement as the outcome of a discussion.
-        try:
-            answer = _json_object(reply)
-        except ValueError:
-            answer = {}
-        for key in ("story", "camera"):
-            text = answer.get(key)
-            if set(answer) != {key} or not isinstance(text, str) or not 0 < len(text.strip()) <= 6000:
+        # Only the editor can report a write. Reject reserved status claims
+        # in either field, even when the JSON shape is valid.
+        for attempt in range(2):
+            if attempt:
+                messages.append({"role":"user","content":
+                    "请重新回答上一条留言。只返回一个非空 JSON 字段 story 或 camera。"
+                    "只写待办指令或建议，不能报告已确认、已修改或已保存。"})
+            raw = connector.invoke(messages, max_tokens=700)
+            try:
+                answer = _json_object(raw)
+            except ValueError:
+                continue
+            if answer.keys() - {"camera", "story"} or not all(isinstance(v,str) for v in answer.values()):
+                continue
+            fields = [(k,v.strip()) for k,v in answer.items() if v.strip()]
+            if len(fields) != 1:
+                continue
+            key, text = fields[0]
+            if len(text)>6000 or any(label in text for label in (
+                "已确认", "已修改", "已保存", "已采纳", "已完成", "修改完成", "已添加", "已写入"
+            )):
                 continue
             if key == "story":
                 return {"reply": "这项改动需要返回剧情修改。确认新剧情后，需重新生成分镜。",
-                        "story_request": text.strip()}
-            return {"reply": text.strip()}
+                        "story_request": text}
+            return {"reply": text}
         raise ValueError("未能区分剧情改动和拍法建议。当前稿未变，请重新发送。")
+    reply = str(connector.invoke(messages, max_tokens=1400) or "").strip()
+    if not reply:
+        raise ValueError("剧本助手返回了空回复，请重试。")
     return {"reply": reply[:6000]}
 
 

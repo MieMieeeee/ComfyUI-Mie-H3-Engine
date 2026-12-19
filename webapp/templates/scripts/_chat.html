@@ -49,9 +49,9 @@
         <span class="small">每条单独起草和保存</span>
         <template x-for="(item, i) in series.items" :key="i">
           <button type="button" class="btn" :class="{primary: i === series.index}"
-                  :disabled="!!busy || !!attachment" :aria-pressed="i === series.index"
+                  :disabled="!!busy || !!attachment || !!item.saved" :aria-pressed="i === series.index"
                   :title="item.turns?.[0]?.content || item.message" @click="switchStory(i)"
-                  x-text="'第 ' + (i+1) + ' 条' + (item.draft ? ' · 分镜' : item.synopsis ? ' · 剧情' : '')"></button>
+                  x-text="'第 ' + (i+1) + ' 条' + (item.saved ? ' · 已保存' : item.draft ? ' · 分镜' : item.synopsis ? ' · 剧情' : '')"></button>
         </template>
       </nav>
     </template>
