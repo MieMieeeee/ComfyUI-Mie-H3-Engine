@@ -87,7 +87,8 @@ def track(func):
     def traced():
         data = request.get_json(silent=True)
         review = request.endpoint == "api_author_review"
-        if not isinstance(data, dict) or not (review or data.get("mode") in ("synopsis", "read_material")):
+        board = request.endpoint == "api_autodraft_script"
+        if not isinstance(data, dict) or not (review or board or data.get("mode") in ("synopsis", "read_material")):
             return func()
         token = data.get("trace_id")
         g.story_trace = token if valid(token) else secrets.token_hex(16)
@@ -107,7 +108,7 @@ def track(func):
         record(g.story_stage, "failed" if failed else "incomplete" if incomplete else "complete", attempt=g.story_attempt,
                http=response.status_code)
         response.headers["X-Story-Trace"] = g.story_trace
-        if response.is_json and (incomplete or (failed and (review or valid(token)))):
+        if response.is_json and (incomplete or (failed and (review or board or valid(token)))):
             body = response.get_json()
             body["trace_id"] = g.story_trace
             response.set_data(current_app.json.dumps(body))

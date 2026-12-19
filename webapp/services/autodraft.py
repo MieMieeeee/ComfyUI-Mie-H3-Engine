@@ -156,6 +156,33 @@ def _apply_cast_defaults(board, defaults):
         return board, [f"默认角色描述未通过校验，已保留原稿，可在应用时补填。{exc}"]
 
 
+def _board_document(raw):
+    """Never choose between different drafts when normalizing a response."""
+    text = raw.strip()
+    if text.startswith("<think>") and "</think>" in text:
+        text = text.split("</think>", 1)[1].strip()
+    if text.startswith("```"):
+        text = text[3:].removeprefix("json").strip()
+    board, end = json.JSONDecoder().raw_decode(text)
+    if not isinstance(board, dict):
+        raise ValueError("Expected a storyboard object")
+    tail = text[end:].strip().removesuffix("```").strip()
+    if not tail:
+        return board, None
+    if tail == "}":
+        return board, "extra_brace"
+    try:
+        extra = json.loads(tail)
+    except ValueError:
+        raise json.JSONDecodeError("Extra data", text, end) from None
+    if extra == board:
+        return board, "duplicate"
+    if (isinstance(extra, dict) and set(extra) == {"casting_defaults"} and
+            isinstance(extra["casting_defaults"], dict) and "casting_defaults" not in board):
+        return {**board, **extra}, "casting_defaults"
+    raise json.JSONDecodeError("Extra data", text, end)
+
+
 class _StoryboardConnector:
     """Repair redundant fields of a new draft before the regular planner validates it."""
 
@@ -164,6 +191,8 @@ class _StoryboardConnector:
         self.connector = connector
         self.planner_rules = planner_rules + PLANNER_CONNECTIONS + _VOICE_STAGING + _CAST_NEUTRAL
         self.defaults = None
+        self.board_attempt = 0
+        self.retry_format = False
 
     def complete_cast(self, board):
         if self.defaults is None:
@@ -215,8 +244,12 @@ class _StoryboardConnector:
         except (IndexError, KeyError, ValueError, TypeError):
             request = None
         new_board = isinstance(request, dict) and request.get("mode") in ("script", "concept")
-        if (isinstance(request, dict) and request.get("mode") in ("script", "concept", "revise")
-                and messages[0].get("role") == "system"):
+        planning = (isinstance(request, dict) and request.get("mode") in ("script", "concept", "revise")
+                    and messages[0].get("role") == "system")
+        if planning:
+            from webapp.services import story_trace
+            self.board_attempt += 1
+            story_trace.record("storyboard", attempt=self.board_attempt)
             system = messages[0]
             rules = self.planner_rules + (_CAST_DEFAULTS if new_board else "")
             if new_board:
@@ -234,14 +267,32 @@ class _StoryboardConnector:
                 rules += (f"\n{eid} 的动作各有分工。一个事件内按下面的英文句式写，"
                           "分别替换方括号为该人的可见表演。直接从第一人的动作起笔，省略集体开场句。"
                           + " ".join(f"{label} [individual action]." for label in labels))
+            if self.retry_format:
+                # Keep Craft's retry budget without replaying a malformed draft.
+                messages = messages[:2]
+                rules += "\n上次回复无法解析。请只输出一个完整的分镜 JSON 对象，casting_defaults 放在对象内部，不拼接其他内容。"
             messages = [dict(system, content=system["content"] + rules), *messages[1:]]
         raw = self.connector.invoke(messages, **options)
+        if planning and isinstance(raw, str):
+            try:
+                draft, recovery = _board_document(raw)
+            except ValueError as exc:
+                self.retry_format = True
+                story_trace.record("storyboard", "invalid_json", attempt=self.board_attempt,
+                    offset=getattr(exc, "pos", None), chars=len(raw),
+                    extra=getattr(exc, "msg", "") == "Extra data")
+                return raw
+            self.retry_format = False
+            if recovery:
+                story_trace.record("storyboard", "normalized", attempt=self.board_attempt, kind=recovery)
+            raw = json.dumps(draft, ensure_ascii=False)
         if not isinstance(raw, str) or '"source_script"' not in raw:
             return raw
         from mie_craft.script import contract
 
         try:
-            draft = _json_object(raw)
+            if not planning:
+                draft = _json_object(raw)
             if new_board and "casting_defaults" in draft:
                 self.defaults = draft.pop("casting_defaults")
                 raw = json.dumps(draft, ensure_ascii=False)

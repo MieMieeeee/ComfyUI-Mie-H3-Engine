@@ -768,6 +768,7 @@ def create_app() -> Flask:
             return jsonify(error="审核模型未完成请求，请检查模型连接并重试。"), 502
 
     @app.route("/api/scripts/auto", methods=["POST"])
+    @story_trace.track
     def api_autodraft_script():
         """Draft a storyboard from an idea (concept), a change request
         (revise, with the open board as base_asset), or the author's
@@ -842,6 +843,8 @@ def create_app() -> Flask:
         except (ValueError, FileNotFoundError) as exc:
             return jsonify({"error": str(exc)}), 400
         except Exception as exc:  # noqa: BLE001 - the provider's error is the answer
+            if isinstance(exc, RuntimeError) and str(exc).startswith("storyboard asset validation failed after 3 attempts: Extra data"):
+                return jsonify(error="分镜回复中有多余内容，重试后仍无法确认唯一版本。原稿已保留，请重新生成分镜。"), 400
             return jsonify({"error": "%s: %s" % (type(exc).__name__, exc)}), 400
 
     # ------------------------------------------------------------------ #

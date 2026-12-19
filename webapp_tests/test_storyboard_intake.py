@@ -908,3 +908,44 @@ def test_character_descriptions_are_scoped_to_the_shot():
     assert "Character 2" not in first["prompt"]
     assert "Character 2 appearance" in second["prompt"]
     assert "Not visible at the opening: Character 2" in second["prompt"]
+
+
+def test_board_extra_data_recovers_only_an_unambiguous_response(client,monkeypatch):
+    class Reply(EchoScriptConnector):
+        def invoke(self,messages,**kwargs):
+            raw=super().invoke(messages,**kwargs)
+            if self.payloads[-1].get("mode")!="script":
+                return raw
+            return raw+self.tail(raw)
+
+    for suffix in (lambda s: s, lambda s: '}', lambda s: '\n{"casting_defaults":{}}'):
+        stub=Reply()
+        stub.tail=suffix
+        result=_post_script(client,monkeypatch,stub)
+        assert result.status_code==200, result.get_json().get("error")
+        assert result.get_json()["json"]["source_script"]==SERIALIZED
+        assert sum(r.get("mode")=="script" for r in stub.payloads)==1
+
+
+def test_board_conflicting_documents_retry_from_source_and_log_only_shape(client,monkeypatch):
+    from webapp.services import story_trace
+    from contextlib import closing
+
+    class Reply(EchoScriptConnector):
+        def invoke(self,messages,**kwargs):
+            assert not any("PRIVATE-MODEL-OUTPUT" in m["content"] for m in messages)
+            raw=super().invoke(messages,**kwargs)
+            if self.payloads[-1].get("mode")!="script":
+                return raw
+            return raw+json.dumps(dict(json.loads(raw),name="PRIVATE-MODEL-OUTPUT"))
+
+    stub=Reply()
+    result=_post_script(client,monkeypatch,stub)
+    assert result.status_code==400 and len(stub.payloads)==3
+    data=result.get_json()
+    assert "分镜" in data["error"] and "RuntimeError" not in data["error"]
+    with closing(story_trace._db()) as db:
+        log=db.execute("SELECT attempt,detail FROM story_steps WHERE trace=? AND event='invalid_json'",
+                       (data["trace_id"],)).fetchall()
+    assert [a for a,_ in log]==[1,2,3]
+    assert "PRIVATE-MODEL-OUTPUT" not in str(log) and "今天天气" not in str(log)
