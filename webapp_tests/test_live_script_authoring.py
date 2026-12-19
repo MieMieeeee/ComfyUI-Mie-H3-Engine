@@ -226,11 +226,11 @@ def test_author_from_empty_browser(case):
         if case == "red-bean-image" and os.environ.get("MIE_H3_ACCEPTANCE_DIR"):
             reading.screenshot(path=str(Path(os.environ["MIE_H3_ACCEPTANCE_DIR"]) / "改稿后梗概.png"))
         history = page.get_by_label("剧情改稿记录")
-        history.locator("summary").click()
-        versions = history.locator(".script-chat-turn").filter(has=page.get_by_role("table"))
-        check_reading(versions.first, original["events"])
-        check_reading(versions.last, events)
-        history.locator("summary").click()
+        versions = history.locator(".version-link")
+        for link, expected in [(versions.first, original["events"]), (versions.last, events)]:
+            link.click()
+            check_reading(history.locator("dialog"), expected)
+            history.get_by_role("button", name="关闭记录").click()
         board, request = submit("确认剧情，自动分镜", "auto")
         assert request["mode"] == "outline" and request["outline"] == outline
         asset = board["json"]

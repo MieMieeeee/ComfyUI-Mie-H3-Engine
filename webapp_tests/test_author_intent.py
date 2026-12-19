@@ -15,6 +15,49 @@ class Model:
         return json.dumps(next(self.outputs), ensure_ascii=False)
 
 
+def test_two_callers_visible_together_cannot_be_alternating_solo_scenes():
+    from webapp.services.story_outline import _check_split
+
+    source = "让两人各自在家里，同时出现在屏幕上"
+    model = Model(dict(lines=[], directives=[dict(kind="split", evidence=source)]))
+    reading = material.interpret(model, source)
+    assert reading["directives"][0]["kind"] == "split"
+    rooms = [dict(name=name+"的客厅", en="Living room", blocking={name:"家中"}) for name in ("甲","乙")]
+    with pytest.raises(ValueError, match="两地同时入画"):
+        _check_split(reading, rooms)
+    _check_split(reading, [dict(name="分屏", en="Split-screen living rooms", blocking={"甲":"左","乙":"右"})])
+    _check_split(dict(directives=[]), rooms)
+
+
+def test_declared_positions_do_not_pick_up_default_sides_by_role_number():
+    from webapp.services import autodraft, story_outline
+    from mie_craft.script.contract import parse_roles
+
+    roles = [{"name":"甲"}, {"name":"乙"}]
+    events = [dict(actor=name, type="dialogue", text="在吗？") for name in ("甲","乙")]
+    positions = {"甲":"右侧家中", "乙":"左侧家中"}
+    scene = dict(name="分屏", en="Split-screen living rooms", blocking=positions)
+    inputs = story_outline.board_inputs(dict(roles=roles, scenes=[scene], events=events))
+    settings = "\n".join(autodraft._role_settings_line(i,r) for i,r in enumerate(inputs["roles"], 1))
+    assert [r["position"] for r in parse_roles(2, settings)] == ["none","none"]
+    assert inputs["event_locations"]["event_001"]["blocking"] == positions
+    legacy = story_outline.board_inputs(dict(roles=roles, events=events))
+    assert all("position" not in r for r in legacy["roles"])
+
+
+def test_layout_never_becomes_a_cut_but_explicit_cuts_remain_required():
+    intent = dict(directives=[dict(id="d1", kind="split")])
+    events = [dict(type="dialogue"), dict(type="dialogue")]
+    assert material.draft_cuts(intent, {"d1":1}, events) == {}
+    with pytest.raises(ValueError):
+        material.cut_points(intent, {"d1":1}, events)
+    intent["directives"].append(dict(id="d2", kind="cut"))
+    assert material.draft_cuts(intent, {"d1":1,"d2":2}, events) == {"d2":2}
+    for points in ({"d1":2}, {"d2":2, "d3":1}):
+        with pytest.raises(ValueError):
+            material.draft_cuts(intent, points, events)
+
+
 def test_inference_requires_evidence_and_uses_delta():
     connector = Model(
         {

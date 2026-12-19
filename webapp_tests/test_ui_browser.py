@@ -1681,10 +1681,11 @@ def test_outline_reading_keeps_consecutive_roles_and_their_lines_in_order(page):
     table.get_by_text("还有这么多？", exact=True).wait_for()
     page.reload(wait_until="networkidle")
     history = page.get_by_label("剧情改稿记录")
-    history.locator("summary").click()
-    for index, expected in enumerate([first, second]):
-        assert history.locator(".outline-reading").nth(index).locator(".reading-text").all_inner_texts() == [
-            e["text"] for e in expected]
+    for index, expected in enumerate([first, second], 1):
+        history.get_by_role("button", name=f"查看第 {index} 版剧情").click()
+        assert history.locator("dialog .reading-text").all_inner_texts() == [e["text"] for e in expected]
+        assert history.locator("dialog .scene-timeline").evaluate("el=>getComputedStyle(el).whiteSpace") == "normal"
+        button(page, "关闭记录").click()
     button(page, "撤回上次修改").click()
     table.get_by_text("直接全买走", exact=True).wait_for()
     assert table.locator(".reading-text").all_inner_texts() == [e["text"] for e in first]
@@ -1821,6 +1822,50 @@ def test_beat_edit_preview_persists_and_undo_restores_untimed_story(page):
     assert not errors
 
 
+def test_writer_workspace_routes_scene_advice_without_repairing_actions(page):
+    errors, stages = [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    outline = dict(language="zh", setting="电话", roles=[dict(name="甲"), dict(name="乙")],
+                   events=[dict(actor="甲", type="dialogue", text="在家吗？", during=dict(text="微笑", en="smiling"))])
+
+    def chat(route):
+        if len(route.request.post_data_json["messages"]) > 1:
+            outline["events"][0]["during"] = dict(text="皱眉", en="frowning")
+        route.fulfill(json=dict(reply="甲打电话", outline=outline))
+
+    def review(route):
+        stages.append(route.request.post_data_json["stage"])
+        route.fulfill(json=dict(stage="story", checks=[dict(turn=1, location="第 1 幕第 1 条",
+            status="issue", note="两地要同时入画", fix="左右分屏", repair="rewrite")]))
+
+    page.route("**/api/scripts/chat", chat)
+    page.route("**/api/scripts/review", review)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    box = page.get_by_label("给剧本助手留言")
+    box.fill("两个人打电话")
+    button(page, "生成剧情").click()
+    put = button(page, "将建议写入修改意见")
+    put.wait_for(timeout=4000)
+    assert not button(page, "预览动作修订").is_visible()
+    box.fill("甲改为皱眉")
+    put.click()
+    assert box.input_value() == "甲改为皱眉\n第 1 幕第 1 条，左右分屏"
+    assert stages == ["story"]
+    button(page, "修改剧情").click()
+    delta = page.locator(".story-delta")
+    delta.wait_for(timeout=4000)
+    assert "微笑" in delta.locator(".was").inner_text()
+    assert "皱眉" in delta.locator(".now").inner_text()
+    assert "[object Object]" not in delta.inner_text()
+    for width in (1440, 1024, 390):
+        page.set_viewport_size({"width":width, "height":850})
+        assert page.evaluate("document.body.scrollWidth <= innerWidth")
+        if width == 1440:
+            cols = [page.locator(c).bounding_box() for c in (".writer-source", ".writing-synopsis", ".writing-dialog")]
+            assert cols[0]["x"] < cols[1]["x"] < cols[2]["x"]
+    assert not errors
+
+
 def test_semantic_review_keeps_source_until_accept_or_undo(page):
     errors, reviews, chats, repairs = [], [], [], []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -1845,7 +1890,7 @@ def test_semantic_review_keeps_source_until_accept_or_undo(page):
         missing = cue not in data["outline"]["events"]
         route.fulfill(json={"stage": "story", "checks": [
             dict(turn=1, location="第 1 幕第 1 条", status="issue" if missing else "ok",
-                 note="遗漏点头" if missing else "已补齐", evidence="点头", fix="补上点头" if missing else "")]})
+                 repair="action", note="遗漏点头" if missing else "已补齐", evidence="点头", fix="补上点头" if missing else "")]})
 
     page.route("**/api/scripts/chat", chat)
     page.route("**/api/scripts/review", review)

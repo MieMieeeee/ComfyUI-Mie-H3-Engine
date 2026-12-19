@@ -44,6 +44,17 @@ def test_requirements_trace_ocr_and_edits_not_assistant_guesses(client, monkeypa
     assert len(seen) == 2 and "模型猜测" not in str(seen)
 
 
+@pytest.mark.parametrize(("number", "classification", "expected"), [
+    (1, "action", "action"), (1, "rewrite", "rewrite"), (2, "", "rewrite"), (0, "action", "rewrite"),
+])
+def test_only_scoped_action_repairs_offer_quick_preview(monkeypatch, number, classification, expected):
+    history = [dict(role="user", content="甲微笑"), dict(role="assistant", outline=story())]
+    row = dict(turn=1, event=number, status="issue", note="遗漏微笑", evidence="微笑",
+               fix="补充微笑", repair=classification)
+    responses(monkeypatch, dict(checks=[row]))
+    assert review.story(story(), history)["checks"][0]["repair"] == expected
+
+
 def test_wrong_turn_and_event_are_not_accepted(monkeypatch):
     history = [dict(role="user", content="甲转身"), dict(role="assistant", outline=story())]
     row = dict(turn=1, event=3, status="ok", note="保留原话", evidence="转身")

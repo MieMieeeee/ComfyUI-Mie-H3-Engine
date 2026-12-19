@@ -13,6 +13,7 @@
   <section class="card script-conversation" x-data="scriptConversation()" aria-label="剧本助手">
     <div class="card-head">
       <h2 x-text="chatSeed ? '修订剧本' : '创作剧本'"></h2>
+    <span class="writer-stage" x-text="draft ? '② 审核分镜' : '① 创作剧情'"></span>
       <div class="panel-head-actions">
         <button class="btn subtle" type="button" :disabled="!!busy" x-show="turns.length || series"
                 @click="resetChat()">新对话</button>
@@ -30,20 +31,27 @@
         </template>
       </nav>
     </template>
-    <div class="writing-desk" :class="{'with-board': draft}">
-    <section class="writing-dialog">
-    <h3 x-text="draft ? '② 审核分镜' : '① 创作剧情'"></h3>
-    <p class="small writing-direction" x-show="!draft" x-text="synopsis ? '核对人物、场景、动作和对白的顺序。确认后将按这版剧情自动分镜。' : '写下点子或贴入素材，先和编剧确定故事怎么演。'"></p>
-    <p class="small writing-direction" x-show="!draft && styleSummary" x-text="styleSummary"></p>
-    <div x-show="draft" class="director-mode">
-      <p class="small writing-direction">核对每镜的景别、切点和时长。满意就直接保存，需要调整时再讨论。</p>
-      <label><input type="checkbox" x-model="editStory" :disabled="!!busy || !!proposal"
-                    @change="quickOpen = false; chatError = ''">允许修改剧情</label>
-      <p class="small" :class="editStory ? 'warn-chip' : 'muted'" x-text="editStory ? '本次建议可改动剧情，处理后自动重新锁定。' : '已锁定人物、场景、动作、对白和顺序。'"></p>
-    </div>
-    <div x-show="!draft && synopsis" class="writing-synopsis">
+  <div class="writer-progress" role="status" aria-live="polite" x-show="progressLabel" x-cloak>
+    <span class="writer-spinner" aria-hidden="true"></span><strong x-text="progressLabel"></strong>
+  </div>
+  <div class="writing-desk" :class="{'with-board': draft, 'has-story': synopsis && !draft, 'with-source': versions.length && (synopsis || draft)}">
+    <template x-if="versions.length && (synopsis || draft)">
+      <aside class="writer-source" aria-label="素材与改稿记录">
+        <details open class="writer-original">
+          <summary>原始素材</summary>
+          <template x-if="sourcePhoto"><a :href="sourcePhoto" target="_blank" rel="noopener"><img :src="sourcePhoto" alt="原始素材图"></a></template>
+          <details x-show="turns[0]?.image_text"><summary>图片识读原文</summary><p x-text="turns[0]?.image_text"></p></details>
+          <p x-text="turns[0]?.content"></p>
+        </details>
+        <p class="small muted" x-show="styleSummary" x-text="styleSummary"></p>
+        <template x-if="sourceReading?.directives?.length">
+          <section class="writer-brief">
+            <h3>当前要求</h3>
+            <ul><template x-for="item in sourceReading.directives" :key="item.id"><li x-text="item.evidence"></li></template></ul>
+          </section>
+        </template>
       <template x-if="sourceReading?.viewpoint || sourceReading?.lines?.length || sourceReading?.directives?.length || sourceReading?.conditions?.length || sourceReading?.question">
-        <details class="speech-review validation-box" :open="!!sourceReading.question">
+        <details class="speech-review" :open="!!sourceReading.question">
           <summary x-text="sourceReading.lines.length ? '原文发言核对 · '+sourceReading.lines.length+' 句' : '素材理解与拍摄要求'"></summary>
           <p class="small muted" x-show="sourceReading.viewpoint" x-text="sourceReading.viewpoint"></p>
           <template x-for="requirement in sourceReading.directives || []" :key="requirement.id">
@@ -53,32 +61,76 @@
             <p class="small muted"><b>助手推断　</b><span x-text="item"></span></p>
           </template>
           <p class="small" x-show="sourceReading.question" x-text="sourceReading.question"></p>
-          <p class="small muted" x-show="sourceReading.mentioned.length" x-text="'只在谈话中提到　'+sourceReading.mentioned.join('、')"></p>
+          <p class="small muted" x-show="sourceReading.mentioned?.length" x-text="'只在谈话中提到　'+sourceReading.mentioned?.join('、')"></p>
           <template x-for="(row,i) in sourceReading.lines" :key="i">
-            <label class="row small">
+            <label class="speech-turn small">
               <span x-text="i+1"></span>
-              <input type="text" maxlength="40" style="max-width:8em" placeholder="发言人"
-                     :aria-label="'第 '+(i+1)+' 句发言人'" :value="row.speaker">
+              <input type="text" maxlength="40"  placeholder="发言人"
+                     :aria-label="'第 '+(i+1)+' 句发言人'" :value="row.speaker" :disabled="!!draft || !!storyProposal || !!busy">
               <small class="muted" x-text="row.delivery"></small>
               <span x-text="row.text"></span>
               <small class="muted" x-show="authorReview?.speech?.[i]?.actor" x-text="'稿中　'+(authorReview?.speech?.[i]?.actor || '')"></small>
             </label>
           </template>
-          <button x-show="sourceReading.lines.length" class="btn subtle" type="button" :disabled="!!busy" @click="speechChanges($el.closest('details'))">写入修改意见</button>
-          <small x-show="sourceReading.lines.length" class="muted">改好称呼后写入下方，再点修改剧情。</small>
+          <button x-show="sourceReading.lines.length && !draft && !storyProposal" class="btn subtle" type="button" :disabled="!!busy" @click="speechChanges($el.closest('details'))">写入修改意见</button>
+          <small x-show="sourceReading.lines.length && !draft && !storyProposal" class="muted">改好称呼后写入助手输入框，再点修改剧情。</small>
         </details>
       </template>
+        <section class="writer-history" x-data="{viewing:null}" aria-label="剧情改稿记录">
+          <h3>改稿记录 <small x-text="versions.length + ' 版'"></small></h3>
+          <template x-for="(v,i) in versions" :key="i">
+            <button class="version-link" type="button" :class="{current:i===versions.length-1}"
+              :aria-label="'查看第 '+(i+1)+' 版剧情'" @click="viewing=i; $refs.historyView.showModal()">
+              <span x-text="'第 '+(i+1)+' 版'"></span><span class="history-label" x-text="i ? v.request?.content : '初稿'"></span>
+            </button>
+          </template>
+          <dialog x-ref="historyView" class="history-view" @close="viewing=null">
+            <div class="card-head">
+              <h3 x-text="'第 '+(viewing+1)+' 版剧情'"></h3>
+              <button class="btn subtle" type="button" @click="$refs.historyView.close()">关闭记录</button>
+            </div>
+            <template x-if="viewing !== null && versions[viewing]">
+              <div>
+                <p x-text="versions[viewing].request?.content"></p>
+                <p x-text="versions[viewing].request?.image_text"></p>
+                <template x-if="versions[viewing].reply.outline">{{ outline_reading('versions[viewing].reply.outline') }}</template>
+                <template x-if="!versions[viewing].reply.outline"><p x-text="versions[viewing].reply.content"></p></template>
+              </div>
+            </template>
+          </dialog>
+        </section>
+      </aside>
+    </template>
+    <div x-show="!draft && synopsis" class="writing-synopsis">
+        <div class="card-head story-title" x-ref="storyTitle">
+          <h3 x-text="storyProposal ? '剧情修订建议' : '当前剧情'"></h3>
+          <span x-text="storyProposal ? '待确认 · 基于第 '+versions.length+' 版' : '第 '+versions.length+' 版'"></span>
+          <button class="btn subtle writer-jump" type="button" @click="$refs.writerPanel.scrollIntoView()">查看助手</button>
+        </div>
+        <template x-if="storyProposal || previousSynopsis">
+          <details class="story-delta" :open="!!storyProposal || storyDiff.length > 0 && storyDiff.length <= 6">
+            <summary x-text="storyProposal ? '与当前稿对比' : '与上一版对比'"></summary>
+            <template x-for="(change,i) in storyDiff" :key="i">
+              <div class="delta-row" :class="change.removed ? 'was' : 'now'">
+                <small x-text="(change.removed ? '原稿' : storyProposal ? '建议' : '新版')+' · '+change.label"></small>
+                <div x-text="change.text"></div>
+              </div>
+            </template>
+            <div x-show="!storyDiff.length" class="small muted">上一版剧情</div>
+            <div x-show="!storyDiff.length" x-text="storyProposal ? synopsis : previousSynopsis"></div>
+          </details>
+        </template>
       <template x-if="outline">
         <div>
-          <strong x-text="'出场人物（' + outline.roles.length + '）'"></strong>
+          <strong x-text="'出场人物（' + displayOutline.roles.length + '）'"></strong>
           <ul class="shot-cast-list" aria-label="剧情人物表">
-            <template x-for="(role, i) in outline.roles" :key="role.name">
+            <template x-for="(role, i) in displayOutline.roles" :key="role.name">
               <li class="role-chip"><span x-text="castSlotLabel('character_' + (i+1))"></span><strong x-text="role.name"></strong></li>
             </template>
           </ul>
         </div>
       </template>
-      <template x-if="outline">{{ outline_reading('outline') }}</template>
+      <template x-if="outline">{{ outline_reading('displayOutline') }}</template>
       <template x-if="outline && !storyProposal">
         <details class="writing-review beat-editor">
           <summary>调整节拍</summary>
@@ -120,24 +172,65 @@
       <template x-if="!outline"><p aria-live="polite" x-text="synopsis"></p></template>
       <button class="btn subtle" type="button" x-show="!turns.at(-1)?.namedRoles" :disabled="!!busy"
               @click="checkRoleNames()">整理人物称呼</button>
-      <template x-if="storyProposal">
-        <section class="writing-review">
-          <h3>剧情修订建议</h3>
-          <p class="small muted">上方是当前稿，下方是建议稿。采纳后仍可撤回。</p>
-          {{ outline_reading('storyProposal.assistant.outline') }}
+        <div class="story-actions panel-head-actions">
+          <template x-if="storyProposal">
           <div class="panel-head-actions">
             <button class="btn primary" type="button" :disabled="!!busy" @click="decideStoryProposal(true)">采纳剧情修订</button>
             <button class="btn" type="button" :disabled="!!busy" @click="decideStoryProposal(false)">保留原剧情</button>
           </div>
-        </section>
-      </template>
+          </template>
       <button class="btn primary" type="button" :disabled="!!busy || !!storyProposal || !!message.trim() || !!attachment || reviewPending === reviewItem"
               @click="generateChatDraft()">确认剧情，自动分镜</button>
       <button class="btn subtle" type="button" x-show="previousSynopsis" :disabled="!!busy || !!storyProposal"
               @click="undoSynopsis()">撤回上次修改</button>
+        </div>
+    </div>
+    <template x-if="draft">
+      <section x-ref="chatPreview" class="script-chat-preview">
+        <div class="card-head"><input class="input writing-title" aria-label="剧本名称" x-model="draftName" @input="stashChat()" :disabled="!!busy || !!proposal">
+          <button class="btn primary" :disabled="!!busy || !!proposal || !draftName.trim()" @click="finishDraft()">保存剧本资产</button>
+        </div>
+        <p class="err small" x-show="deliveryError" x-text="deliveryError"></p>
+        {% with report="chatDelivery" %}{% include "scripts/_delivery.html" %}{% endwith %}
+        <template x-if="proposal"><section class="writing-review">
+          <h3 x-text="editStory ? '剧情修改前后' : '拍法修改前后'"></h3>
+          <p class="warn-chip" x-show="target && changes.some(c => c.id !== target)">建议也改动了其他分镜，请一并核对。</p>
+          <template x-for="change in changes" :key="change.id"><div>
+            <h4 x-text="change.label"></h4><div class="writing-diff">
+              <div><strong>当前稿</strong><p x-text="change.before"></p></div>
+              <div><strong>建议稿</strong><p x-text="change.after"></p></div>
+            </div></div></template>
+          <p x-show="!changes.length">人物、动作、对白和镜序相同。</p>
+          <details><summary>查看完整修改字段</summary>
+            <template x-for="field in changedFields" :key="field"><details><summary x-text="field"></summary>
+              <div class="writing-diff"><pre x-text="JSON.stringify(draft?.json?.[field],null,2)"></pre><pre x-text="JSON.stringify(proposal?.json?.[field],null,2)"></pre></div>
+            </details></template>
+          </details>
+          <div class="panel-head-actions"><button class="btn primary" @click="decideRevision(true)">采纳修改</button><button class="btn" @click="decideRevision(false)">保留当前稿</button></div>
+        </section></template>
+        <div class="card-head">
+          <h3 x-text="'分镜表 · 共 ' + draft.json.shots.length + ' 镜'"></h3>
+          <div class="panel-head-actions"><button class="btn subtle" x-show="previous" :disabled="!!busy || !!proposal" @click="undoRevision()">撤回上次采纳</button>
+          <button class="btn subtle" type="button" :disabled="!!busy || !!proposal" @click="openChatDraft()">手动编辑</button></div>
+        </div>
+        {{ storyboard_cards('reviewShots', 'conversation-shot-', false, true) }}
+      </section>
+    </template>
+    <section class="writing-dialog" x-ref="writerPanel">
+      <h3 x-text="draft ? '分镜助手' : synopsis ? '剧本助手' : '从一个点子开始'"></h3>
+      <p class="small writing-direction" x-show="!draft && !synopsis">写下故事或粘贴截图，先确认人物和剧情，再安排镜头。</p>
+      <section class="last-request" x-show="synopsis && !draft && (versions.length > 1 || pendingTurn)">
+        <strong class="small" x-text="pendingTurn ? '正在处理你的要求' : '你上次的修改意见'"></strong>
+        <div x-text="pendingTurn || versions.at(-1)?.request?.content"></div>
+      </section>
+    <div x-show="draft" class="director-mode">
+      <p class="small writing-direction">核对每镜的景别、切点和时长。满意就直接保存，需要调整时再讨论。</p>
+      <label><input type="checkbox" x-model="editStory" :disabled="!!busy || !!proposal"
+                    @change="quickOpen = false; chatError = ''">允许修改剧情</label>
+      <p class="small" :class="editStory ? 'warn-chip' : 'muted'" x-text="editStory ? '本次建议可改动剧情，处理后自动重新锁定。' : '已锁定人物、场景、动作、对白和顺序。'"></p>
     </div>
     <template x-if="draft || outline">
-      <section class="validation-box author-review" aria-label="助手审稿">
+      <section class="author-review" aria-label="助手审稿">
         <div class="card-head">
           <strong x-text="(draft ? '导演建议' : '剧情核对') + (proposal || storyProposal ? ' · 建议稿' : '')"></strong>
           <button type="button" class="btn subtle" :disabled="!!busy || reviewPending === reviewItem"
@@ -168,6 +261,8 @@
                 <strong class="small" x-text="issue.location + (issue.shot ? ' · 第 ' + issue.shot + ' 镜' : issue.turn ? ' · 第 ' + issue.turn + ' 轮' : ' · 表演时序')"></strong>
                 <p class="small" x-text="issue.note"></p>
                 <p class="small muted" x-show="issue.fix" x-text="issue.fix"></p>
+              <button class="btn subtle" type="button" x-show="!draft && !storyProposal && issue.fix"
+                :disabled="!!busy" @click="addFeedback(issue.location+'，'+issue.fix)">将建议写入修改意见</button>
               </div>
             </template>
             <details x-show="authorReview?.stage === 'story'">
@@ -178,7 +273,8 @@
             </details>
             <button class="btn" x-show="canPreviewReview" :disabled="!!busy || !!message.trim() || !!attachment"
                     type="button" @click="previewReview()" x-text="draft ? '预览拍法建议' : storyProposal ? '继续修订建议稿' : '预览动作修订'"></button>
-            <p class="small muted" x-show="!draft && canPreviewReview">一键修订只改动作。需要修改台词、人物或场景时，请在下方留言。</p>
+          <p class="small muted" x-show="!draft && canPreviewReview">动作预览只处理可单独调整的表演。其他建议可写入修改意见后再提交。</p>
+          <p class="small muted" x-show="storyProposal">先采纳建议稿或保留原剧情，再继续留言。</p>
           </div>
         </template>
       </section>
@@ -241,7 +337,8 @@
       </div>
     </template>
     <form class="script-chat-compose" x-show="!storyProposal" @submit.prevent="draft ? generateChatDraft() : sendChat()">
-      <label x-show="!draft && !outline?.event_beats" class="small"><input type="checkbox" x-model="arrangeBeats"> 自动编排同时发生的动作和对白</label>
+        <strong class="composer-label" x-show="synopsis || draft" x-text="draft ? (editStory ? '修改剧情与分镜' : '讨论或调整分镜') : '修改剧情'"></strong>
+        <template x-if="pendingPhoto"><img :src="pendingPhoto" class="writer-thumbnail" alt="待发送的素材"></template>
       <div class="card-head" x-show="draft">
         <span x-text="target ? '当前范围：第 ' + ((draft?.json.shots || []).findIndex(s => s.id === target) + 1) + ' 镜' : '当前范围：全剧'"></span>
         <button class="btn subtle" type="button" x-show="target" :disabled="!!busy || !!proposal" @click="focusShot(null)">切回全剧</button>
@@ -270,68 +367,27 @@
                   @click="splitStories()" x-text="'按行拆成 ' + segments.length + ' 条独立短片'"></button>
         </fieldset>
       </template>
+      <label x-show="!draft && !outline?.event_beats" class="small"><input type="checkbox" x-model="arrangeBeats"> 自动编排同时发生的动作和对白</label>
       <div class="panel-head-actions">
         <label class="btn script-chat-upload">
           添加图片<input type="file" accept="image/*" aria-label="添加素材图片"
                         :disabled="!!busy || !!proposal" @change="pickChatImage($event)">
         </label>
         <button class="btn subtle" type="button" x-show="attachment" :disabled="!!busy"
-                @click="attachment = null" x-text="attachment ? '移除 ' + attachment.name : ''"></button>
+                @click="removeAttachment()" x-text="attachment ? '移除 ' + attachment.name : ''"></button>
         <button class="btn" type="button" x-show="draft" @click="sendChat()"
                 :disabled="!!busy || !!proposal || (!message.trim() && !attachment)">先讨论</button>
-        <button class="btn" :class="{primary: draft || !synopsis}" type="submit"
+        <button class="btn primary" type="submit"
                 :disabled="!!busy || !!proposal || (choosingStyle && chosenStyle === 'custom' && !styleNote.trim()) || (!message.trim() && !attachment && (draft ? turns.length <= draftAt : !!synopsis || !turns.length))"
                 x-text="draft ? '生成修改建议' : synopsis ? '修改剧情' : '生成剧情'"></button>
       </div>
     </form>
-    <p class="muted small" role="status" x-show="busy" x-text="busy === 'understand' ? '正在理解素材与拍摄要求…' : busy === 'reading' ? '正在识读素材…' : busy === 'names' ? '正在整理人物称呼…' : busy === 'chat' ? (draft ? '正在等助手回复…' : '正在写剧情…') : draft ? '正在准备修改对比…' : '正在自动分镜…'"></p>
     <p class="err small" role="alert" x-show="chatError" x-text="chatError"></p>
-    <details class="writing-options" x-show="!draft && turns.length" aria-label="剧情改稿记录">
-      <summary>查看改稿记录</summary>
-      <template x-for="(turn, index) in (draft ? [] : turns)" :key="index">
-        <div class="script-chat-turn">
-          <strong class="small" x-text="turn.role === 'user' ? '你的要求' : '第 ' + ((index + 1) / 2) + ' 版剧情'"></strong>
-          <template x-if="turn.outline">{{ outline_reading('turn.outline') }}</template>
-          <template x-if="!turn.outline"><div x-text="turn.content"></div></template>
-        </div>
-      </template>
-    </details>
     <details class="writing-options"><summary>更多创作选项</summary>
       <button class="btn subtle" type="button" :disabled="!!busy" @click="openLockedIntake()">逐字确认原台词</button>
       <a class="small" href="/llm">模型设置</a>
     </details>
     </section>
-    <template x-if="draft">
-      <section x-ref="chatPreview" class="script-chat-preview">
-        <div class="card-head"><input class="input writing-title" aria-label="剧本名称" x-model="draftName" @input="stashChat()" :disabled="!!busy || !!proposal">
-          <button class="btn primary" :disabled="!!busy || !!proposal || !draftName.trim()" @click="finishDraft()">保存剧本资产</button>
-        </div>
-        <p class="err small" x-show="deliveryError" x-text="deliveryError"></p>
-        {% with report="chatDelivery" %}{% include "scripts/_delivery.html" %}{% endwith %}
-        <template x-if="proposal"><section class="writing-review">
-          <h3 x-text="editStory ? '剧情修改前后' : '拍法修改前后'"></h3>
-          <p class="warn-chip" x-show="target && changes.some(c => c.id !== target)">建议也改动了其他分镜，请一并核对。</p>
-          <template x-for="change in changes" :key="change.id"><div>
-            <h4 x-text="change.label"></h4><div class="writing-diff">
-              <div><strong>当前稿</strong><p x-text="change.before"></p></div>
-              <div><strong>建议稿</strong><p x-text="change.after"></p></div>
-            </div></div></template>
-          <p x-show="!changes.length">人物、动作、对白和镜序相同。</p>
-          <details><summary>查看完整修改字段</summary>
-            <template x-for="field in changedFields" :key="field"><details><summary x-text="field"></summary>
-              <div class="writing-diff"><pre x-text="JSON.stringify(draft?.json?.[field],null,2)"></pre><pre x-text="JSON.stringify(proposal?.json?.[field],null,2)"></pre></div>
-            </details></template>
-          </details>
-          <div class="panel-head-actions"><button class="btn primary" @click="decideRevision(true)">采纳修改</button><button class="btn" @click="decideRevision(false)">保留当前稿</button></div>
-        </section></template>
-        <div class="card-head">
-          <h3 x-text="'分镜表 · 共 ' + draft.json.shots.length + ' 镜'"></h3>
-          <div class="panel-head-actions"><button class="btn subtle" x-show="previous" :disabled="!!busy || !!proposal" @click="undoRevision()">撤回上次采纳</button>
-          <button class="btn subtle" type="button" :disabled="!!busy || !!proposal" @click="openChatDraft()">手动编辑</button></div>
-        </div>
-        {{ storyboard_cards('reviewShots', 'conversation-shot-', false, true) }}
-      </section>
-    </template>
     </div>
   </section>
 </template>

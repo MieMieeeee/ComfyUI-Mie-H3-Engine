@@ -22,6 +22,7 @@ setting 写开场现实地点和必要的空间特征，人物表演留在事件
 当观众需要看清台词所指或要处置的道具时，先让它清楚入画。上一拍已建立且仍可见时直接沿用，避免和另一件手持物混淆。画外提及无需展示。边说边操作只写一次，放在本人对白的 during。可用切镜省略不重要的换手、找物过程，保留关键因果。
 动作依赖门窗、通道或工作台时写明方位、开合和可达性，站位只描述本次开场。
 不同场景的时间、光照分别写入各自 en。不要把另一地点的时间和灯光带入当前场景。
+作者要求异地两人同时入画（split）时，把两处空间合成一条分屏场景声明，name 含“分屏”，en 写 split-screen 与两侧独立环境，blocking 和 blocking_en 分别写明左右两个人的位置。全程分屏只声明这一场，两人从开场都可见。指定某句才分屏则仅在该处切换。不可用两个单人场景来回切代替同时入画。切换画面不代表人物进入或离开房间。
 另给 scenes 数组，按首次出现顺序声明每个现实地点一次，单地点也必填。每项含 name（简短地点名）、en（英文地点及该场景固定的视觉条件，限120个 ASCII 字符）和 blocking（对象，键为人物表的确切称呼，值为首次进入该场景时的位置、朝向或与他人的空间关系）。
 声明要包括起初在场的沉默者；稍后才入场者及画外人物不列。空场用 {}。沿用上一稿的地点名和未改站位。切回同一地点无需再次声明。幻想稍后单独设计。
 人物 initially_visible 与第一个现实场景 blocking 对齐。改稿删掉入场或换位动作、保留该人物现场对话时，要把该人物声明为一开始就在合适的位置。
@@ -855,6 +856,19 @@ def _check_required_performance(events, scenes, expected, *, locked_sequence=Fal
             raise ValueError(f"{scene}里的{'、'.join(actors)}缺少锁定的 action：{text}。请在该场的事件中逐字保留。")
 
 
+def _check_split(reading, scenes):
+    if not any(d["kind"] == "split" for d in reading["directives"]):
+        return
+    for scene in scenes if isinstance(scenes, list) else []:
+        if not isinstance(scene, dict) or "分屏" not in str(scene.get("name", "")):
+            continue
+        positions = scene.get("blocking")
+        if (isinstance(positions, dict) and len(positions) == 2
+                and "split-screen" in str(scene.get("en", "")).lower().replace(" ", "-")):
+            return
+    raise ValueError("要求两地同时入画，需在同一场景列出两人站位，场景名注明分屏，英文写 split-screen。")
+
+
 def checked(data):
     if not isinstance(data, dict):
         raise ValueError("缺少已确认的人物和事件。")
@@ -869,6 +883,7 @@ def checked(data):
     plan["roles"] = _stage(roles, events, plan.get("scenes"))
     if "intent" in data:
         plan["intent"] = intent.checked(data["intent"])
+        _check_split(plan["intent"], plan.get("scenes"))
         plan["cut_before"] = intent.cut_points(plan["intent"], data.get("cut_before", {}), events)
         intent.check_locks(plan["intent"], events)
     from . import beat_edit
@@ -978,6 +993,7 @@ def write(connector, turns, image=None):
         if not isinstance(allowed, list):
             raise ValueError("speech_mode_changes 必须是数组。")
         allowed = {i for i in allowed if type(i) is int and i in context.get("上一稿现场对白", {}) and i not in insertions}
+        _check_split(reading, data.get("scenes"))
         return roles, origins, setting, language, relationships, allowed, data.get("scenes")
 
     roles, origins, setting, language, relationships, mode_changes, proposed = _ask(
@@ -1229,12 +1245,17 @@ def write(connector, turns, image=None):
 """
     instructions += ("\n换地点时以场景声明确定初始在场者，不补入场动作。仅当明确在镜中走入或离开时使用 type=enter 或 exit，"
                      "text 中禁止类型前缀。每场都要重复的问答必须逐次列全，不可在保留其他场次的改稿中省略。")
-    if previous or performance:
+    cut_ids = [row["id"] for row in reading["directives"] if row["kind"] == "cut"]
+    if not cut_ids:
+        instructions += "\n本轮没有硬切要求。不要输出 cut_before 或 starts_cut。分屏是同一画面的布局，不能用切点表示。"
+    elif previous or performance:
         instructions += """
 每条 kind=cut 的要求都在顶层 cut_before 中映射到新幕第一条事件的全局序号，例如 {"d1":3}。此编号按最终事件顺序从1计数，改稿后重新定位。不要把切镜指令写成人物动作。若有 opening_action，让它成为切入后第一条 action，切点在该动作之前。"""
     else:
         instructions += """
 仅当 directives 中出现 kind=cut 才标记硬切。给每项硬切对应的新幕第一条事件本身增加 starts_cut 字段，值为指令 id，如 {"type":"action","actor":"角色名","text":"指定开场动作","starts_cut":"d2"}。若有 opening_action，这个标记必须在展示该动作的 action 上。作者可能先讲完整故事、最后才指定分幕，请按画面重排。先让观众看到台词所指的道具，再说处置台词。"""
+    if cut_ids:
+        instructions += "\n仅为这些硬切指令标记切点：" + "、".join(cut_ids) + "。不要把分屏指令当成切点。"
     if performance:
         instructions += ('\n本轮只写发言和插入位置。按必须逐字保留的画内动作清单，每条画面用 {"action_id":1} 这样的引用，'
                          '按序每个编号恰好一次，不能再写动作对象。用 dialogue 交代旁白内容。')
@@ -1256,6 +1277,7 @@ def write(connector, turns, image=None):
             scenes = original_scenes
     roles, events, redraw, notes, fantasy_inserts, points, concern = draft
     events = write_scenes(events, redraw, notes, fantasy_inserts)
+    _check_split(reading, scenes)
     outline = dict(roles=roles, events=events, scenes=scenes, setting=setting, language=language,
                    intent=reading, cut_before=points)
     result = {"reply": paragraph(outline), "outline": outline, "image_text": source, "material":reading}
@@ -1302,6 +1324,11 @@ def board_inputs(data):
         places.setdefault("event_001", plan["scenes"][0])
         places = {key: declared[place["name"]] for key, place in places.items()}
         opening = plan["scenes"][0]
+        # Craft assigns left/right by role number when the position column is
+        # omitted. A per-scene arrangement must not acquire a second global one.
+        for role in plan["roles"]:
+            if role["name"] in opening["blocking"]:
+                role.setdefault("position", "none")
         positions = " ".join(f"{who} · {pos}" for who, pos in opening["blocking"].items())
         plan["setting"] = " ".join(filter(None, [plan["setting"] or opening["name"], positions]))
     timing = {k:plan[k] for k in ("event_beats", "beat_pauses", "sustained_actions") if k in plan}

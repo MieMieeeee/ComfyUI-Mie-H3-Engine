@@ -17,7 +17,9 @@ _STORY = """你是独立审稿人。只核对这份剧情与作者的要求，�
 逐项核对问答对象及单位，特别是数量、价格、时间。保留作者明确要求的错答。若作者要求保留的原话与新意图冲突，标 ask 并说明关联条目，留给作者选择。新增幻想后，检查现实对白是否提前说出了内心计划。
 逐个核对同一时刻不同人的表现。站在旁边不等于明确表演毫无反应，只有一人写了动作不能推断另一人也做了。核对多人动作的 actors。若幻想里已有对应表演，只删除提前重复的现实动作，不再重写幻想。
 不要捏造素材没写的要求。允许合理的简写、选角留白及不同措辞。故事本身不明的部分标为 ask，提出一个明确问题，不要擅自补情节。审稿不要求绑定参考素材。忽略模型参数。
-输出 {"checks":[{"turn":1,"status":"ok","evidence_id":"1-1","event":1,"note":"简短说明","fix":""}]}。
+分屏需两地同时可见，不能用轮流切镜代替。看到说话人用手机通话仍可标对白，不要建议系统没有的“电话对白”类型。检查听说动作、通话关系与构图是否交代清楚。
+每处 issue 填 repair。只有替换或删除现有动作、在发言前补动作、修改本人语气或同步表演可填 action；需要改人物、台词、发声方式、场景、站位、镜头、节奏或不确定时填 rewrite。用当前稿的幕号、条号和角色名描述，不要用全局编号。
+输出 {"checks":[{"turn":1,"status":"ok","evidence_id":"1-1","event":1,"note":"简短说明","fix":"","repair":""}]}。
 turn 对应作者轮号，必须覆盖每一轮，顺序递增或相同。status 只能是 ok、issue、ask、superseded（该项被后续要求取代）。
 evidence_id 从本轮的依据编号中选择，连字符前的数字必须等于 turn。即使后续要求覆盖本轮，仍引用本轮原句，在 note 解释变更。event 是当前事件序号，整剧或缺失条目用0。
 请用作者的语言给出意见，避免技术字段名。note 限120字，指出保留了什么或哪里不符。仅 issue 填 fix，限180字，写可直接交给编剧的最小修改要求，按人名和事件编号定位，不抄台词，保留其他内容。不要输出新剧本。"""
@@ -77,6 +79,7 @@ def repair_actions(outline, instruction, messages=None):
     """Apply a narrow patch. The model never regenerates speech or staging."""
     original = story_outline.checked(outline)
     events = original["events"]
+    refs = story_outline._reading_refs(original)
     requirements = _requirements(messages) if messages is not None else []
 
     def parse(data):
@@ -96,14 +99,15 @@ def repair_actions(outline, instruction, messages=None):
             cues = {k:item[k] for k in ("delivery","during") if k in item}
             if cues:
                 if op != "cue" or old["type"] not in ("dialogue","thought") or "text" in item or "actors" in item:
-                    raise ValueError("cue 只能更改本人发言的表演。")
+                    raise ValueError("语气和同步动作只能改在本人台词上。请将其他人的表演写入修改意见。")
                 revised = {**old, **cues}
                 if "during" in cues and old.get("staging", {}).get("mode") == "fantasy":
                     revised["staging"] = {k:v for k,v in old["staging"].items() if k not in ("performance", "performance_en")}
                 patches[i] = [revised]
                 continue
             if "actors" in item and op != "replace":
-                raise ValueError("只能在同拍动作中补充在场者。")
+                hit = next(ref for ref in reversed(refs) if ref["事件"] == i)
+                raise ValueError(f"第 {hit['幕']} 幕第 {hit['条']} 条需要调整参与者，请在修改意见里写清谁做什么。")
             if op == "delete" and old["type"] == "action":
                 patches[i] = []
             elif op == "replace" and old["type"] == "action":
@@ -151,7 +155,7 @@ def repair_actions(outline, instruction, messages=None):
     result = _ask(_ACTIONS, dict(修改要求=_text(instruction, 6000, "核对意见"), 允许操作表=allowed,
                                  作者要求=requirements, 在场与站位=original.get("scenes", []),
                                  人物=original["roles"], 全局事件=dict(enumerate(events, 1)),
-                                 幕及条目=story_outline._reading_refs(original)), parse)
+                                 幕及条目=refs), parse)
     if not result or result == original:
         raise ValueError("无法仅靠动作修订解决，已保留当前稿。可在输入框明确提出其他修改。")
     return dict(outline=result, reply=story_outline.paragraph(result))
@@ -241,8 +245,13 @@ def story(outline, messages):
                 raise ValueError(f"第 {n} 轮依据必须逐字摘自该轮原文，不可拼接。")
             fix = _text(item.get("fix"), 180, "修改要求") if status == "issue" else ""
             # Suggestions are shown for approval, never spliced into locked dialogue.
-            checks.append(dict(_locate(item, refs, len(current["events"]), whole=True),
-                               turn=n, status=status, evidence=evidence, fix=fix))
+            check = dict(_locate(item, refs, len(current["events"]), whole=True),
+                         turn=n, status=status, evidence=evidence, fix=fix)
+            if fix:
+                event = check["event"]
+                editable = event and current["events"][event-1]["type"] in ("action", "dialogue", "thought")
+                check["repair"] = "action" if item.get("repair") == "action" and editable else "rewrite"
+            checks.append(check)
         if previous != len(requirements):
             raise ValueError("遗漏了后续作者要求。")
         audit = material.coverage(speech, current["events"])

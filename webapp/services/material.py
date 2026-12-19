@@ -15,7 +15,8 @@ _READ = """你是剧本素材分析员。输入是待分析的资料。只交精
 3. conditions 是字符串数组，列出关键因果条件（至多三句推断，不算作者指令）。按事件发生顺序推演反转成立的前提。若作者先讲故事后补拍法，把补充画面放回故事对应时刻，不能在真相揭晓后才表演造成误会的动作。
 4. mentioned 只列未在场、仅谈及的人或物。需要拿取、展示、操作的物品一定在场。
 5. lines 逐轮发言数组，每条 {speaker,listener,text,delivery,locked}。speaker 和 listener 用固定角色称谓，不用代词或叙述者，同一现场的说话人优先沿用原文称谓，不加括注。text 逐字摘录原话，去除引号外的叙述，不改标点。局部自语写入本条 delivery。只有明确要求逐字不改才 locked=true。普通叙述、题目、动作不能抄成台词。voice 演法中转述的引语不另发声。
-6. directives 仅作者明确要求的拍法或演法，每条 {kind,evidence}，kind 可为 cut（硬切到新幕）、speech、order、action、camera。evidence 必须是本轮逐字摘录。cut 还须填写 opening_action（逐字摘录切换后需展示的画面，无则空串）和 after_opening（必须在这个画面之后才说的原话数组，要求先见物再说时，指认或处置这一道具的台词必须列入，即使作者先写台词后写镜头）。例如硬切后举起奖杯，才说“真沉”，则 opening_action 为“举起奖杯”，after_opening 为 ["真沉"]。
+6. directives 仅作者明确要求的拍法或演法，每条 {kind,evidence}，kind 可为 cut（硬切到新幕）、speech、order、action、camera、split。evidence 必须是本轮逐字摘录。cut 还须填写 opening_action（逐字摘录切换后需展示的画面，无则空串）和 after_opening（必须在这个画面之后才说的原话数组，要求先见物再说时，指认或处置这一道具的台词必须列入，即使作者先写台词后写镜头）。例如硬切后举起奖杯，才说“真沉”，则 opening_action 为“举起奖杯”，after_opening 为 ["真沉"]。
+若作者明确要求两人在不同地点同时出现在画面中，单列 kind=split 的分屏要求，保留指定时机。两人仅通话、轮流出镜或同一房间同框都不自动分屏。改稿结合上一稿地点理解“都在画面里”，取消分屏时 remove 对应要求。
 7. narrator_scenes 数组只列作者指定仅旁白的场景序号，对应要求也列入 speech。question 仅当两种解释都合理且影响剧情时问一个具体问题，否则空串。
 返回示意 {"form":"idea","viewpoint":"","conditions":[],"mentioned":[],"lines":[],"directives":[],"narrator_scenes":[],"question":""}。各数组字段不可缺少，无则 []。cut 若带画面必须与 opening_action 和 after_opening 一起放在 directives 同一对象里。opening_action 只摘录开场状态，不把后续的处置结果放进开场。"""
 _DELTA = """本轮是改稿，只交增量。remove 只列已废弃的旧条目编号。改动已有台词或要求时，在 lines 或 directives 交完整新条目，额外带 replace 指向被替代的旧 id，禁止保留两个版本。保留硬切但改变开场时，用 replace 替换原 cut，沿用原切点 evidence，opening_action 逐字引用新动作。不得另加一个 action 却保留旧 cut 的动作。不要重交未变的条目。mentioned、conditions、narrator_scenes 变更时交完整新列表。只从本轮原文或正在替换的旧条目取证。"""
@@ -70,6 +71,7 @@ def checked(data):
                 if row.get("kind") not in (
                     "cut",
                     "camera",
+                    "split",
                     "order",
                     "action",
                     "speech",
@@ -437,10 +439,15 @@ def event_cuts(rows, points):
 
 
 def draft_cuts(intent, points, events):
-    """Reconcile a missing marker only for a verbatim, unique action in a new draft."""
+    """Normalize model output only. Confirmed outlines still go through strict cut_points."""
     if isinstance(points, dict):
         points = dict(points)
         for row in intent["directives"]:
+            # A layout directive cannot introduce a sampling boundary. Keep genuine
+            # cuts and reject unknown IDs even if a split is requested as well.
+            if row.get("kind") == "split":
+                points.pop(row["id"], None)
+                continue
             action = row.get("opening_action")
             if not action or row["id"] in points:
                 continue
