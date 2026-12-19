@@ -1310,6 +1310,73 @@ def test_linked_role_choice_reopens_as_one_card(page):
     assert card.get_by_placeholder("音色生成要求").is_visible()
 
 
+def test_author_choice_survives_reload_and_can_be_undone(page):
+    marks = dict(actor="甲", type="dialogue", text="？？？")
+    outline = dict(roles=[dict(name="甲")], events=[marks], language="zh", setting="")
+    page.route("**/api/scripts/chat", lambda route: route.fulfill(json=dict(outline=outline, reply="甲：？？？")))
+
+    def review(route):
+        data = route.request.post_data_json
+        if data["stage"] == "confirm_reading":
+            return route.continue_()
+        unresolved = data["outline"]["events"][0] == marks
+        checks = [dict(event=1, status="ask", location="第 1 幕第 1 条", marks=True,
+                       note="甲的「？？？」是无声困惑吗？", source="？？？", actor="甲")] if unresolved else []
+        route.fulfill(json=dict(stage="story", checks=checks))
+
+    page.route("**/api/scripts/review", review)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_label("给剧本助手留言").fill("甲：？？？")
+    button(page, "生成剧情").click()
+    button(page, "改成说话").click()
+    page.get_by_label("实际台词").fill("这是什么意思？")
+    button(page, "确认台词").click()
+    page.get_by_text("剧情核对通过。").wait_for()
+    page.reload(wait_until="networkidle")
+    assert "这是什么意思？" in page.locator(".writing-synopsis").inner_text()
+    assert "作者确认" in page.locator(".writer-brief").inner_text()
+    button(page, "撤回上次修改").click()
+    button(page, "只演反应，不出声").click()
+    page.get_by_text("剧情核对通过。").wait_for()
+    assert "保持沉默" in page.locator(".writing-synopsis").inner_text()
+
+
+def test_revision_discussion_uses_unsaved_proposal_until_discarded(page):
+    asset = _stub_asset()
+    captured, history = [], []
+    _stub_auto(page, asset, captured)
+
+    def talk(route):
+        history.append(route.request.post_data_json)
+        route.fulfill(json=dict(reply="**继续讨论**" + "这次保持镜头。" * 80))
+
+    page.route("**/api/scripts/chat", talk)
+    page.route("**/api/scripts/review", lambda r: r.fulfill(json=dict(stage="camera", checks=[])))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    box = page.get_by_label("给剧本助手留言")
+    box.fill("甲问好")
+    button(page, "生成剧情").click()
+    button(page, "确认剧情，自动分镜").click()
+    button(page, "修改这一镜").click()
+    asset["shots"][0]["duration_seconds"] = 8
+    box.fill("增加时长")
+    button(page, "生成修改建议").click()
+    button(page, "采纳修改").wait_for()
+    page.reload(wait_until="networkidle")
+    box.fill("还可以加长吗？")
+    button(page, "先讨论").click()
+    page.locator(".script-chat-log").get_by_text("继续讨论", exact=False).wait_for()
+    assert json.loads(history[-1]["board_context"])["shots"][0]["duration_seconds"] == 8
+    assert "**" not in page.locator(".script-chat-log").inner_text()
+    page.wait_for_function("() => {const el=document.querySelector('.assistant-body'); return el.scrollHeight-el.scrollTop-el.clientHeight < 3}")
+    asset["shots"][0]["duration_seconds"] = 10
+    button(page, "生成修改建议").click()
+    page.locator(".writing-diff").first.get_by_text("10.0 秒", exact=False).wait_for()
+    assert captured[-1]["base_asset"]["shots"][0]["duration_seconds"] == 8
+    button(page, "保留当前稿").click()
+    assert "5.0" in page.locator(".storyboard-shot").first.inner_text()
+
+
 def test_camera_cut_revision_uses_reading_numbers_and_chinese(page):
     asset = _stub_asset("调度核对")
     shot = asset["shots"][0]
@@ -1713,10 +1780,15 @@ def test_long_synopsis_chat_keeps_original_image_reading_and_latest_draft(page):
     assert sent[0][:2] == turns[:2] and sent[0][-2] == turns[-1]
 
 
-def test_direct_save_from_confirmed_plot_needs_no_director_turn(page):
+@pytest.mark.parametrize("with_decision", [False, True])
+def test_direct_save_from_confirmed_plot_needs_no_director_turn(page, with_decision):
     asset = _stub_asset("剧情直存验收")
     asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
     outline = {"roles":[{"name":"甲"}], "events":[{"actor":"甲","type":"dialogue","text":"你好"}]}
+    if with_decision:
+        asset["name"] += "带确认"
+        outline["intent"] = dict(lines=[], directives=[dict(id="d1", kind="speech",
+            evidence="作者确认，甲的「？？？」改为「你好」。", confirmation=dict(actor="甲",source="？？？",text="你好"))])
     calls = []
     page.route("**/api/scripts/chat", lambda route: route.fulfill(json={"reply":"甲向人问好。","outline":outline}))
     _stub_auto(page, asset, calls)
@@ -1731,6 +1803,9 @@ def test_direct_save_from_confirmed_plot_needs_no_director_turn(page):
         button(page, "保存剧本资产").click()
     assert saved.value.ok and len(calls) == 1
     assert api_get("/api/scripts/" + urllib.parse.quote(asset["name"]))["json"]["source_script"] == "甲：你好"
+    if with_decision:
+        versions = api_get("/api/scripts/" + urllib.parse.quote(asset["name"]) + "/versions")
+        assert "作者确认，甲的「？？？」改为「你好」。" in versions["items"][0]["note"]
 
 
 def test_director_phone_review_controls_do_not_rewrite_story(page):
@@ -1899,7 +1974,7 @@ def test_semantic_review_keeps_source_until_accept_or_undo(page):
     button(page, "生成剧情").click()
     button(page, "预览动作修订").click()
     button(page, "继续修订建议稿").click()
-    page.get_by_text("本轮审稿未发现明确问题。").wait_for()
+    page.get_by_text("剧情核对通过。").wait_for()
     assert repairs[1][0]["text"] == "微笑"
     assert len(chats) == 1
     assert reviews[-1]["messages"] == reviews[0]["messages"]

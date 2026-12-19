@@ -49,7 +49,7 @@ _JOINT_ACTION = """一条动作代表同一时刻的表演。多人共同做一�
 单人只填 actor 和动作谓语。对白、心声、进出场永远只填一个 actor。"""
 _EVENTS = """现在拿到已确定的人物表，再为这些人物编排事件。返回 JSON {"events":[{"actor":"人物表中的确切称呼","type":"action","text":"动作谓语"}]}。
 事件须按发生次序排列。action 按以下规则写。""" + _JOINT_ACTION + """
-dialogue 台词逐字写人物说出的原话。
+dialogue 台词逐字写人物说出的原话。聊天中独立回复的纯标点若列在素材发言表，先原样保留为一条待确认的 dialogue，由作者在剧情核对时指定演法，禁止擅自添加提示音。已经有 confirmation 时只执行作者确认的动作或对白，不再重演原标点。
 没有逐字台词的点子也要演成可听到的具体对白。角色的催促、询问、答复不能只写成 action 中的转述。action 只写摄像机看得见的动作。想做却没做的事情用 thought，不能改成现实中的询问、承诺或行动。作者指定的静音、手势、纯旁白及逐字素材优先。
 本人的同步表演直接写在 dialogue 或 thought 对象里。例 {"actor":"助手","type":"dialogue","text":"知道了。","delivery":{"text":"放轻声音，语气戏谑","en":"softly in a playful tone"},"during":{"text":"露出狡黠的笑容","en":"smiling slyly"}}。
 delivery 只写可听到的语气，例如 softly 或 in a playful tone。during 只写同时可见的动作和神态，如 smiling。不要重复同一内容。放轻音量保持原音高。画外声只填 delivery。两字段均可省略，填写时必须有简短 text 和 en。禁止引用台词。
@@ -1309,6 +1309,8 @@ def board_inputs(data):
             kind = "dialogue"
         language = plan["language"]
         if kind == "dialogue":
+            if e["type"] == "dialogue" and not intent.key(e["text"]):
+                raise ValueError(f"请先确认{e['actor']}的「{e['text'][:40]}」是无声反应，还是要说出具体台词。")
             # The outline has a script-level default, but Craft supports per-line speech tags.
             # Keep mixed lines, numbers and acronyms in the original language.
             letters = "".join(c for c in e["text"] if c.isalpha())

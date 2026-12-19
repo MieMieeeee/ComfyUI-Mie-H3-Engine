@@ -88,10 +88,9 @@ def _scene(entry, roles):
             raise ValueError("分屏需要两位不同的出镜人物，左右人名必须与 blocking 一致。")
         place["split"] = panels
         place["blocking"] = {panels["left"]: "左侧画面", panels["right"]: "右侧画面"}
-        place["en"] = (
-            f"Split screen: Character {cast[panels['left']]} on the left, "
-            f"Character {cast[panels['right']]} on the right"
-        )
+        place["blocking_en"] = {panels["left"]: "in the left panel", panels["right"]: "in the right panel"}
+        if "split screen" not in place["en"].lower().replace("-", " "):
+            place["en"] = "Split screen: " + place["en"]
     if entry.get("transition") not in (None, "cut", "dissolve"):
         raise ValueError("场景过渡仅支持直接切换或 dissolve 叠化。")
     if entry.get("transition") == "dissolve":
@@ -106,28 +105,31 @@ def _scene(entry, roles):
     return place
 
 
-def _retime(board):
+def _retime(board, regroup=False):
     """Keep existing timing when feasible. Only re-budget when the event count requires it."""
     from mie_craft.script import contract
 
-    try:
-        contract.allocate_frames(board)
-    except ValueError:
-        if board.get("timing_mode") == "net_v1":
-            from mie_craft.script.beats import grid, history
-            for i, shot in enumerate(board["shots"]):
-                seconds = contract.estimate_shot_seconds(shot, asset=board, rate=5.5, beat_seconds=1.2, travel_seconds=2)
-                shot["duration_seconds"] = grid(max(1, seconds), history(shot,i)) / 24
-            board["target_duration_seconds"] = sum(s["duration_seconds"] for s in board["shots"])
+    if not regroup:
+        try:
+            contract.allocate_frames(board)
             return
-        overlap = board["continuation_overlap_frames"]
-        total = 0
+        except ValueError:
+            pass
+    if board.get("timing_mode") == "net_v1":
+        from mie_craft.script.beats import grid, history
         for i, shot in enumerate(board["shots"]):
-            duration = max(1, contract.estimate_shot_seconds(shot))
-            frames = math.ceil((duration * 24 + (overlap if i else 0) - 5) / 17) * 17 + 5
-            total += frames - (overlap if i else 0)
-            shot["duration_seconds"] = frames / 24
-        board["target_duration_seconds"] = total / 24
+            seconds = contract.estimate_shot_seconds(shot, asset=board, rate=5.5, beat_seconds=1.2, travel_seconds=2)
+            shot["duration_seconds"] = grid(max(1, seconds), history(shot,i)) / 24
+        board["target_duration_seconds"] = sum(s["duration_seconds"] for s in board["shots"])
+        return
+    overlap = board["continuation_overlap_frames"]
+    total = 0
+    for i, shot in enumerate(board["shots"]):
+        duration = max(1, contract.estimate_shot_seconds(shot))
+        frames = math.ceil((duration * 24 + (overlap if i else 0) - 5) / 17) * 17 + 5
+        total += frames - (overlap if i else 0)
+        shot["duration_seconds"] = frames / 24
+    board["target_duration_seconds"] = total / 24
 
 
 def apply_plan(base, plan, target=""):
@@ -269,7 +271,8 @@ def apply_plan(base, plan, target=""):
     from .beat_edit import remap
     remap(base, board, keys)
     board["execution"]["directions"] = directions
-    _retime(board)
+    regroup = bool(places) and [len(s["events"]) for s in new_shots] != [len(s["events"]) for s in shots]
+    _retime(board, regroup=regroup)
     try:
         validated = contract.validate_v2(board, _check_execution=False)
     except ValueError as exc:
@@ -337,6 +340,42 @@ def _complete_execution(draft, restaged):
     )
 
 
+def _locked_panels(board, plan, target):
+    """Reframe a call without accepting narrative edits in camera-only mode."""
+    from webapp.services.director import LOCKED
+
+    visits = plan["visits"]
+    if target and len(board["shots"]) > 1:
+        raise ValueError("跨镜调整分屏请先切回全剧，当前稿已保留。")
+    if (set(plan) != {"visits"} or not isinstance(visits, list) or not visits or
+            not all(isinstance(v, dict) and set(v) <= {"start", "name", "en", "blocking", "blocking_en",
+                                                        "split", "transition", "framing"} for v in visits)):
+        raise ValueError(LOCKED)
+    original = board.get("event_locations", {})
+    if not any(v.get("split") for v in visits) and not any(v.get("split") or "split-screen" in v.get("en", "").lower().replace(" ", "-") for v in original.values()):
+        raise ValueError(LOCKED)
+    result, restaged = apply_plan(board, plan, target)
+    locations = result["event_locations"]
+    for eid, place in locations.items():
+        previous = original.get(eid)
+        if (previous and previous["blocking"].keys() == place["blocking"].keys()
+                and not place.get("split") and not previous.get("split")):
+            locations[eid] = deepcopy(previous)
+    if original.get("event_001") == locations["event_001"]:
+        # A late split must not regenerate the opening geography.
+        for field in ("setting", "roles", "scene"):
+            if field in board:
+                result[field] = deepcopy(board[field])
+        restaged = False
+    for shot in result["shots"]:
+        for event in shot["events"]:
+            visible = result["event_locations"][event["id"]]["blocking"]
+            role = next(r for r in result["roles"] if r["id"] == event["character"])
+            if role["presence"] == "on_screen" and role["name"] not in visible:
+                raise ValueError(f"请让{role['name']}在其表演时入画，并保留原发言顺序。")
+    return result, restaged
+
+
 def revise(base, discussion):
     """Read only post-acceptance turns. Never treat the assistant's prose as V2 JSON."""
     from mie_craft.script import contract
@@ -389,21 +428,55 @@ def revise(base, discussion):
             asset = director.apply(board, discussion["director_plan"], target)
         else:
             context["默认拍法"] = board["camera"]
+            context["当前要执行的作者要求"] = latest
+            context["规则"] = "原稿已经包含上次采纳或预览的调整。只改本轮新增要求。仅调整停顿时只交 timing，seconds 是新的镜头总时长。"
             context["分镜"] = [
                 dict(镜号=i, 秒数=round(s["duration_seconds"], 2), 可修改=not target or target == s["id"],
                      与上一镜的连接=s.get("connection"))
                 for i, s in enumerate(board["shots"], 1)
             ]
+            # An assistant discussing panels may have described the change as a new
+            # scene. Check camera-only alternatives once before asking to unlock.
+            recheck = bool(turns)
             def read_camera(plan):
+                nonlocal recheck
                 if plan in ({"blocked": "story"}, {"blocked": "camera"}):
+                    if recheck:
+                        recheck = False
+                        raise ValueError("请仅核对作者最后的实际拍摄要求。若只是改变已有地点的入画范围或分屏时机，请只交 visits。确实要改剧情才再次返回 blocked。")
                     return plan
+                if isinstance(plan, dict) and "visits" in plan:
+                    if any(value for k, value in plan.items() if k != "visits"):
+                        raise ValueError("分屏调整只返回 visits。不要同时提交剧情改动、切点或时长。")
+                    layout = _locked_panels(board, {"visits": plan["visits"]}, target)
+                    if layout[0]["event_locations"] == board.get("event_locations") and layout[0]["shots"] == board["shots"]:
+                        raise ValueError("这些分屏安排与当前稿相同。若只调整时长，请仅提交 timing。")
+                    return layout
                 return director.apply(board, plan, target)
 
             asset = outline._ask(autodraft._connector(), director.SYSTEM,
                                  json.dumps(context, ensure_ascii=False), read_camera)
+            if isinstance(asset, tuple):
+                from .beat_edit import fill_positions
+                asset = _complete_execution(*asset)
+                fill_positions(asset)
+                director.complete_connections(asset)
+                asset = contract.validate_v2(asset)
+                check_execution_grounding(asset)
             if "blocked" in asset:
                 director.apply(board, asset, target)
-        return {"json": asset, "notes": storyboard_warnings(asset)}
+        if asset == board:
+            raise ValueError("本轮没有改变分镜，已保留之前的版本。请指定要调整的镜号和内容。")
+        result = {"json": asset, "notes": storyboard_warnings(asset)}
+        if asset.get("event_locations") != board.get("event_locations") and discussion.get("author_intent"):
+            from . import material
+            intent = material.checked(discussion["author_intent"])
+            # Retire only the superseded panel instruction. Keep confirmed performances.
+            rules = [d for d in intent["directives"] if d["kind"] != "split"]
+            did = max((int(d["id"][1:]) for d in intent["directives"]), default=0) + 1
+            rules.append(dict(id=f"d{did}", kind="camera", evidence=latest[:500]))
+            result["author_intent"] = material.checked(dict(intent, directives=rules))
+        return result
     replacements, _ = outline._revision_targets(latest, context["审核表"], rows)
     if replacements:
         context["逐字替换"] = replacements

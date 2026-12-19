@@ -539,3 +539,73 @@ def test_delta_splits_a_misread_quote_in_place_with_verbatim_provenance():
     patch["lines"][1]["text"] = "改写的话。"
     with pytest.raises(ValueError, match="逐字"):
         material.merge(patch, ["分成甲乙两句"], old)
+
+
+def test_full_line_is_verified_internally_before_asking(monkeypatch):
+    from webapp.services import author_review
+    text = "我都不用方言，怕你听不懂"
+    intent = material.merge(dict(lines=[dict(speaker="甲", text=text)]), [text])
+    outline = dict(roles=[dict(name="甲")], events=[dict(type="dialogue", actor="甲", text=text)], intent=intent)
+    monkeypatch.setattr(author_review, "_ask", lambda system, data, parse: parse(dict(
+        checks=[dict(turn=1, event=1, status="ok", note="符合", evidence="我都不用方言")])))
+    result = author_review.story(outline, [dict(role="user", content=text), dict(role="assistant")])
+    assert [(c["status"], c["evidence"]) for c in result["checks"]] == [("ok", text)]
+
+
+@pytest.mark.parametrize("kind, wording", [("action", "皱眉，保持沉默"), ("dialogue", "什么意思？")])
+def test_author_interpretation_survives_review_and_new_location(monkeypatch, kind, wording):
+    from webapp.services import author_review
+    source = "甲：真的？\n甲：？？？"
+    intent = material.merge(dict(lines=[dict(speaker="甲", text=t) for t in ("真的？", "？？？")]), [source])
+    outline = dict(roles=[dict(name="甲")], intent=intent,
+                   events=[dict(actor="甲", type="dialogue", text=t) for t in ("真的？", "？？？")])
+    monkeypatch.setattr(author_review, "_ask", lambda system, data, parse: parse(dict(
+        checks=[dict(turn=1, event=2, status="ask", note="含义不清", evidence="？？？")])))
+    turns = [dict(role="user", content=source), dict(role="assistant")]
+    [question] = author_review.story(outline, turns)["checks"]
+    assert "甲" in question["note"] and "？？？" in question["note"]
+    decision = dict(event=2, type=kind, actor="甲", source="？？？", text=wording)
+    result = author_review.confirm_reading(outline, decision)
+    current = result["outline"]
+    assert outline["events"][1]["text"] == "？？？"
+    assert current["events"][1]["text"] == wording
+    current["intent"] = material.merge({"directives":[dict(kind="camera", evidence="拍近景")]}, ["拍近景"], current["intent"])
+    assert current["intent"]["directives"][0]["confirmation"]["text"] == wording
+    assert all(c["status"] == "ok" for c in author_review.story(current, turns)["checks"])
+    assert not any(r["note"] for r in material.coverage(current["intent"]["lines"], current["events"]))
+    with pytest.raises(ValueError):
+        author_review.confirm_reading(current, decision)
+    with pytest.raises(ValueError):
+        author_review.confirm_reading(outline, dict(decision, text="？？？"))
+    changed = material.merge({"remove":["d1"]}, ["取消之前的表演"], current["intent"])
+    assert not any("confirmation" in d for d in changed["directives"])
+
+
+def test_reviewer_failure_does_not_let_punctuation_be_spoken(monkeypatch):
+    from webapp.services import author_review, story_outline
+    outline = dict(roles=[dict(name="甲")], events=[dict(actor="甲", type="dialogue", text="？？？")])
+
+    def fail(*args):
+        raise ValueError("暂时不可用")
+
+    monkeypatch.setattr(author_review, "_ask", fail)
+    result = author_review.story(outline, [dict(role="user", content="甲：？？？"), dict(role="assistant")])
+    assert result["warning"] and result["checks"][0]["marks"]
+    with pytest.raises(ValueError, match="？？？"):
+        story_outline.board_inputs(outline)
+
+
+def test_unchanged_action_decision_is_scoped_to_its_evidence(monkeypatch):
+    from webapp.services import author_review
+    outline = dict(roles=[dict(name="甲")], events=[dict(actor="甲", type="action", text="举起手")])
+    turns = [dict(role="user", content="甲举手示意"), dict(role="assistant")]
+
+    def ask(system, data, parse):
+        return parse(dict(checks=[dict(turn=1, event=1, status="ask", note="需要挥手吗？", evidence="举手")]))
+
+    monkeypatch.setattr(author_review, "_ask", ask)
+    question = author_review.story(outline, turns)["checks"][0]
+    updated = author_review.confirm_reading(outline, question["retain"])["outline"]
+    assert author_review.story(updated, turns)["checks"][0]["status"] == "ok"
+    updated["events"][0]["text"] = "低头微笑"
+    assert author_review.story(updated, turns)["checks"][0]["status"] == "ask"

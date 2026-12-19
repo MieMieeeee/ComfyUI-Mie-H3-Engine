@@ -287,3 +287,63 @@ def test_auto_group_only_narrated_shared_actions_by_location():
     assert len(asset["shots"]) == 4
     asset["shots"][1]["events"][0]["character"] = "character_1"
     assert autodraft._group_narrated_actions(asset) is asset
+
+
+def test_locked_phone_views_rebudget_and_keep_performances():
+    original = board([a, b, c, d])
+    original["timing_mode"] = "net_v1"
+    base = contract.validate_v2(original)
+    visits = phone_plan()["visits"]
+    result, changed = story_revision._locked_panels(base, {"visits":visits}, "")
+    assert changed
+    assert [len(shot["events"]) for shot in result["shots"]] == [1, 2, 1]
+    assert [e for shot in result["shots"] for e in shot["events"]] == base["shots"][0]["events"]
+    assert result["event_locations"]["event_004"]["split"]["left"] == "人物B"
+    assert not any(result["event_locations"][f"event_{n:03}"].get("split") for n in range(1,4))
+    assert sum(contract.allocate_frames(result)) == round(24*result["target_duration_seconds"])
+    assert len(base["shots"]) == 1
+    with pytest.raises(ValueError):
+        story_revision._locked_panels(base, {"visits": [dict(visits[0], edits=[]), *visits[1:]]}, "")
+
+
+def test_discussed_split_is_camera_only_even_when_first_response_is_blocked(monkeypatch):
+    base = board([a, b, c, d])
+    base["timing_mode"] = "net_v1"
+    split = dict(name="双方客厅分屏", en="Split-screen, separate living rooms",
+                 blocking={"人物A":"左侧客厅", "人物B":"右侧客厅"},
+                 blocking_en={"人物A":"left panel", "人物B":"right panel"})
+    base["event_locations"] = {e["id"]:split for e in base["shots"][0]["events"]}
+    original = copy.deepcopy(base)
+    visits = phone_plan()["visits"]
+    for visit in visits[:-1]:
+        visit["blocking_en"] = {name:"by a window" for name in visit["blocking"]}
+    replies = iter([{"blocked":"story"}, {"visits": visits},
+                    dict(setting="First home.", visible_state="Character 1 sits by the window.", directions={})])
+
+    class Model:
+        def invoke(self, *args, **kwargs):
+            return json.dumps(next(replies), ensure_ascii=False)
+
+    monkeypatch.setattr(autodraft, "_connector", Model)
+    intent = dict(lines=[],directives=[dict(id="d1", kind="split", evidence="全程分屏"),
+                                       dict(id="d2", kind="action", evidence="确认只做表情",
+                                            confirmation=dict(actor="人物A", source="？？？", text="只做表情"))])
+    response = story_revision.revise(base, {"turns":[dict(role="user", content="最后一幕才分屏。")],
+                                            "author_intent":intent, "target":base["shots"][0]["id"]})
+    result = response["json"]
+    assert [r["evidence"] for r in response["author_intent"]["directives"]] == ["确认只做表情", "最后一幕才分屏。"]
+    assert intent["directives"][0]["evidence"] == "全程分屏"
+    assert base == original
+    assert [len(s["events"]) for s in result["shots"]] == [1, 2, 1]
+    assert all(loc.get("blocking_en") for loc in result["event_locations"].values())
+    assert result["event_locations"]["event_004"]["split"]["left"] == "人物B"
+    assert result["source_script"] == original["source_script"]
+    # A panel-only change must not shorten an existing reaction or erase earlier geography.
+    result["shots"][-1]["duration_seconds"] += 17 / 24
+    result["target_duration_seconds"] += 17 / 24
+    changed = copy.deepcopy(visits)
+    changed[0]["en"] = "Wrong room"
+    changed[2]["split"] = {"left":"人物A", "right":"人物B"}
+    revision, _ = story_revision._locked_panels(result, {"visits":changed}, "")
+    assert revision["shots"][-1]["duration_seconds"] == result["shots"][-1]["duration_seconds"]
+    assert revision["event_locations"]["event_001"] == result["event_locations"]["event_001"]

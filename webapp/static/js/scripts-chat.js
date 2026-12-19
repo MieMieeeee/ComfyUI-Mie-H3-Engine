@@ -168,6 +168,48 @@ function scriptConversation() {
     get reviewIssues() {
       return (this.authorReview?.checks || []).filter(c => ["issue", "ask"].includes(c.status));
     },
+    get reviewStatus() {
+      if (this.authorReview?.error) return "";
+      const issues = this.reviewIssues;
+      const errors = issues.filter(i => i.status === "issue").length;
+      if (errors) return "发现 " + errors + " 处问题" + (issues.length > errors ? "，另有 " + (issues.length-errors) + " 处需要确认" : "");
+      if (issues.length) return "有 " + issues.length + " 处需要确认";
+      return this.draft ? "本轮审稿未发现明确问题。" : "剧情核对通过。";
+    },
+    async confirmReading(issue, type, text, retain=false) {
+      if (this.busy || this.storyProposal || this.draft || !text?.trim()) return;
+      this.busy = "chat";
+      this.chatError = "";
+      try {
+        const data = await api.post("/api/scripts/review", {stage:"confirm_reading", outline:this.outline,
+          choice:retain ? issue.retain : {event:issue.event, actor:issue.actor, source:issue.source, type, text:text.trim()}});
+        this.turns = [...this.turns, {role:"user",actionRepair:true,content:data.evidence},
+          {role:"assistant",content:data.reply,namedRoles:true,outline:data.outline,material:data.outline.intent}];
+        this.synopsis = data.reply;
+        this.stashChat();
+        this.reviewStoryOrBoard();
+      } catch (error) { this.chatError = error.message; }
+      finally { this.busy = ""; }
+    },
+    fitWriter() {
+      const panel = this.$refs.writerPanel;
+      if (!panel || !(this.draft || this.synopsis)) return;
+      const top = Math.max(14, panel.getBoundingClientRect().top);
+      panel.style.setProperty("--writer-inset", Math.ceil(top + 14) + "px");
+    },
+    followChat: true,
+    scrollChat(force=false) {
+      if (force) this.followChat = true;
+      this.$nextTick(() => {
+        const box = this.$refs.dialogBody;
+        if (!box || !this.draft || !this.followChat) return;
+        box.scrollTop = box.scrollHeight;
+      });
+    },
+    readableReply(text) {
+      return text.replace(/^#{1,6}\s+/gm, "").replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/^\s*[-*] /gm, "• ");
+    },
     get canPreviewReview() {
       if (this.proposal) return false;
       return this.draft ? Object.keys(this.authorReview?.plan || {}).length > 0
@@ -197,7 +239,10 @@ function scriptConversation() {
         if (current()) item.authorReview = {error: error.message};
       } finally {
         if (current()) this.stashChat();
-        if (this.reviewPending === item) this.reviewPending = null;
+        if (this.reviewPending === item) {
+          this.reviewPending = null;
+          if (this.turns.length > this.discussionStart) this.scrollChat();
+        }
       }
     },
     async previewReview() {
@@ -444,7 +489,7 @@ function scriptConversation() {
       this.quickOpen = false;
       this.chatError = "";
       this.stashChat();
-      this.$refs.composer.focus();
+      this.$refs.composer.focus({preventScroll: true});
     },
 
     get selectedShot() {
@@ -546,6 +591,7 @@ function scriptConversation() {
         (text || (attachment ? "请根据这张素材图写作。" : "请把前面的素材整理成剧本梗概。")) };
       if (this.choosingStyle) user.performance = {mode: this.chosenStyle, note: this.styleNote.trim()};
       this.pendingTurn = user.content;
+      if (this.draft) this.scrollChat(true);
       try {
         const history = this.draft ? this.turns.slice(this.draftAt).slice(-40) : this.reviewHistory();
         const request = {
@@ -554,16 +600,22 @@ function scriptConversation() {
           messages: [...history, user],
           board_context: this.draft ? JSON.stringify({
             允许修改剧情: this.editStory,
-            camera: this.draft.json.camera,
-            setting: this.draft.json.setting,
-            participants: this.draft.json.action_participants,
-            event_beats: this.draft.json.event_beats,
-            sustained_actions: this.draft.json.sustained_actions,
-            beat_pauses: this.draft.json.beat_pauses,
-            staging: this.draft.json.thought_staging,
-            roles: this.draft.json.roles.map(({id,name,presence}) => ({id,name,presence})),
-            locations: this.draft.json.event_locations,
-            shots: this.draft.json.shots.filter(s => !this.target || s.id === this.target),
+            camera: this.reviewBoard.camera,
+            setting: this.reviewBoard.setting,
+            participants: this.reviewBoard.action_participants,
+            event_beats: this.reviewBoard.event_beats,
+            sustained_actions: this.reviewBoard.sustained_actions,
+            beat_pauses: this.reviewBoard.beat_pauses,
+            staging: this.reviewBoard.thought_staging,
+            roles: this.reviewBoard.roles.map(({id,name,presence}) => ({id,name,presence})),
+            locations: this.reviewBoard.event_locations,
+            已确认演法: (this.reviewItem.author_intent || this.outline?.intent)?.directives?.filter(d => d.confirmation).map(d => d.evidence),
+            shots: this.reviewBoard.shots.filter(s => !this.target || s.id === this.target).map((shot,index) => ({
+              ...shot, 镜号: this.target ? this.reviewBoard.shots.indexOf(shot)+1 : index+1,
+              events: shot.events.map(({text,...event}) => ({
+                ...event, [event.type === "dialogue" ? "台词" : "无声表演"]:text,
+              })),
+            })),
           }) : undefined,
           image: attachment ? await blobToDataUrl(attachment) : undefined,
         };
@@ -598,9 +650,7 @@ function scriptConversation() {
         this.stashChat();
         if (!this.draft && result.outline) this.reviewStoryOrBoard();
         if (!this.draft) this.revealRevision();
-        this.$nextTick(() => {
-          if (this.$refs.chatLog) this.$refs.chatLog.scrollTop = this.$refs.chatLog.scrollHeight;
-        });
+        this.scrollChat();
       } catch (error) {
         this.chatError = error.message;
       } finally {
@@ -636,8 +686,14 @@ function scriptConversation() {
     },
 
     async generateChatDraft() {
-      if (this.busy || this.proposal || this.storyProposal) return;
+      if (this.busy || this.storyProposal) return;
       if (!this.draft && (!this.synopsis || this.message.trim() || this.attachment)) return;
+      if (!this.draft && this.reviewIssues.some(i => i.marks)) {
+        this.chatError = "请先在剧情核对中选择标点的演法。";
+        this.$refs.dialogBody.scrollTop = 0;
+        this.$refs.writerPanel.scrollIntoView({block:"nearest"});
+        return;
+      }
       // A corrected legacy synopsis needs the author's confirmation before a board is generated.
       if (!this.draft && !this.turns.at(-1)?.namedRoles && !await this.checkRoleNames()) return;
       if (this.attachment) {
@@ -648,6 +704,7 @@ function scriptConversation() {
       if (!instruction && this.turns.length <= (this.draft ? this.draftAt : 0)) return;
       this.chatError = "";
       this.busy = "draft";
+      if (this.draft) this.scrollChat(true);
       const recent = this.turns.slice(this.draft ? this.draftAt : 0);
       const conversation = recent.map((turn) =>
         (turn.role === "user" ? "用户" : "助手建议") + "：" + turn.content).join("\n\n");
@@ -664,20 +721,27 @@ function scriptConversation() {
           discussion: this.draft ? {
             turns: recent.slice(-40).map(({role, content}) => ({role, content})),
             instruction, target: this.target, edit_story: this.editStory,
+            author_intent: this.reviewItem?.author_intent || this.outline?.intent,
           } : undefined,
           outline: this.draft ? undefined : this.outline || undefined,
-          concept, name: this.draft?.json.name || "对话草稿",
-          shot_count: this.target ? this.draft.json.shots.length : 0,
-          base_asset: this.draft?.json,
-          language: this.draft?.json.language || "zh",
-          target_duration_seconds: this.draft?.json.target_duration_seconds,
-          audio_mode: this.draft?.json.audio_mode || "generated",
+          concept, name: this.reviewBoard?.name || "对话草稿",
+          shot_count: this.target ? this.reviewBoard?.shots.length : 0,
+          base_asset: this.reviewBoard,
+          language: this.reviewBoard?.language || "zh",
+          target_duration_seconds: this.reviewBoard?.target_duration_seconds,
+          audio_mode: this.reviewBoard?.audio_mode || "generated",
         });
         if (instruction) this.turns.push({role: "user", content: instruction},
           {role: "assistant", content: this.draft ? "已生成待审核的修改建议。" : "已生成分镜草稿。"});
         this.message = "";
         this.quickOpen = false;
-        if (this.draft) this.proposal = data;
+        if (this.draft) {
+          data.author_intent ??= this.reviewItem.author_intent;
+          if (this.reviewBoard.shots.length !== data.json.shots.length) this.target = "";
+          this.proposal = data;
+          this.draftAt = this.turns.length;
+          this.scrollChat();
+        }
         else {
           this.draft = data;
           this.discussionStart = this.turns.length;
@@ -686,7 +750,7 @@ function scriptConversation() {
         }
         this.stashChat();
         this.reviewStoryOrBoard();
-        this.$nextTick(() => this.$refs.chatPreview?.scrollIntoView({ block: "nearest" }));
+        if (!this.proposal) this.$nextTick(() => this.$refs.chatPreview?.scrollIntoView({ block: "nearest" }));
       } catch (error) {
         this.chatError = error.message;
       } finally {
@@ -724,7 +788,7 @@ function scriptConversation() {
     },
 
     decideRevision(accept) {
-      if (!this.proposal) return;
+      if (!this.proposal || this.busy) return;
       if (accept) { this.previous = this.draft; this.draft = this.proposal; }
       this.proposal = null;
       this.editStory = false;
@@ -748,7 +812,9 @@ function scriptConversation() {
     openChatDraft() {
       if (this.busy || this.proposal || !this.draft || !this.confirmDiscard("打开对话草稿")) return false;
       const json = {...this.draft.json, name: this.draftName.trim() || this.draft.json.name};
-      this.applyDraftResult(json, this.draft.notes, this.chatSeed ? "按对话修订" : "从对话起草");
+      const confirmed = (this.draft.author_intent || this.outline?.intent)?.directives?.filter(d=>d.confirmation) || [];
+      const note = [this.chatSeed ? "按对话修订" : "从对话起草", ...confirmed.map(d=>d.evidence)].join("\n");
+      this.applyDraftResult(json, this.draft.notes, note);
       if (this.chatSeed && json.name === this.chatSeed.name) this.selected = json.name;
       this.chatOpen = false;
       return true;

@@ -47,16 +47,18 @@ def complete_connections(board):
         shot["connection"] = dict(mode=mode, reason=reason)
     return board
 
-SYSTEM = """你负责已确认剧本的分镜。剧情已锁定，人物、场景和站位、动作、对白、顺序全部沿用。
+SYSTEM = """你负责已确认剧本的分镜。剧情已锁定，人物、实际地点、表演、对白和顺序沿用。画面可以裁切，单人画面与分屏可以互换，包括把全程分屏改为末尾才分屏。这是可执行的拍法，禁止因此返回 blocked。
 按用户最新指令和已采纳的讨论给出最小拍法差异。只返回 JSON，省略无关项，禁止返回剧本或改写文字。
 {"camera":{"framing":"medium_shot","movement":"locked","perspective":"observer"},
  "cuts":[{"event":3,"framing":"close_up"}],"timing":[{"shot":1,"seconds":6}]}
 camera 是所有镜头的默认拍法。景别 two_shot 双人景、medium_shot 中景、medium_close_up 中近景、close_up 特写、wide_shot 远景。
 运镜 locked 固定、gentle_follow 轻跟随。视角 observer 旁观、first_person 第一人称。指定单镜时不能改变其他镜头。
 cuts 用原稿的全局事件号（整数），在该条之前切景别，移除用 framing:null。镜内切换从本镜第二条起，首条沿用默认拍法。
-timing 用镜号（整数），秒数为该镜总时长，给已有表演留时间。不要增加动作来表达停顿。
+timing 用镜号（整数），秒数为该镜总时长，给已有表演留时间。不要增加动作来表达停顿。未要求改时长时省略 timing。
 用户明确要求拆分或合并分镜时，另给 starts 数组，列出全剧新镜头起始事件号，首项 1，严格递增。
 仅全剧范围可重分镜，不能合并不同地点。timing 此时用新镜号。没有要求重分镜就省略 starts。
+优先识别分屏调整。若调整已有两地通话的单人画面/分屏切换时，保持地点、人物和表演不变，单独返回 {"visits":[{"start":1,"name":"甲的客厅","en":"Living room","blocking":{"甲":"坐在沙发上"},"blocking_en":{"甲":"seated on the sofa"}},{"start":2,"name":"两地分屏","en":"Two separate living rooms","blocking":{"甲":"左屏沙发上","乙":"右屏桌旁"},"blocking_en":{"甲":"left panel on the sofa","乙":"right panel by the desk"},"split":{"left":"甲","right":"乙"}}]}。
+visits 覆盖全剧，从事件1开始，每次换画面才新建一项，start 为原稿全局事件编号。每个单人画面只列本地可见人物，同一人连续说话合并。仅分屏段有 split，左右人物按实际原名写。最后一幕才分屏时，前面按发言人切单人画面，最后反应或最后一句才开始分屏。严禁用 two_shot 代替两地分屏。绝不另加事件、时长、进出场。地点 en 只写简短英文环境。
 若用户要求改剧情或拍法无法表示，只返回 {"blocked":"story"} 或 {"blocked":"camera"}，不要擅自替换为其他修改。"""
 SYSTEM += CONNECTION_RULES + """
 修改与上一镜的连接用 connections 数组，例如 {"connections":[{"shot":2,"connection":{"mode":"audio_only","reason":"画面换场，继续上一镜的旁白。"}}]}。
@@ -183,7 +185,9 @@ def apply(base, plan, target=""):
             if contract.allocate_frames(board) != frames:
                 raise ValueError("duration redistribution")
         except ValueError as exc:
-            raise ValueError("所选时长无法容纳已有内容，或单句留白过长。请调整该镜时长。") from exc
+            estimates = "、".join(f"第 {i} 镜 {s['duration_seconds']:.2f} 秒（表演估算 {review_estimate(s, asset=board):.2f} 秒）"
+                                 for i, s in enumerate(shots, 1) if i in scope)
+            raise ValueError(f"这些时长无法分配给当前表演，请核对时长或切点。{estimates}") from exc
     result = contract.validate_v2(board)
     if result == base:
         raise ValueError("拍法没有变化，请指定新的连接方式、景别、切点或时长。")

@@ -14,12 +14,12 @@ _READ = """你是剧本素材分析员。输入是待分析的资料。只交精
 2. viewpoint 用一句话解释叙事视角、各轮“我你他她”分别指谁。素材开头的角色标签只管本轮，致某人的话里“你”指听话人。第一人称作者也可能是第一句的听者、下一句的说话人，用其剧中身份称呼。用对白的回应关系消解指代。第三者仅被提及时不能突然接话。示例（不借用具体剧情）。输入「老师：你同桌托我问你，书看完了吗？我答：还没。他说：那就下周还。」若上下文是学生向读者讲述自己的经历，参与者是老师和学生，同桌只是被提及，三句顺序是老师、学生、老师。别把标签延伸到下一轮。若第三人确实到场则按原文还原。
 3. conditions 是字符串数组，列出关键因果条件（至多三句推断，不算作者指令）。按事件发生顺序推演反转成立的前提。若作者先讲故事后补拍法，把补充画面放回故事对应时刻，不能在真相揭晓后才表演造成误会的动作。
 4. mentioned 只列未在场、仅谈及的人或物。需要拿取、展示、操作的物品一定在场。
-5. lines 逐轮发言数组，每条 {speaker,listener,text,delivery,locked}。speaker 和 listener 用固定角色称谓，不用代词或叙述者，同一现场的说话人优先沿用原文称谓，不加括注。text 逐字摘录原话，去除引号外的叙述，不改标点。局部自语写入本条 delivery。只有明确要求逐字不改才 locked=true。普通叙述、题目、动作不能抄成台词。voice 演法中转述的引语不另发声。
+5. lines 逐轮发言数组，每条 {speaker,listener,text,delivery,locked}。speaker 和 listener 用固定角色称谓，不用代词或叙述者，同一现场的说话人优先沿用原文称谓，不加括注。text 逐字摘录原话，去除引号外的叙述，不改标点。局部自语写入本条 delivery。只有明确要求逐字不改才 locked=true。聊天中某人单独回复的一串标点也单列一条，text 逐字保留标点，delivery 写建议的无声表情，交作者决定，不擅自读作提示音。普通叙述、题目、动作不能抄成台词。voice 演法中转述的引语不另发声。
 6. directives 仅作者明确要求的拍法或演法，每条 {kind,evidence}，kind 可为 cut（硬切到新幕）、speech、order、action、camera、split。evidence 必须是本轮逐字摘录。cut 还须填写 opening_action（逐字摘录切换后需展示的画面，无则空串）和 after_opening（必须在这个画面之后才说的原话数组，要求先见物再说时，指认或处置这一道具的台词必须列入，即使作者先写台词后写镜头）。例如硬切后举起奖杯，才说“真沉”，则 opening_action 为“举起奖杯”，after_opening 为 ["真沉"]。
 若作者明确要求两人在不同地点同时出现在画面中，单列 kind=split 的分屏要求，保留指定时机。两人仅通话、轮流出镜或同一房间同框都不自动分屏。改稿结合上一稿地点理解“都在画面里”，取消分屏时 remove 对应要求。
 7. narrator_scenes 数组只列作者指定仅旁白的场景序号，对应要求也列入 speech。question 仅当两种解释都合理且影响剧情时问一个具体问题，否则空串。
 返回示意 {"form":"idea","viewpoint":"","conditions":[],"mentioned":[],"lines":[],"directives":[],"narrator_scenes":[],"question":""}。各数组字段不可缺少，无则 []。cut 若带画面必须与 opening_action 和 after_opening 一起放在 directives 同一对象里。opening_action 只摘录开场状态，不把后续的处置结果放进开场。"""
-_DELTA = """本轮是改稿，只交增量。remove 只列已废弃的旧条目编号。改动已有台词或要求时，在 lines 或 directives 交完整新条目，额外带 replace 指向被替代的旧 id，禁止保留两个版本。保留硬切但改变开场时，用 replace 替换原 cut，沿用原切点 evidence，opening_action 逐字引用新动作。不得另加一个 action 却保留旧 cut 的动作。不要重交未变的条目。mentioned、conditions、narrator_scenes 变更时交完整新列表。只从本轮原文或正在替换的旧条目取证。"""
+_DELTA = """本轮是改稿，只交增量。remove 只列已废弃的旧条目编号。改动已有台词或要求时，在 lines 或 directives 交完整新条目，额外带 replace 指向被替代的旧 id，禁止保留两个版本。保留硬切但改变开场时，用 replace 替换原 cut，沿用原切点 evidence，opening_action 逐字引用新动作。不得另加一个 action 却保留旧 cut 的动作。confirmation 是作者已经确认的演法，仅当作者明确推翻它时才删除或替换。不要重交未变的条目。mentioned、conditions、narrator_scenes 变更时交完整新列表。只从本轮原文或正在替换的旧条目取证。"""
 
 
 def _list(values, n=80):
@@ -91,6 +91,12 @@ def checked(data):
                         x["text"] for x in result["lines"]
                     }:
                         raise ValueError("after_opening 只能引用现有原话。")
+                if "confirmation" in row:
+                    choice = row["confirmation"]
+                    if not isinstance(choice, dict) or item["kind"] not in ("action", "speech"):
+                        raise ValueError("请核对已确认的表演。")
+                    item["confirmation"] = {k: _text(choice.get(k), size)
+                                            for k, size in (("actor", 40), ("source", 120), ("text", 240))}
             result[field].append(item)
     for field in ("mentioned", "conditions"):
         result[field] = [_text(x) for x in _list(data.get(field, []), 32)]
@@ -183,6 +189,7 @@ def merge(raw, sources, prior=None):
             if not isinstance(entry, dict):
                 raise ValueError("请分条返回数组。")
             row = dict(entry)
+            row.pop("confirmation", None)  # Only an author decision can create one.
             rid = row.pop("replace", None)
             split = field == "lines" and isinstance(rid, str) and rid in replaced
             if rid is not None and (
@@ -359,15 +366,18 @@ def coverage(rows, events):
     lines = [(i, e) for i, e in enumerate(events, 1) if e["type"] == "dialogue"]
     names = {e["actor"] for _, e in lines}
     expected = {i: r["speaker"] for i, r in enumerate(rows) if r.get("speaker")}
-    remaining = Counter(key(r["text"]) for r in rows)
-    actual = Counter(key(e["text"]) for _, e in lines)
+    def phrase_key(value):
+        return key(value) or value.strip()
+
+    remaining = Counter(phrase_key(r["text"]) for r in rows)
+    actual = Counter(phrase_key(e["text"]) for _, e in lines)
     matched = set()
     index = 0
     audit = []
     for i, row in enumerate(rows):
-        phrase = key(row["text"])
+        phrase = phrase_key(row["text"])
         options = [
-            (n, e) for n, e in lines if key(e["text"]) == phrase and n not in matched
+            (n, e) for n, e in lines if phrase_key(e["text"]) == phrase and n not in matched
         ]
         hit = next(
             (item for item in options if item[0] > index),
@@ -379,7 +389,7 @@ def coverage(rows, events):
                     n not in matched
                     and j not in matched
                     and e["actor"] == other["actor"]
-                    and key(e["text"] + other["text"]) == phrase
+                    and phrase_key(e["text"] + other["text"]) == phrase
                 ):
                     hit = (n, e)
                     matched.add(j)
@@ -387,7 +397,7 @@ def coverage(rows, events):
         note = ""
         if not hit:
             hit = next(
-                ((n, e) for n, e in lines if phrase and phrase in key(e["text"])), None
+                ((n, e) for n, e in lines if phrase and phrase in phrase_key(e["text"])), None
             )
             note = (
                 "原话和事件范围不同，请核对是否念出了转述标记。"
