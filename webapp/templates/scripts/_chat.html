@@ -11,15 +11,21 @@
 {% macro outline_reading(plan) %}
 <div class="scene-timeline" aria-label="按剧情顺序阅读剧本">
 <template x-for="(block, bi) in sceneTimeline({{ plan }}.events, {{ plan }}.setting, {{ plan }}.scenes, {{ plan }}.roles, {{ plan }})" :key="bi">
-  {{ scene_card() }}
+  {{ scene_card(editable=plan == 'displayOutline') }}
 </template>
 </div>
 {% endmacro %}
 <template x-if="chatOpen">
-  <section class="card script-conversation" x-data="scriptConversation({{ visual_styles|tojson|forceescape }})" aria-label="剧本助手">
+  <section class="card script-conversation" x-data="scriptConversation({{ visual_styles|tojson|forceescape }}, {{ story_replay_enabled()|tojson }})" aria-label="剧本助手">
     <div class="card-head">
       <h2 x-text="chatSeed ? '修订剧本' : '创作剧本'"></h2>
       <div class="panel-head-actions">
+        {% if story_replay_enabled() %}
+        <label class="small muted" x-show="!draft" title="提交的剧情、修改要求、图片识读文字和核对结果会保存在工作台服务器。关闭后停止新增记录。">
+          <input type="checkbox" :checked="recordStory" :disabled="!!busy" @change="toggleRecording($event.target.checked)">
+          记录改稿供排查 <span x-show="recordStory" x-text="'· 含正文 · 服务器保留 3 天 · '+replayId.slice(0,12)"></span>
+        </label>
+        {% endif %}
         <button class="btn subtle" type="button" :disabled="!!busy" x-show="turns.length || series"
                 @click="resetChat()">新对话</button>
         <button class="btn subtle" type="button" :disabled="!!busy" @click="chatOpen = false">返回剧本库</button>
@@ -82,7 +88,7 @@
         </template>
       <template x-if="sourceReading?.viewpoint || sourceReading?.lines?.length || sourceReading?.directives?.length || sourceReading?.conditions?.length || sourceReading?.question">
         <details class="speech-review" :open="!!sourceReading.question">
-          <summary x-text="sourceReading.lines.length ? '原文发言核对 · '+sourceReading.lines.length+' 句' : '素材理解与拍摄要求'"></summary>
+          <summary x-text="sourceReading.lines.length ? (versions.length>1?'改稿发言核对':'原文发言核对')+' · '+sourceReading.lines.length+' 句' : '素材理解与拍摄要求'"></summary>
           <p class="small muted" x-show="sourceReading.viewpoint" x-text="sourceReading.viewpoint"></p>
           <template x-for="requirement in sourceReading.directives || []" :key="requirement.id">
             <p class="small"><b>作者原话　</b><span x-text="requirement.evidence"></span></p>
@@ -96,18 +102,23 @@
             <label class="speech-turn small">
               <span x-text="i+1"></span>
               <input type="text" maxlength="40"  placeholder="发言人"
-                     :aria-label="'第 '+(i+1)+' 句发言人'" :value="row.speaker" :disabled="!!draft || !!storyProposal || !!busy">
+                     :aria-label="'第 '+(i+1)+' 句发言人'" :value="row.speaker" @input="speechNotice=''" :disabled="!!draft || !!storyProposal || !!busy">
               <small class="muted" x-text="row.delivery"></small>
               <span x-text="row.text"></span>
               <small class="muted" x-show="authorReview?.speech?.[i]?.actor" x-text="'稿中　'+(authorReview?.speech?.[i]?.actor || '')"></small>
             </label>
           </template>
           <button x-show="sourceReading.lines.length && !draft && !storyProposal" class="btn subtle" type="button" :disabled="!!busy" @click="speechChanges($el.closest('details'))">写入修改意见</button>
-          <small x-show="sourceReading.lines.length && !draft && !storyProposal" class="muted">改好称呼后写入助手输入框，再点修改剧情。</small>
+          <small x-show="sourceReading.lines.length && !draft && !storyProposal" class="muted" role="status"
+                 x-text="speechNotice || '仅在发言人有误时填写。写入后，在右侧点「修改剧情」。'"></small>
         </details>
       </template>
         <section class="writer-history" x-data="{viewing:null}" aria-label="剧情改稿记录">
-          <h3>改稿记录 <small x-text="versions.length + ' 版'"></small></h3>
+          <div class="panel-head-actions">
+            <h3>改稿记录 <small x-text="versions.length + ' 版'"></small></h3>
+            <button type="button" class="btn subtle" @click="exportStory()" :disabled="!!busy || !!reviewPending"
+                    title="下载各版正文、作者要求和核对结果，包含私人内容，请谨慎分享。">导出改稿记录</button>
+          </div>
           <template x-for="(v,i) in versions" :key="i">
             <button class="version-link" type="button" :class="{current:i===versions.length-1}"
               :aria-label="'查看第 '+(i+1)+' 版剧情'" @click="viewing=i; $refs.historyView.showModal()">
@@ -170,6 +181,24 @@
         </div>
       </template>
       <template x-if="outline">{{ outline_reading('displayOutline') }}</template>
+      <dialog class="history-view edit-line-view" x-ref="lineDialog" aria-labelledby="line-title"
+              @cancel="if (busy) $event.preventDefault()" @close="lineEdit=null">
+        <div class="card-head"><h3 id="line-title" x-text="lineEdit?.label"></h3></div>
+        <template x-if="lineEdit">
+          <div class="line-fields">
+            <p class="muted" x-text="lineEdit.hint"></p>
+            <label>新台词
+              <textarea class="input" x-model="lineEdit.text" rows="3" maxlength="600" :disabled="!!busy"></textarea>
+            </label>
+            <p class="err" role="alert" x-show="lineEdit.error" x-text="lineEdit.error"></p>
+            <div class="panel-head-actions">
+              <button type="button" class="btn" :disabled="!!busy" @click="$refs.lineDialog.close()">取消</button>
+              <button type="button" class="btn primary" @click="saveLine()"
+                      :disabled="!!busy || !lineEdit.text.trim() || lineEdit.text.trim()===lineEdit.choice.source">只改这句</button>
+            </div>
+          </div>
+        </template>
+      </dialog>
       <template x-if="outline && !storyProposal">
         <details class="writing-review beat-editor">
           <summary>调整节拍</summary>
@@ -374,7 +403,7 @@
                   :disabled="!!busy" @click="confirmReading(issue,issue.retain.type,issue.retain.text,true)">确认沿用这一条</button>
                 <p class="small muted" x-show="issue.fix" x-text="issue.fix"></p>
               <button class="btn subtle" type="button" x-show="!draft && !storyProposal && issue.fix"
-                :disabled="!!busy" @click="addFeedback(issue.location+'，'+issue.fix)">将建议写入修改意见</button>
+                :disabled="!!busy" @click="addFeedback(issue.location+'，'+issue.fix,'suggestion_written',[issue.event || 0])">将建议写入修改意见</button>
               </div>
             </template>
             </details>

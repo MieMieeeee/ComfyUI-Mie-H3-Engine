@@ -4427,9 +4427,64 @@ def test_review_speech_turns_are_editable_before_storyboard(page):
     assert '小鸟' in page.locator('.speech-review').inner_text()
     assert '作者原话' in page.locator('.speech-review').inner_text()
     assert '助手推断' in page.locator('.speech-review').inner_text()
+    with page.expect_request("**/api/scripts/story-action") as unchanged:
+        button(page,'写入修改意见').click()
+    assert unchanged.value.post_data_json["action"] == "speech_unchanged"
+    assert "发言人没有变化" in page.locator(".speech-review").inner_text()
+    assert not box.input_value()
     page.get_by_label('第 2 句发言人').fill('店长')
     button(page,'写入修改意见').click()
     assert '店长' in box.input_value() and '早！' in box.input_value()
+    assert not errors
+
+
+def test_edit_fantasy_line_without_rewriting_scene(page):
+    errors, requests = [], []
+    page.on("pageerror",lambda exc: errors.append(str(exc)))
+    line = "今天不走了"
+    stage = dict(mode="fantasy", scene="窗外细雨", scene_en="Rain on glass.",
+                 performance="垂下眼睛", performance_en="Character 1 looks down.",
+                 resume="站在门口", resume_en="At the door.")
+    outline = dict(setting="店内", roles=[dict(name="阿宁")], events=[
+        dict(actor="阿宁", type="action", text="停步"),
+        dict(actor="阿宁", type="thought", text=line, staging=stage)])
+    turns = [dict(role="user", content="阿宁心想"+line), dict(role="assistant", content=line, outline=outline)]
+    def review(route):
+        data = route.request.post_data_json
+        requests.append(data)
+        if data["stage"]=="story":
+            route.fulfill(json=dict(stage="story", checks=[], speech=[]))
+        else:
+            route.continue_()
+    page.route("**/api/scripts/review",review)
+    page.goto(BASE+"/scripts?chat=1")
+    page.evaluate("(s) => localStorage.setItem('mie-script-chat:v1', JSON.stringify(s))", dict(synopsis=line, turns=turns))
+    page.reload(wait_until="networkidle")
+    button(page, "改台词").click()
+    dialog = page.locator(".edit-line-view")
+    assert "保留幻想场景" in dialog.inner_text()
+    dialog.locator("textarea").fill("再等一天！")
+    button(page, "只改这句").click()
+    dialog.wait_for(state="hidden",timeout=4500)
+    page.wait_for_load_state("networkidle")
+    assert [r["stage"] for r in requests] == ["edit_line","story"]
+    assert requests[0]["replay_id"] == requests[1]["replay_id"]
+    assert requests[0]["choice"]["event"] == 2
+    changed = requests[-1]["outline"]["events"][1]
+    assert changed["text"] == "再等一天！" and changed["staging"]["mode"] == "fantasy"
+    assert "再等一天！" in page.locator(".writing-synopsis .scene-timeline").inner_text()
+    page.reload(wait_until="networkidle")
+    with page.expect_download() as exported:
+        button(page, "导出改稿记录").click()
+    payload = json.loads(exported.value.path().read_text(encoding="utf-8"))
+    assert payload["session"] == requests[0]["replay_id"]
+    assert payload["versions"][0]["outline"]["events"][1]["text"] == line
+    assert payload["versions"][1]["outline"]["events"][1] == changed
+    page.get_by_label("记录改稿供排查").uncheck()
+    page.reload(wait_until="networkidle")
+    assert not page.get_by_label("记录改稿供排查").is_checked()
+    button(page, "撤回上次修改").click()
+    assert line in page.locator(".writing-synopsis .scene-timeline").inner_text()
     assert not errors
 
 

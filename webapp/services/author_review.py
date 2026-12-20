@@ -193,6 +193,48 @@ def _unspoken_mark(audit, evidence):
     return found[0] if len(found) == 1 else None
 
 
+def edit_line(outline, choice):
+    """Change one spoken line in place, including a line spoken inside a fantasy."""
+    from copy import deepcopy
+
+    current = deepcopy(story_outline.checked(outline))
+    index = choice.get("event") if isinstance(choice, dict) else None
+    if type(index) is not int or not 1 <= index <= len(current["events"]):
+        raise ValueError("请重新选择要改的台词。")
+    event = current["events"][index-1]
+    actor, source = event["actor"], event["text"]
+    mode = event.get("staging", {}).get("mode", event["type"])
+    if (event["type"] not in ("dialogue", "thought") or
+            (actor, source, event["type"], mode) != tuple(choice.get(k) for k in ("actor", "source", "type", "mode"))):
+        raise ValueError("这条台词已经变化，请重新选择。")
+    text = _text(choice.get("text"), 600, "台词")
+    if len(text.splitlines()) != 1 or not material.key(text) or text == source:
+        raise ValueError("请填写新的单行台词。")
+    ref = next(r for r in reversed(story_outline._reading_refs(current)) if r["事件"] == index)
+    label = ref.get("发声方式", "对白")
+    evidence = f"第 {ref['幕']} 幕第 {ref['条']} 条，保留{actor}的{label}和原场景，只将「{source}」改为「{text}」。"
+    if reading := current.get("intent"):
+        audit = material.coverage(reading["lines"], current["events"])
+        for row, match in zip(reading["lines"], audit):
+            if match["event"] == index and row["text"] == source and row["speaker"] == actor:
+                row["text"] = text
+                break
+        # Retire only an obsolete confirmation of this exact utterance.
+        if sum(e["text"] == source and e["actor"] == actor for e in current["events"]) == 1:
+            reading["directives"] = [d for d in reading["directives"]
+                if not (d.get("kind") == "speech" and d.get("confirmation", {}).get("actor") == actor
+                        and d["confirmation"].get("text") == source)]
+        if not any(row["text"] == source for row in reading["lines"]):
+            for directive in reading["directives"]:
+                if source in directive.get("after_opening", []):
+                    directive["after_opening"] = [text if s == source else s for s in directive["after_opening"]]
+    event["text"] = text
+    result = story_outline.checked(current)
+    if result["events"] != current["events"]:
+        raise ValueError("这句台词会同时改变表演，请在剧本助手中核对。")
+    return dict(outline=result, reply=story_outline.paragraph(result), evidence=evidence)
+
+
 def confirm_reading(outline, choice):
     """Commit one explicit interpretation to this draft, retaining its original evidence."""
     from copy import deepcopy

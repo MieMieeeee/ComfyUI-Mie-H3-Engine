@@ -190,6 +190,8 @@ def build_connector(row: dict, model: str = ""):
     connector = _platforms.connector_class(row)
     token = read_keys().get(row["key"], "") or ""
     model = model or model_for(row["key"])
+    from . import story_replay
+    story_replay.model_name(model)
     kwargs = {
         "config_file": str(config.LLM_KEYS_FILE),
         "config_key": row["key"],

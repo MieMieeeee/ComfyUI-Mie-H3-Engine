@@ -7,7 +7,7 @@ import unicodedata
 from collections import Counter
 from copy import deepcopy
 
-from webapp.services import story_trace
+from webapp.services import story_replay, story_trace
 from webapp.services.visual_options import LOOKS
 
 _READ = """你是剧本素材分析员。只还原资料，不续写。返回精简 JSON
@@ -34,6 +34,9 @@ def _reader_prompt(payload):
     prior = payload.get("当前有效清单")
     if prior:
         parts.append(_DELTA)
+        if payload.get("当前剧情条目") and not payload.get("图片原文"):
+            parts.append('若只替换已有一句台词，且作者已给出完整新原话，只交 {"line_edit":{"event":旧事件号,"old":"原台词","new":"新原话"}}。'
+                         '包括幻想内对白、画外心声。纠正识图、另加台词、换人、改变演法或场景均不走此项。')
         if payload.get("图片识读原文"):
             parts.append('若作者只在纠正图片中一句话的识读错误，只交 {"correction":{"line":"原文编号","old":"误读片段","new":"作者给出的正确片段"}}。'
                          '只填改动的连续字词，new 必须逐字来自本轮。没有指出正确文字或无法定位时交 {"correction":null}，不得猜。普通剧情改写仍交增量。')
@@ -511,6 +514,18 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
         data = None
         try:
             data = _json_object(raw)
+            story_replay.answer("understand", attempt+1, data)
+            if prior and entries and not image_text and "line_edit" in data:
+                edit = data["line_edit"]
+                if set(data) != {"line_edit"} or not isinstance(edit, dict) or set(edit) != {"event", "old", "new"}:
+                    raise ValueError("有其他修改请交完整增量。只改台词时仅提交 line_edit。")
+                n, old, new = edit["event"], edit["old"], _text(edit["new"], 600)
+                hit = next((e for e in entries if e["事件"] == n and e["类型"] in ("对白", "心声")), None)
+                if (type(n) is not int or not hit or old != hit["内容"] or new == old or new not in sources[0]
+                        or not key(new) or len(new.splitlines()) != 1):
+                    raise ValueError("请核对旧事件编号和台词，新台词必须连续摘自作者本轮要求。")
+                story_trace.record("understand", "line_edit", event_number=n)
+                return dict(prior, line_edit={"event":n, "source":old, "text":new})
             if "correction" in data and payload.get("图片识读原文"):
                 result = _correct_quote(data, payload["图片识读原文"], payload["当前有效清单"], sources[0], entries)
                 story_trace.record("understand", "corrected", attempt=attempt+1, item=result["correction"]["event"])
@@ -587,7 +602,7 @@ def check_replies(lines, events):
 
 def check_locks(reading, events):
     locked = Counter((r["speaker"], r["text"]) for r in reading["lines"] if r["locked"])
-    actual = Counter((e["actor"], e["text"]) for e in events if e["type"] == "dialogue")
+    actual = Counter((e["actor"], e["text"]) for e in events if e["type"] in ("dialogue", "thought"))
     if locked - actual:
         who, text = next(iter(locked - actual))
         raise ValueError(f"请逐字保留{who}的原话及标点：{text}")

@@ -12,6 +12,7 @@ from pathlib import Path
 from flask import current_app, g, has_request_context, request
 
 from webapp import config
+from webapp.services import story_replay
 
 
 def _db():
@@ -66,6 +67,9 @@ def record(stage, event="start", *, attempt=1, exc=None, **facts):
     elapsed = int((now - g.story_start) * 1000)
     facts["step_ms"] = int((now - g.story_step_time) * 1000)
     detail = json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+    if recording := getattr(g, "story_recording", None):
+        recording["steps"].append(dict(stage=stage, event=event, attempt=attempt,
+                                       elapsed_ms=elapsed, detail=facts))
     try:
         with closing(_db()) as db, db:
             if db.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -93,6 +97,8 @@ def track(func):
         token = data.get("trace_id")
         g.story_trace = token if valid(token) else secrets.token_hex(16)
         g.story_start = time.monotonic()
+        if not board and valid(data.get("replay_id")):
+            story_replay.start(data)
         if review:
             g.review_kind = {"story": "review", "camera": "camera", "repair_actions": "repair",
                              "beat_edit": "beat_edit"}.get(data.get("stage"), "review") if isinstance(data.get("stage"), str) else "review"
@@ -102,11 +108,13 @@ def track(func):
             response = current_app.make_response(func())
         except Exception as exc:
             record(g.story_stage, "failed", attempt=g.story_attempt, exc=exc)
+            story_replay.finish()
             raise
         failed = response.status_code >= 400
         incomplete = review and response.is_json and response.get_json().get("incomplete")
         record(g.story_stage, "failed" if failed else "incomplete" if incomplete else "complete", attempt=g.story_attempt,
                http=response.status_code)
+        story_replay.finish(response)
         response.headers["X-Story-Trace"] = g.story_trace
         if response.is_json and (incomplete or (failed and (review or board or valid(token)))):
             body = response.get_json()

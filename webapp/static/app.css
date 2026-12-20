@@ -714,6 +714,11 @@ textarea.input.code {
   border: 1px solid var(--border-default); border-radius: 12px; color: var(--text-primary); font-size: var(--text-base);
 }
 .history-view::backdrop { background: #0009; }
+.history-view.edit-line-view { width: min(520px, 90vw); }
+.edit-line-view .line-fields { padding: 0 20px 20px; }
+.edit-line-view .input { display:block; margin: 6px 0 16px; width:100%; resize:vertical; }
+.edit-line-view .panel-head-actions { justify-content:flex-end; }
+.outline-reading .edit-line { margin-left: 8px; padding: 2px 8px; color:var(--theme-text-highlight); }
 .writer-original details { margin-top: 8px; }
 .history-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); font-weight: 400; }
 .speech-turn { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 5px 9px; margin: 12px 0; }

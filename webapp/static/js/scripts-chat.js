@@ -82,11 +82,27 @@ function scriptStoryDiff(before, after) {
   return changes;
 }
 
-function scriptConversation(looks = {}) {
+function scriptConversation(looks = {}, allowReplay = false) {
   // Keep the exact snapshot owned by this editor. A later save must not
   // delete a newer draft written by another tab.
   let cacheKey, snapshot, finished = false;
+  const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    n => n.toString(16).padStart(2, "0")).join("");
   return {
+    replayId: "",
+    recordStory: allowReplay,
+    speechNotice: "",
+    get replayInfo() {
+      return allowReplay && this.recordStory ? {replay_id:this.replayId} : {};
+    },
+    logAction(action, items=[]) {
+      if (!this.replayInfo.replay_id) return;
+      api.post("/api/scripts/story-action", {...this.replayInfo, action, items, version:this.versions.length}).catch(() => {});
+    },
+    toggleRecording(value) {
+      this.recordStory = value;
+      try { localStorage.setItem("mie-story-record", value ? "1" : "0"); } catch {}
+    },
     turns: [],
     message: "",
     attachment: null,
@@ -105,8 +121,7 @@ function scriptConversation(looks = {}) {
         (this.storyAttempt > 1 ? " · 第 " + this.storyAttempt + " 次尝试" : "");
     },
     watchStory(image) {
-      const trace = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-        n => n.toString(16).padStart(2, "0")).join("");
+      const trace = newId();
       this.storyTrace = trace;
       this.storyStage = image ? "image" : "understand";
       this.storyAttempt = 1;
@@ -155,7 +170,7 @@ function scriptConversation(looks = {}) {
           change.parts = [this.firstPart, row.text.slice(this.firstPart.length)];
           if (row.staging) change.performances = [this.firstCue, this.lastCue];
         }
-        const result = await api.post("/api/scripts/review", {stage:"beat_edit", outline:this.outline, change});
+        const result = await api.post("/api/scripts/review", {...this.replayInfo, stage:"beat_edit", outline:this.outline, change});
         this.storyProposal = {beat:true, assistant:{role:"assistant", content:result.reply,
           namedRoles:true, outline:result.outline}};
         this.stashChat();
@@ -172,6 +187,19 @@ function scriptConversation(looks = {}) {
         ? [{request:turns[i-1], reply:turn}] : []);
     },
     get activeVersion() { return this.versions.at(-1)?.reply; },
+    exportStory() {
+      const versions = this.versions.map(({request, reply}, i) => ({
+        version:i+1, instruction:request?.content, image_text:request?.image_text,
+        performance:request?.performance, synopsis:reply.content, outline:reply.outline,
+        reading:reply.outline?.intent || reply.material, review:reply.authorReview,
+      }));
+      const json = JSON.stringify({format:"story-versions-v1", session:this.replayId, versions}, null, 2);
+      const link = document.createElement("a");
+      link.download = "story-versions-"+this.replayId.slice(0,12)+".json";
+      link.href = URL.createObjectURL(new Blob([json], {type:"application/json"}));
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    },
     revealRevision() {
       this.$nextTick(() => {
         const title = this.$refs.storyTitle;
@@ -208,8 +236,9 @@ function scriptConversation(looks = {}) {
       this.attachment = null;
     },
     destroy() { this.reviewPending = null; this.clearPhoto(); this.removeAttachment(); },
-    addFeedback(text) {
+    addFeedback(text, action="suggestion_written", items=[]) {
       if (this.busy || this.storyProposal || !text) return;
+      this.logAction(action, items);
       this.message = [this.message.trim(),text].filter(Boolean).join("\n");
       this.stashChat();
       this.$nextTick(() => this.$refs.composer.focus());
@@ -221,15 +250,30 @@ function scriptConversation(looks = {}) {
       return this.turns.findLast(turn => turn.image_correction)?.image_text || "";
     },
     speechChanges(section) {
-      const edits = [];
+      const edits = [], items = [];
       for (const [i, field] of [...section.querySelectorAll("input")].entries()) {
         const name = field.value.trim();
         const row = this.sourceReading.lines[i];
-        if (name && name !== row.speaker)
-          edits.push("原文第 "+(i+1)+" 句“"+row.text+"”由"+name+"说。");
+        if (!name) {
+          this.speechNotice = "第 "+(i+1)+" 句还没填发言人。";
+          field.focus();
+          this.logAction("speech_blank", [i+1]);
+          return;
+        }
+        const audit = this.authorReview?.speech?.[i];
+        const actual = this.outline?.events[audit?.event-1];
+        if (name !== row.speaker || (actual?.text === row.text && actual.actor !== name)) {
+          items.push(i+1);
+          edits.push("把第 "+(i+1)+" 句“"+row.text+"”的发言人改为"+name+"，保留原场景和发声方式。");
+        }
       }
-      if (!edits.length) return;
-      this.addFeedback(edits.join("\n"));
+      if (!edits.length) {
+        this.speechNotice = "发言人没有变化，无需重复确认。只改台词可在当前剧情中点「改台词」。";
+        this.logAction("speech_unchanged");
+        return;
+      }
+      this.speechNotice = "已写入 "+edits.length+" 处修改意见。请在右侧点「修改剧情」后查看新稿。";
+      this.addFeedback(edits.join("\n"), "speech_written", items);
     },
     get reviewItem() {
       return this.draft ? (this.proposal || this.draft) : (this.storyProposal?.assistant || this.turns.at(-1));
@@ -249,19 +293,48 @@ function scriptConversation(looks = {}) {
       if (issues.length) return "有 " + issues.length + " 处需要确认";
       return this.draft ? "本轮审稿未发现明确问题。" : "剧情核对通过。";
     },
-    async confirmReading(issue, type, text, retain=false) {
-      if (this.busy || this.storyProposal || this.draft || !text?.trim()) return;
+    lineEdit: null,
+    beginLine(index, act, number) {
+      const row = this.outline?.events[index-1];
+      if (this.busy || this.storyProposal || this.draft || !row) return;
+      const mode = row.staging?.mode || row.type;
+      const hint = mode === "fantasy" ? "保留幻想场景，角色只在幻想中开口。" :
+                   mode === "voiceover" ? "保留画外心声，角色在画面里不开口。" : "保留说话人、场景和原来的演法。";
+      this.lineEdit = {label:"第 "+act+" 幕第 "+number+" 条 · "+row.actor, hint, text:row.text, error:"",
+        choice:{event:index, type:row.type, actor:row.actor, source:row.text, mode}};
+      this.$nextTick(() => {
+        this.$refs.lineDialog.showModal();
+        this.$refs.lineDialog.querySelector("textarea")?.select();
+      });
+    },
+    async saveLine() {
+      const edit = this.lineEdit;
+      if (edit && await this.applyReading("edit_line", {...edit.choice, text:edit.text.trim()})) {
+        this.$refs.lineDialog.close();
+        this.revealRevision();
+      }
+    },
+    confirmReading(issue, type, text, retain=false) {
+      if (!text?.trim()) return;
+      return this.applyReading("confirm_reading", retain ? issue.retain :
+        {event:issue.event, actor:issue.actor, source:issue.source, type, text:text.trim()});
+    },
+    async applyReading(stage, choice) {
+      if (this.busy || this.storyProposal || this.draft) return;
       this.busy = "chat";
       this.chatError = "";
       try {
-        const data = await api.post("/api/scripts/review", {stage:"confirm_reading", outline:this.outline,
-          choice:retain ? issue.retain : {event:issue.event, actor:issue.actor, source:issue.source, type, text:text.trim()}});
+        const data = await api.post("/api/scripts/review", {...this.replayInfo, stage, outline:this.outline, choice});
         this.turns = [...this.turns, {role:"user",actionRepair:true,content:data.evidence},
           {role:"assistant",content:data.reply,namedRoles:true,outline:data.outline,material:data.outline.intent}];
         this.synopsis = data.reply;
         this.stashChat();
         this.reviewStoryOrBoard();
-      } catch (error) { this.chatError = error.message; }
+        return true;
+      } catch (error) {
+        if (this.lineEdit) this.lineEdit.error = error.message;
+        else this.chatError = error.message;
+      }
       finally { this.busy = ""; }
     },
     fitWriter() {
@@ -304,7 +377,7 @@ function scriptConversation(looks = {}) {
       try {
         const result = await api.post("/api/scripts/review", item.json
           ? this.cameraRequest(item, this.target)
-          : {stage: "story", outline: item.outline, messages: this.reviewHistory(42)});
+          : {...this.replayInfo, stage: "story", outline: item.outline, messages: this.reviewHistory(42)});
         if (!item.json && this.turns.length > 42) {
           for (const check of result.checks) {
             if (check.turn > 1) check.turn += (this.turns.length - 42) / 2;
@@ -358,7 +431,7 @@ function scriptConversation(looks = {}) {
           const fixes = this.reviewIssues.filter(c => c.fix && c.repair === "action").map(c => c.location + "，" + c.fix);
           const user = {role:"user", content:"按原素材和已确认要求，仅修正以下问题。逐字保留所有对白和心声、说话人及顺序。语气和同步表演随本人对白修订，不能在台词里添加标注。其他内容保持原样。\n" + fixes.join("\n")};
           const result = await api.post("/api/scripts/review", {
-            stage: "repair_actions", outline: this.reviewItem.outline, instruction: user.content, messages: this.reviewHistory(42),
+            ...this.replayInfo, stage: "repair_actions", outline: this.reviewItem.outline, instruction: user.content, messages: this.reviewHistory(42),
           });
           if (!result.outline || !result.reply) throw new Error("未收到完整的剧情修订，已保留当前稿。");
           this.storyProposal = {assistant:{role:"assistant", content:result.reply,
@@ -374,6 +447,7 @@ function scriptConversation(looks = {}) {
     },
     decideStoryProposal(accept) {
       if (!this.storyProposal || this.busy) return;
+      this.logAction(accept ? "proposal_accepted" : "proposal_dismissed");
       if (accept) {
         const {assistant} = this.storyProposal;
         const user = {role:"user", actionRepair:true, content:this.storyProposal.beat ?
@@ -468,7 +542,7 @@ function scriptConversation(looks = {}) {
       this.chatError = "";
       try {
         const data = await api.post("/api/scripts/chat", {
-          mode: "read_material", image: await blobToDataUrl(this.attachment),
+          ...this.replayInfo, mode: "read_material", image: await blobToDataUrl(this.attachment),
         });
         const next = [data.image_text, this.message.trim()].filter(Boolean).join("\n");
         if (!data.image_text || next.length > 6000) throw new Error("未能读入图片，请检查素材和文字长度。");
@@ -506,9 +580,11 @@ function scriptConversation(looks = {}) {
 
     init() {
       this.$watch("reviewBoard", board => this.checkDelivery(board));
+      this.$watch("outline", () => { this.speechNotice = ""; });
       this.$watch("storyProposal", proposal => { if (proposal) this.revealRevision(); });
       try {
         cacheKey = this.cacheKey;
+        this.recordStory = allowReplay && localStorage.getItem("mie-story-record") !== "0";
         snapshot = localStorage.getItem(cacheKey);
         let saved = JSON.parse(snapshot || "{}");
         if (this.chatSeed && JSON.stringify(this.chatSeed) !== JSON.stringify(saved.seed)) saved = {};
@@ -520,6 +596,8 @@ function scriptConversation(looks = {}) {
     },
 
     restoreStory(saved) {
+      this.replayId = saved.replayId || newId();
+      this.speechNotice = "";
       this.clearPhoto();
       this.removeAttachment();
       this.storyNotice = saved.storyNotice || "";
@@ -553,7 +631,7 @@ function scriptConversation(looks = {}) {
           styleId: this.styleId, styleNote: this.styleNote, directStory:this.directStory, lookChoice:this.lookChoice,
           seed: this.chatSeed, target: this.target, proposal: this.proposal, parked: this.parked,
           storyProposal: this.storyProposal,
-          storyNotice: this.storyNotice, storyTrace: this.storyTrace,
+          replayId:this.replayId, storyNotice: this.storyNotice, storyTrace: this.storyTrace,
           previous: this.previous, draftName: this.draftName,
           synopsis: this.synopsis, discussionStart: this.discussionStart,
           turns: this.turns, message: this.message, draft: this.draft, draftAt: this.draftAt,
@@ -597,6 +675,7 @@ function scriptConversation(looks = {}) {
       this.directStory = true;
       this.lookChoice = null;
       this.storyNotice = this.storyTrace = "";
+      this.replayId = newId();
       this.series = null;
       this.reviewPending = this.storyProposal = null;
       this.turns = [];
@@ -725,6 +804,7 @@ function scriptConversation(looks = {}) {
     undoSynopsis() {
       const previous = this.previousSynopsis;
       if (this.busy || this.storyProposal || !previous) return;
+      this.logAction("undo");
       const request = this.turns.at(-2);
       if (!this.message.trim() && !request.actionRepair) {
         this.message = [request.content, !request.image_correction && request.image_text].filter(Boolean).join("\n");
@@ -778,6 +858,7 @@ function scriptConversation(looks = {}) {
       const original = this.message;
       this.message = "";
       this.pendingTurn = user.content;
+      this.speechNotice = "";
       this.storyNotice = "";
       const stopProgress = this.draft ? null : this.watchStory(!!attachment);
       this.scrollChat(true);
@@ -785,7 +866,7 @@ function scriptConversation(looks = {}) {
         const history = this.draft ? this.turns.slice(this.draftAt).slice(-40) : this.reviewHistory();
         const request = {
           mode: this.draft ? "discuss" : "synopsis",
-          ...(!this.draft ? {trace_id:this.storyTrace} : {}),
+          ...(!this.draft ? {...this.replayInfo, trace_id:this.storyTrace} : {}),
           ...(!this.draft && (this.arrangeBeats || this.outline?.event_beats) ? {arrange_beats:true} : {}),
           messages: [...history, user],
           board_context: this.draft ? JSON.stringify({

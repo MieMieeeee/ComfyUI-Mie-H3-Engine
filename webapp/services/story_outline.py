@@ -5,7 +5,7 @@ import re
 from webapp.services.autodraft import _json_object
 from webapp.services import performance as acting
 from webapp.services import material as intent
-from webapp.services import story_trace
+from webapp.services import story_replay, story_trace
 from webapp.services.intake import _QUOTATION, _first_person, check_image_data_url
 
 
@@ -104,6 +104,7 @@ def _ask(connector, system, content, parse, *, stage="review", temperature=None,
         raw = connector.invoke(messages, max_tokens=2600, **({"temperature":temperature} if temperature is not None else {}))
         try:
             data = _json_object(raw)
+            story_replay.answer(stage, attempt, data)
             counts = {key:len(data[key]) for key in ("events","roles","scenes","positions","changes")
                       if isinstance(data.get(key), (dict,list))}
             story_trace.record(stage, "reply", attempt=attempt, chars=len(str(raw)), **counts)
@@ -965,12 +966,20 @@ def understand(connector, turns, image=None):
     entries = None
     if prior:
         previous = checked(turns[-2]["outline"])
-        entries = [{k: row[k] for k in ("幕", "条", "事件", "人物", "类型", "内容", "演法", "发声方式") if k in row}
+        entries = [{k: row[k] for k in ("场景", "幕", "条", "事件", "人物", "类型", "内容", "演法", "发声方式") if k in row}
                    for row in _reading_refs(previous)]
         intent.annotate_cues(entries, previous["intent"]["lines"], previous["events"])
     reading = intent.interpret(connector, text, source, last.get("performance"), prior,
                                entries=entries, bubbles=bubbles,
                                original_image=_original_image(turns[:-1]) if prior else "")
+    if edit := reading.pop("line_edit", None):
+        from .author_review import edit_line
+        event = previous["events"][edit["event"]-1]
+        choice = dict(edit, actor=event["actor"], type=event["type"],
+                      mode=event.get("staging", {}).get("mode", event["type"]))
+        updated = edit_line(previous, choice)
+        return dict(reply=updated["reply"], outline=updated["outline"], material=updated["outline"]["intent"],
+                    image_text=source, line_edit=True)
     correction = reading.pop("correction", None)
     if correction:
         event = previous["events"][correction["event"] - 1]
@@ -1051,7 +1060,7 @@ def write(connector, turns, image=None):
     last = turns[-1]
     result = (dict(material=intent.checked(last["reading"]),image_text=last.get("image_text",""))
               if "reading" in last and not image else understand(connector,turns,image))
-    if result.get("image_correction"):
+    if result.get("image_correction") or result.get("line_edit"):
         return result
     reading, source = result["material"], result["image_text"]
     if source:
@@ -1422,7 +1431,9 @@ def write(connector, turns, image=None):
             story_trace.record("revise")
             raw = connector.invoke([dict(role="system",content=instructions),
                                     dict(role="user",content=json.dumps(revision,ensure_ascii=False))],max_tokens=2600)
-            candidate = read_events(_json_object(raw))
+            revision_data = _json_object(raw)
+            story_replay.answer("revise", 1, revision_data)
+            candidate = read_events(revision_data)
             if not candidate[-1]:
                 draft = candidate
             else:

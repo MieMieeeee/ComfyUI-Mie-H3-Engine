@@ -27,7 +27,7 @@ from flask import (Flask, Response, abort, jsonify, render_template, request,
 from webapp import config
 from webapp.services import (autodraft, comfy, history, intake, library, llm,
                              models, progress, review, riskfix, runname,
-                             runner, story_trace, theme, versions)
+                             runner, story_replay, story_trace, theme, versions)
 
 
 def _app_version() -> str:
@@ -84,6 +84,7 @@ def create_app() -> Flask:
     from webapp.services.visual_options import LOOKS, SIZES
     app.jinja_env.globals.update(visual_styles=LOOKS, video_sizes=SIZES)
     app.jinja_env.globals["app_version"] = APP_VERSION
+    app.jinja_env.globals["story_replay_enabled"] = story_replay.enabled
     dependency_error = script_dependency_error()
     app.jinja_env.globals["script_dependency_error"] = dependency_error
 
@@ -714,6 +715,15 @@ def create_app() -> Flask:
         return jsonify({"code": "ok", "validation": result,
                         "request_id": request_id, "revision": revision})
 
+    @app.post("/api/scripts/story-action")
+    def api_story_action():
+        if not request.content_length or request.content_length > 512:
+            return "", 400
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not story_trace.valid(data.get("replay_id")):
+            return "", 400
+        return ("", 204) if story_replay.interaction(data["replay_id"], data) else ("", 400)
+
     @app.get("/api/scripts/progress/<token>")
     def api_script_progress(token):
         response = jsonify(story_trace.progress(token))
@@ -737,7 +747,7 @@ def create_app() -> Flask:
                 return jsonify({"reply": intake.named_synopsis(data.get("synopsis"))})
             result = intake.storyboard_chat(data.get("messages"), data.get("image"), data.get("board_context"),
                                             synopsis=data.get("mode") == "synopsis")
-            if data.get("arrange_beats") is True and result.get("outline"):
+            if data.get("arrange_beats") is True and result.get("outline") and not result.get("line_edit"):
                 from webapp.services import beat_edit
                 result["outline"] = beat_edit.arrange(result["outline"], data["messages"])
             return jsonify(result)
@@ -761,6 +771,8 @@ def create_app() -> Flask:
                 return jsonify(beat_edit.edit(data.get("outline"), data.get("change")))
             if data.get("stage") == "story":
                 return jsonify(author_review.story(data.get("outline"), data.get("messages")))
+            if data.get("stage") == "edit_line":
+                return jsonify(author_review.edit_line(data.get("outline"), data.get("choice")))
             if data.get("stage") == "confirm_reading":
                 return jsonify(author_review.confirm_reading(data.get("outline"), data.get("choice")))
             if data.get("stage") == "repair_actions":
