@@ -1,5 +1,7 @@
 # Documentation
 
+**[H3 短剧工作台 · 核心产品设计](PRODUCT_DESIGN.md)** · 四个阶段的职责、用户选择、交付成果与返工路径。
+
 Start with the page that matches what you are doing now. You do not need to
 read the implementation references to run a normal workflow.
 
