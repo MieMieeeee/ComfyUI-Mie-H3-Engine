@@ -218,6 +218,9 @@ def assess(document, plan):
     report = dict(plan_sha256=digest(plan), delivered_frames=sum(r["frames"] for r in rows),
                   target_seconds=board.get("target_duration_seconds"), acts=rows, checks=checks, visuals=visuals)
     report["review_id"] = digest([report, document.get("bindings", [])])
+    # Display-only capacity information must not invalidate approved takes.
+    from .timeline import decode_budget
+    report["decode"] = decode_budget(plan["shots"])
     return report
 
 

@@ -1505,6 +1505,9 @@ const scriptsIntakePart = {
   },
 
   applyDraftResult(json, notes, changeNote) {
+    this.openSeq++;
+    this.validateSeq++;
+    this.loadedRevision = "";
     this.model = normalizeStoryboardModel(json);
     this.cleaned = json;
     this.tab = "preview";

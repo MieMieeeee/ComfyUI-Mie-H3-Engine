@@ -383,6 +383,9 @@ def get_storyboard(name: str) -> dict:
         raise ValueError(unreadable_reason(name, str(exc))) from exc
     meta = _script_asset.read_storyboard_meta(library_dir(), name)
     state = execution_state(name, cleaned)
+    changes = execution_changes(name, cleaned)
+    if changes and state in ("confirmed", "unknown"):
+        state = "changed"
     return {
         "name": cleaned.get("name", name),
         "path": path,
@@ -392,6 +395,8 @@ def get_storyboard(name: str) -> dict:
         "requirements": meta.get("requirements") or [],
         "sections": meta.get("sections") or [],
         "source_hash": source_fingerprint(cleaned),
+        "revision": versions.fingerprint(cleaned),
+        "execution_changes": changes,
         "execution_state": state,
         "execution_reason": execution_reason(state),
     }
@@ -460,6 +465,7 @@ def confirm_execution(name: str, script: dict) -> dict:
     data = _load_sync()
     data[name] = {"hash": source_fingerprint(script),
                   "execution_hash": execution_fingerprint(script),
+                  "execution_basis": execution_parts(script),
                   "confirmed_at": time.time()}
     config.ensure_dirs()
     jsonfile.write_json(_sync_file(), data)
@@ -487,6 +493,45 @@ def execution_fingerprint(script: dict) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
+def execution_parts(script):
+    """Track mirror inputs separately from verbatim speech, cuts and scheduling."""
+    parts = {key: script.get(key) for key in (
+        "look", "setting", "scene", "light", "light_text", "roles", "character_designs")}
+    for group, label in (("event_locations", "场景"), ("thought_staging", "心声")):
+        for event_id, place in (script.get(group) or {}).items():
+            parts[label + " " + event_id] = place
+    for shot in script.get("shots", []):
+        for event in shot.get("events", []):
+            for key, label in (("during", "同步动作"), ("delivery", "语气")):
+                if event.get(key):
+                    parts[label + " " + event["id"]] = event[key]
+            if event["type"] not in ("dialogue", "thought"):
+                parts["动作 " + event["id"]] = event
+    parts["英文执行描述"] = execution_fingerprint(script)
+    return {k: versions.fingerprint(v) for k, v in parts.items()}
+
+
+def execution_changes(name, script):
+    record = _load_sync().get(name) or {}
+    basis = record.get("execution_basis")
+    if not basis and record.get("hash"):
+        # Older confirmations have only aggregate hashes.
+        state = execution_state(name, script)
+        return [execution_reason(state)] if state != "confirmed" else []
+    if not basis:
+        index = versions.read_index(name)
+        basis = index.get("execution_basis")
+        if not basis and len(index["items"]) > 1:
+            basis = execution_parts(versions.read_version(name, index["items"][0]["number"]))
+    if not basis:
+        return []
+    current = execution_parts(script)
+    labels = {"look": "画风", "setting": "环境", "scene": "场景", "light": "光照",
+              "light_text": "光照说明", "roles": "人物", "character_designs": "外貌"}
+    return [labels.get(k, k) for k in sorted(current.keys() | basis.keys())
+            if current.get(k) != basis.get(k)]
+
+
 def execution_state(name: str, script: dict) -> str:
     """How the English mirror stands against the Chinese source.
 
@@ -502,7 +547,14 @@ def execution_state(name: str, script: dict) -> str:
     record = _load_sync().get(name) or {}
     if not record.get("hash"):
         return "unknown"
-    if record["hash"] != source_fingerprint(script):
+    if record.get("execution_basis"):
+        previous = dict(record["execution_basis"])
+        current = execution_parts(script)
+        previous.pop("英文执行描述", None)
+        current.pop("英文执行描述", None)
+        if previous != current:
+            return "changed"
+    elif record["hash"] != source_fingerprint(script):
         return "changed"
     confirmed_mirror = record.get("execution_hash")
     if confirmed_mirror and confirmed_mirror != execution_fingerprint(script):
@@ -514,14 +566,14 @@ def execution_reason(state: str) -> str:
     """What the state means, in words the reader can act on."""
     return {
         "confirmed": "英文镜像与当前中文设定一致。",
-        "changed": "中文设定改过了，英文镜像还是旧的：生成会用旧描述。",
+        "changed": "剧本有改动。请更新英文描述，或核对旧描述是否仍然适用。",
         "edited": "英文镜像在确认之后被改过，这次确认不再作数。",
         "unknown": "这份剧本的英文镜像还没有确认过。",
     }.get(state, "")
 
 
 def save_storyboard(payload: dict, note: str = "", *,
-                    create_only: bool = False) -> dict:
+                    create_only: bool = False, expected_revision=None) -> dict:
     """Validate and write a script asset.
 
     The write goes through the version store: the copy that is being
@@ -530,7 +582,7 @@ def save_storyboard(payload: dict, note: str = "", *,
     shows up in the version list.
     """
     result = versions.save_versioned(str(payload.get("name") or ""), payload,
-                                     note=note, create_only=create_only)
+                                     note=note, create_only=create_only, expected_revision=expected_revision)
     cleaned = result.get("json") or {}
     return {
         "name": cleaned.get("name", ""),
@@ -538,6 +590,8 @@ def save_storyboard(payload: dict, note: str = "", *,
         "status": result.get("status", ""),
         "preview": _script_asset.storyboard_preview(cleaned),
         "content_version": result.get("content_version", 0),
+        "revision": versions.fingerprint(cleaned),
+        "execution_changes": execution_changes(cleaned["name"], cleaned),
     }
 
 

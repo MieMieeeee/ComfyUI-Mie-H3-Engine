@@ -381,9 +381,13 @@ def create_app() -> Flask:
         try:
             return jsonify(library.save_storyboard(
                 payload, note=str(data.get("note") or ""),
-                create_only=data.get("on_exists") == "create"))
+                create_only=data.get("on_exists") == "create",
+                expected_revision=data.get("expected_revision")))
+        except versions.RevisionConflict as exc:
+            return jsonify({"error": str(exc), "code": "conflict"}), 409
         except versions.StoryboardExistsError as exc:
-            return jsonify({"code": "exists", "error": str(exc)}), 409
+            return jsonify({"code": "exists", "error": str(exc),
+                            "revision": library.get_storyboard(payload["name"])["revision"]}), 409
         except (ValueError, FileNotFoundError) as exc:
             return jsonify({"error": str(exc)}), 400
 
@@ -420,7 +424,10 @@ def create_app() -> Flask:
         version, so the history only grows and nothing is lost.
         """
         try:
-            return jsonify(versions.restore_version(name, number))
+            body = request.get_json(silent=True) or {}
+            return jsonify(versions.restore_version(name, number, body.get("expected_revision")))
+        except versions.RevisionConflict as exc:
+            return jsonify({"error": str(exc)}), 409
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 404
 
@@ -458,11 +465,15 @@ def create_app() -> Flask:
         the Chinese source; this is the page's way of saying "I have
         looked at it, it is what I want".
         """
-        try:
-            script = library.get_storyboard(name)
-        except (FileNotFoundError, ValueError) as exc:
-            return jsonify({"error": str(exc)}), 404
-        return jsonify(library.confirm_execution(name, script["json"]))
+        body = request.get_json(silent=True) or {}
+        with versions._save_lock:
+            try:
+                script = library.get_storyboard(name)
+            except (FileNotFoundError, ValueError) as exc:
+                return jsonify({"error": str(exc)}), 404
+            if body.get("expected_revision") != script["revision"]:
+                return jsonify({"error": "剧本版本已变化，请重新打开并核对英文描述。"}), 409
+            return jsonify(library.confirm_execution(name, script["json"]))
 
     @app.route("/api/scripts/risk/plan", methods=["POST"])
     def api_risk_plan():

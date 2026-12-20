@@ -45,13 +45,33 @@ for path in (ROOT, TELA):
 
 registry = nodes.NODE_CLASS_MAPPINGS
 first = "MieTelaLoopFirstPass"
+legacy = first in registry
+if not legacy:
+    first = "MieTelaSegmentSamplerV1"
+    if first not in registry or API_FILE:
+        raise SystemExit("An explicit legacy API graph requires Tela Loop. Otherwise install Tela Segment V1.")
 loop = sys.modules[registry[first].__module__]
 info = {first: registry[first].GET_NODE_INFO_V1()}
 samples = sorted((ADAPTER / "contract").glob("*.production.json"))
 assert len(samples) >= 7, "missing Tela contract fixtures"
 policy, _ = registry["MiniMaxH3GenerationProfile|MieH3"]().build("Visual continuity", "Generate audio")
+source = read(ROOT / "webapp/examples/red_bean.application.json")
+product = compile_application(source, base_seed=192614)
 for path in samples:
     original = read(path)
+    if path.name == "target-red-bean-references.production.json" and "retention_analysis:" not in original["shots"][0]["prompt"]:
+        # This archived four-section prompt predates the required Ref2VA format.
+        # Keep the negative check and exercise the same reference slots with today's compiler.
+        try:
+            validate_plan(original)
+        except ValueError as exc:
+            assert "invalid Ref2VA section order" in str(exc), exc
+        else:
+            raise AssertionError("Expected stale reference headings to be rejected")
+        print("Legacy four-section prompt rejected. Replaying with compiled six-section prompt.")
+        for shot, current in zip(original["shots"], product.plan["shots"], strict=True):
+            assert shot["id"] == current["id"]
+            shot["prompt"] = current["prompt"]
     validate_plan(original)
     native = registry["MiniMaxH3ChainPlanModern|MieH3"]().build(
         plan_json="{}", plan_json_input=json.dumps(original), chain_policy=policy,
@@ -62,10 +82,12 @@ for path in samples:
     assert replay == original, path.name
 print("Contract plans validated and preserved:", len(samples))
 fixture = read(ADAPTER / "auto-red/auto-red.api.json")
-source = read(ROOT / "webapp/examples/red_bean.application.json")
 target = read(ADAPTER / "contract/target-red-bean-references.production.json")
-product = compile_application(source, base_seed=192614)
-validate_for_tela(product.plan, info)
+if legacy:
+    validate_for_tela(product.plan, info)
+else:
+    from tela_production import validate_for_segments
+    validate_for_segments(product.plan, info)
 for actual, expected in zip(product.plan["shots"], target["shots"], strict=True):
     assert {**actual, "prompt": []} == {**expected, "prompt": []}, actual["id"]
 library_dir = fixture["300"]["inputs"]["library_dir"]
@@ -76,6 +98,25 @@ for i, key in enumerate(("kitten", "lamb", "grandpa")):
     c = fixture[str(320+i)]["inputs"]
     expected[key] = (asset[3][:, c["y"]:c["y"]+c["height"], c["x"]:c["x"]+c["width"]], asset[4])
 expected["bakery_counter_B"] = (registry["LoadImage"]().load_image(**fixture["310"]["inputs"])[0], None)
+if not legacy:
+    from tela_production.segments import group_for
+    from tela_production.preflight import check_origin
+    raw, collection = registry["MieH3TelaScriptApplication"]().build(json.dumps(source), 192614, library_dir)
+    assert json.loads(raw) == product.plan and check_origin(product.plan, collection, True)
+    for shot in product.plan["shots"]:
+        refs = shot["references"]
+        group = group_for(shot, collection)
+        for key, image in zip(refs["pictures"], group.get("reference_images", {}).values(), strict=True):
+            assert torch.equal(expected[key][0], image), key
+        voices = [group["reference_audio"]] if "reference_audio" in group else []
+        voices.extend(group.get("additional_reference_audio", {}).values())
+        for key, audio in zip(refs["voices"], voices, strict=True):
+            assert torch.equal(expected[key][1]["waveform"], audio["waveform"]), key
+            assert expected[key][1]["sample_rate"] == audio["sample_rate"]
+    print("Segment V1 plan and per-shot media verified. No legacy Loop nodes. "
+          "Run _mie_h3_segments_v9.py for first and second pass execution.")
+    raise SystemExit(0)
+
 calls, saved = [], []
 
 

@@ -149,6 +149,11 @@ class SegmentInput:
         return canvas, None
 
 
+def _bind_parent(record, field, entry):
+    record[field] = entry["key"]
+    record[field + "_artifact"] = takes.digest(entry)
+
+
 class SegmentStore:
     CATEGORY = CATEGORY
     FUNCTION = "run"
@@ -161,6 +166,13 @@ class SegmentStore:
 
     def run(self, metadata, av=None, audio=None, batch=None, cached=None):
         record = json.loads(metadata)
+        # The graph cannot know the identity of an unsampled parent.
+        # Resolve it against the actual batch before publishing or loading.
+        if record.get("previous"):
+            _bind_parent(record, "previous", batch[-1]["entry"])
+        if record.get("anchor"):
+            start = next(it for it in reversed(batch) if not video_history(it["record"]["shot"]))
+            _bind_parent(record, "anchor", start["entry"])
         if cached:
             entry = json.loads(cached)
             av, track = takes.load(record, entry)
@@ -287,6 +299,7 @@ def build(shots, model, options, config, *, groups=None, prefix="",
                 model=weights(model), options=fingerprint(options), revision=config.pop("revision"),
                 sampling=config)
     previous = batch = prior_key = anchor = anchor_key = None
+    prior_entry = anchor_entry = None
     for i, shot in enumerate(shots):
         name = f"segment_{i+1}"
         # Audio-only cuts use the prior AV for first-pass sound, never for refinement.
@@ -318,8 +331,16 @@ def build(shots, model, options, config, *, groups=None, prefix="",
                 if "anchor" in drift:
                     params.update(anchor_latent=anchor, anchor_strength=shot.get("anchor_strength", 0.25))
                     record["anchor"] = anchor_key
+        can_reuse = not history or prior_entry is not None
+        if history and prior_entry:
+            _bind_parent(record, "previous", prior_entry)
+        if record.get("anchor"):
+            can_reuse = can_reuse and anchor_entry is not None
+            if anchor_entry:
+                _bind_parent(record, "anchor", anchor_entry)
         prior_key = takes.digest(record)
-        entry = takes.lookup(record)
+        entry = takes.lookup(record) if can_reuse else None
+        prior_entry = entry
         store = dict(metadata=takes.encode(record), batch=batch)
         if entry:
             store["cached"] = takes.encode(entry)
@@ -341,7 +362,7 @@ def build(shots, model, options, config, *, groups=None, prefix="",
         saved = graph.node("MieH3SegmentStore", name+"_store", **store)
         previous, batch = saved.out(0), saved.out(1)
         if not video_history(shot):
-            anchor, anchor_key = previous, prior_key
+            anchor, anchor_key, anchor_entry = previous, prior_key, entry
     return {"result": (batch,), "expand": graph.finalize()}
 
 

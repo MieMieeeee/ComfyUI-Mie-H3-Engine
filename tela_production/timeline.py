@@ -7,12 +7,21 @@ def runs(items):
     run = []
     for item in items:
         shot = item["record"]["shot"]
-        if run and (not video_history(shot) or shot["video_blend_frames"]):
+        if run and (not video_history(shot) or shot.get("video_blend_frames", 0)):
             yield run
             run = []
         run.append(item)
     if run:
         yield run
+
+
+def decode_budget(shots):
+    """Count RGB frames, including decoded lead-in, with the same cuts as assemble."""
+    groups = list(runs({"record": {"shot": shot}} for shot in shots))
+    peak = max((group[0]["record"]["shot"]["context_length"] +
+                sum(it["record"]["shot"]["length"] - it["record"]["shot"]["context_length"]
+                    for it in group) for group in groups), default=0)
+    return {"largest_run_frames": peak, "run_count": len(groups)}
 
 
 def assemble(items, vae):

@@ -210,6 +210,7 @@
         <span x-text="data.acts.some(a=>!seconds(a))?'待确认时长':'约 '+duration.toFixed(1)+' 秒'"></span>
         <a :href="'/scripts?script='+encodeURIComponent(name)">查看剧本 ↗</a>
       </div>
+      <p class="warn" x-show="data.execution_changes?.length">剧本有改动，制作前请点「查看剧本」更新或核对英文描述。变动项为 <span x-text="data.execution_changes?.join('、')"></span></p>
       <div class="ap-line ap-mode">
         <div class="ap-tabs">
           <template x-for="m in [['quick','极速制作'],['suggest','推荐制作'],['fine','精细制作']]" :key="m[0]">
@@ -442,6 +443,7 @@
       <div x-ref="audit" x-effect="scheduleCheck(planKey)">
         <template x-if="preflight"><section class="ap-check" aria-live="polite">
           <h3 x-text="'制作预检 · '+preflight.delivered_frames+' 帧 · '+(preflight.delivered_frames/24).toFixed(2)+' 秒'"></h3>
+          <small class="muted" x-show="outputMemory" x-text="outputMemory"></small>
           <template x-for="(t, ti) in (preflight.acts || [])" :key="ti">
               <details class="small" x-show="t.beats">
                 <summary x-text="'第 '+(ti+1)+' 幕 · '+t.seconds?.toFixed(2)+' 秒　常规估算 '+t.estimated_seconds.toFixed(2)+' 秒 · 慢速 '+t.slow_seconds?.toFixed(2)+' 秒'"></summary>
@@ -540,7 +542,7 @@
   <p x-ref="error" class="ap-alert" role="alert" x-show="error" x-text="error"></p>
   <template x-if="job"><section x-ref="result" class="ap-job" aria-live="polite">
     <div class="ap-line"><strong x-text="job.title"></strong>
-      <span x-text="checking?'正在重新连接…':({queued:'已排队',running:job.params?.quality==='standard'?'正在制作成片':'正在渲染一采',success:job.params?.quality==='standard'?'成片完成':'一采完成',interrupted:'已中断',error:'制作失败'}[job.status])"></span>
+      <span x-text="checking?'正在重新连接…':job.missing_since && job.status!=='interrupted'?'正在核对任务结果…':({queued:'已排队',running:job.params?.quality==='standard'?'正在制作成片':'正在渲染一采',success:job.params?.quality==='standard'?'成片完成':'一采完成',interrupted:'已中断',error:'制作失败'}[job.status])"></span>
       <button class="btn primary" x-show="canRefine" :disabled="busy" @click="start(true)">复用这版一采，直接二采放大</button>
       <small x-show="job.params?.width && job.params?.height" x-text="(job.params?.width || '')+' × '+(job.params?.height || '')"></small>
       <a href="/history">制作历史 ↗</a>

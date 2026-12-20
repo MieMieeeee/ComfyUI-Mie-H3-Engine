@@ -139,13 +139,13 @@ def main():
         }
         saver = chain.MiniMaxH3ChainSegmentSave()
         try:
-            saver.save(state, FakeImages(), object(), generated_audio)
+            saver.save(state, FakeImages(), {}, generated_audio)
         except ValueError as exc:
             assert "images_with_overlap" in str(exc)
         else:
             raise AssertionError("enabled blending accepted no overlap input")
         first_result = saver.save(
-            state, FakeImages(), object(), generated_audio,
+            state, FakeImages(), {}, generated_audio,
             FakeBlendImages())
         first = first_result["result"][0]
         assert "audio_with_overlap" in saved_tensors[-1]
@@ -214,7 +214,7 @@ def main():
             "seed": 2,
         })
         second_result = saver.save(
-            state, FakeImages(), object(), generated_audio,
+            state, FakeImages(), {}, generated_audio,
             FakeBlendImages())
         second = second_result["result"][0]
         assert second["revision"] != first["revision"]
@@ -261,12 +261,12 @@ def main():
             })
         scene_two_old = saver.save(
             {"plan": plan, "index": 2, "segments": [second]},
-            FakeImages(), object(), generated_audio, FakeBlendImages(),
+            FakeImages(), {}, generated_audio, FakeBlendImages(),
         )["result"][0]
         scene_three_old = saver.save(
             {"plan": plan, "index": 3,
              "segments": [second, scene_two_old]},
-            FakeImages(), object(), generated_audio, FakeBlendImages(),
+            FakeImages(), {}, generated_audio, FakeBlendImages(),
         )["result"][0]
         assert scene_two_old["branch_id"] == second["branch_id"]
         assert scene_three_old["branch_id"] == second["branch_id"]
@@ -274,7 +274,7 @@ def main():
         plan["shots"][1]["seed"] = 22
         scene_two_new = saver.save(
             {"plan": plan, "index": 2, "segments": [second]},
-            FakeImages(), object(), generated_audio, FakeBlendImages(),
+            FakeImages(), {}, generated_audio, FakeBlendImages(),
         )["result"][0]
         assert scene_two_new["branch_id"] == scene_two_new["revision"]
         assert scene_two_new["forked_from_branch_id"] == second["branch_id"]
@@ -283,7 +283,7 @@ def main():
         scene_three_new = saver.save(
             {"plan": plan, "index": 3,
              "segments": [second, scene_two_new]},
-            FakeImages(), object(), generated_audio, FakeBlendImages(),
+            FakeImages(), {}, generated_audio, FakeBlendImages(),
         )["result"][0]
         assert scene_three_new["branch_id"] == scene_two_new["branch_id"]
         assert "forked_from_branch_id" not in scene_three_new
@@ -298,7 +298,7 @@ def main():
             "raw_frames":5, "delivered_frames":5})
         independent = saver.save(
             {"plan":plan, "index":3, "segments":[second, scene_two_new]},
-            FakeImages(), object(), generated_audio)["result"][0]
+            FakeImages(), {}, generated_audio)["result"][0]
         assert independent["audio_context_length"] == 39, "retain the generation recipe"
         assert independent["resolved_context_length"] == 0
         assert independent["resolved_audio_context_length"] == 0
@@ -310,7 +310,7 @@ def main():
         store = chain.WorkingBranches(tempdir, plan["run_name"])
         named = store.create("main", "New set", {"plan_json":json.dumps({"shots":plan["shots"]})})
         named_plan = dict(plan, _branch_id=named["id"])
-        saved = saver.save({"plan":named_plan, "index":1}, FakeImages(), object(),
+        saved = saver.save({"plan":named_plan, "index":1}, FakeImages(), {},
                            generated_audio, FakeBlendImages())["result"][0]
         assert pathlib.Path(chain._artifact_paths(plan, 1)["metadata"]).read_bytes() == before_pointer
         named_pointer = pathlib.Path(chain._artifact_paths(named_plan, 1)["metadata"])

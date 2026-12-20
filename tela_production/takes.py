@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import uuid
 
 FORMAT = "mie.h3.segment.v1"
 
@@ -36,13 +37,21 @@ def path(key, suffix):
     return root() / (key + suffix)
 
 
-def publish(dest, writer):
+def publish(dest, writer, *, exclusive=False):
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=dest.parent, suffix=".partial")
     os.close(fd)
     try:
         writer(Path(tmp))
-        os.replace(tmp, dest)
+        if exclusive:
+            # Atomic no-replace publication. An old manifest may still own dest
+            # even when its request index was removed.
+            if os.name == "nt":
+                os.rename(tmp, dest)  # fails if present, including on exFAT
+            else:
+                os.link(tmp, dest)
+        else:
+            os.replace(tmp, dest)
     finally:
         Path(tmp).unlink(missing_ok=True)
 
@@ -82,14 +91,20 @@ def save(record, av, audio):
     if path(key, ".json").exists():
         raise ValueError("This H3 segment is already published. Select a new revision to resample.")
     meta = dict(key=key, rate=str(rate), format=FORMAT)
-    publish(dest, lambda p: save_file(data, str(p), metadata=meta))
+    blob = key
+    if dest.exists():
+        blob = digest([key, uuid.uuid4().hex])
+        dest = path(blob, ".safetensors")
+    publish(dest, lambda p: save_file(data, str(p), metadata=meta), exclusive=True)
     entry = dict(key=key, sha256=file_id(dest), pcm=tensor_id(data["pcm"]), rate=rate)
-    publish(path(key, ".json"), lambda p: p.write_text(encode(entry), "utf8"))
+    if blob != key:
+        entry["blob"] = blob
+    publish(path(key, ".json"), lambda p: p.write_text(encode(entry), "utf8"), exclusive=True)
     return entry
 
 
 def verify(entry):
-    dest = path(entry["key"], ".safetensors")
+    dest = path(entry.get("blob", entry["key"]), ".safetensors")
     if file_id(dest) != entry["sha256"]:
         raise ValueError(f"Corrupt H3 segment {dest.name}")
     return dest

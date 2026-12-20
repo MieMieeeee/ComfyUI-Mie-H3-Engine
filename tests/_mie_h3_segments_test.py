@@ -1,5 +1,6 @@
 """Run under the ComfyUI Python: python -B tests/_mie_h3_segments_test.py COMFY."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -7,12 +8,15 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), sys.argv.pop(1)]
+comfy_root = sys.argv.pop(1) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.getenv("COMFYUI_PATH")
+if not comfy_root:
+    raise SystemExit("Pass COMFYUI_PATH or a ComfyUI checkout as the first argument.")
+sys.path[:0] = [str(ROOT), comfy_root]
 import torch
 from comfy.nested_tensor import NestedTensor
 from tela_production import takes, compile_application
 from tela_production.timeline import assemble
-from tela_production.segments import SAMPLER, build, SecondPass, group_for
+from tela_production.segments import SegmentStore, SAMPLER, build, SecondPass, group_for
 
 
 class FakeVAE:
@@ -139,6 +143,37 @@ class SegmentTests(unittest.TestCase):
         self.assertTrue(all("continuation_model" not in c for c in calls))
         cuts[2]["anchor_strength"]=0.5
         self.assertEqual([x!=y for x,y in zip(old,expand()[1])],[False,False,True,True,False])
+
+    def test_rebuilt_parent_does_not_overwrite_or_reuse_history(self):
+        def replay(cuts, value):
+            with patch("tela_production.segments.weights", return_value={}):
+                nodes = build(cuts, {}, {}, dict(width=32, height=32, revision="abc"),
+                              groups=[{}]*len(cuts))["expand"]
+            batch, reused = [], []
+            for node in nodes.values():
+                if node["class_type"] != "MieH3SegmentStore":
+                    continue
+                data = node["inputs"]
+                reused.append("cached" in data)
+                _, batch = SegmentStore().run(data["metadata"], cached=data.get("cached"), batch=batch,
+                    av={"samples": NestedTensor((torch.full((1,24,12,2,2), value), torch.zeros(1,32,2,65)))},
+                    audio={"waveform": torch.zeros(1,1,52000), "sample_rate": 32000})
+            return reused, batch
+
+        for i, mode in enumerate(("video_only", "audio_only", "audio_video")):
+            cuts = [shot(i*5,39), dict(shot(i*5+1,39,22), continuation_mode=mode,
+                    audio_context_length=0 if not i else 22),
+                    dict(shot(i*5+2,39,22), drift_control="anchor"), shot(i*5+3,39)]
+            _, old = replay(cuts, 1.)
+            version = takes.complete(old)
+            self.assertEqual(replay(cuts, 2.)[0], [True]*4)
+            takes.path(old[0]["entry"]["key"], ".json").unlink()
+            reused, new = replay(cuts, 3.)
+            self.assertEqual(reused, [False,False,False,True])
+            for item in takes.read(version):
+                takes.load(**item)
+            self.assertNotEqual(new[0]["entry"], old[0]["entry"])
+            self.assertEqual(replay(cuts, 4.)[0], [True]*4)
 
     def test_corrupt_and_wrong_version(self):
         a = item(shot(1,39))

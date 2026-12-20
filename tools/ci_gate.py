@@ -106,6 +106,19 @@ def discover_platform() -> str:
     return "linux-local"
 
 
+def validate_run(result, expected):
+    """Only a complete, internally consistent run may be compared to a baseline."""
+    lines = result.stdout.strip().splitlines()
+    counts = re.fullmatch(r"SUMMARY: (\d+) passed; (\d+) failed", lines[-1] if lines else "")
+    entries = re.findall(r"^(PASS|FAIL) (\S+)$", result.stdout, re.MULTILINE)
+    failed = sum(status == "FAIL" for status, _ in entries)
+    if (not counts or not expected or len(entries) != len(expected)
+            or {name for _, name in entries} != expected
+            or tuple(map(int, counts.groups())) != (len(entries)-failed, failed)
+            or result.returncode != int(bool(failed))):
+        raise RuntimeError("incomplete release suite or inconsistent exit status (%s)" % result.returncode)
+
+
 def run_suite(comfy_root: pathlib.Path, jobs: int, timeout: int):
     command = [sys.executable, str(ROOT / "tools" / "check_release.py"),
                "--comfy-root", str(comfy_root),
@@ -114,6 +127,11 @@ def run_suite(comfy_root: pathlib.Path, jobs: int, timeout: int):
     result = subprocess.run(command, cwd=ROOT, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(result.stdout, flush=True)
+    if __package__:
+        from .check_release import discover
+    else:
+        from check_release import discover
+    validate_run(result, {p.name for p in discover(ROOT)})
     return result.stdout
 
 
@@ -148,7 +166,11 @@ def main() -> int:
     args = parser.parse_args()
 
     platform = args.platform or discover_platform()
-    output = run_suite(args.comfy_root, args.jobs, args.timeout)
+    try:
+        output = run_suite(args.comfy_root, args.jobs, args.timeout)
+    except RuntimeError as exc:
+        print("CI gate failed:", exc)
+        return 1
     failed = set(FAIL_LINE.findall(output))
     print("\n=== CI gate (%s) ===" % platform)
     print("failing scripts after the parallel run: %d" % len(failed))

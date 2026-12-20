@@ -96,7 +96,7 @@ _JOB_RECORD_KEYS = (
     "continued", "submitted_at",
     "status", "error", "nodes", "role_assets", "asset_hashes",
     "script_hash", "params", "snapshot_dir", "scene_asset", "scene_hash",
-    "review_opt_in", "assembly",
+    "review_opt_in", "assembly", "missing_since",
 )
 
 #: Serializes the "read the table, write the document" round, so two
@@ -136,6 +136,9 @@ def _load_jobs() -> dict:
                 continue
             job_id = item.get("job_id")
             if job_id:
+                if (item.get("status") == "interrupted" and item.get("error") ==
+                        "ComfyUI 里已找不到这次运行：可能提交后立刻失败、被中断，或历史已被清理。"):
+                    item["missing_since"] = item.get("submitted_at") or 1
                 records[job_id] = _migrate_review_key(item)
     return records
 
@@ -211,7 +214,11 @@ def _remember(record: dict) -> None:
     """Keep one record's latest state, in memory and on disk."""
     with _jobs_lock:
         previous = _jobs.get(record["job_id"])
+        if previous and previous.get("status") == "success" and record.get("status") != "success":
+            record.update(previous)
+            return
         changed = (previous is None
+                   or previous.get("missing_since") != record.get("missing_since")
                    or previous.get("status") != record.get("status")
                    or previous.get("error") != record.get("error"))
         _jobs[record["job_id"]] = dict(record)
@@ -775,6 +782,7 @@ def stop(job_id: str = "") -> dict:
                     "error": "这次渲染刚刚跑完了，没有东西可停。"}
         record = dict(record)
         record["status"] = "interrupted"
+        record.pop("missing_since", None)
         record["error"] = ("这次渲染还在排队时就被工作台撤掉了，"
                             "没有开始渲染。")
         _remember(record)
@@ -868,7 +876,8 @@ def _apply_status(record: dict, queued: tuple = None) -> dict:
     them on every poll is fifty round trips for nothing.
     """
     job_id = record.get("job_id")
-    if record.get("status") in ("success", "error", "interrupted", "partial"):
+    if record.get("status") in ("success", "error", "partial") or (
+            record.get("status") == "interrupted" and not record.get("missing_since")):
         # A finished run: the answer is already on the record.
         return {}
     try:
@@ -891,16 +900,25 @@ def _apply_status(record: dict, queued: tuple = None) -> dict:
         if queued is _UNKNOWN_QUEUE:
             return {}
         running, pending = queued
-        if job_id in running:
-            record["status"] = "running"
-        elif job_id in pending:
-            record["status"] = "queued"
-        else:
-            record["status"] = "interrupted"
-            record["error"] = record.get("error") or (
-                "ComfyUI 里已找不到这次运行：可能提交后立刻失败、被中断，"
-                "或历史已被清理。")
-        return {}
+        if job_id in running or job_id in pending:
+            record["status"] = "running" if job_id in running else "queued"
+            if record.pop("missing_since", None):
+                record["error"] = ""
+            return {}
+        # A prompt can leave the queue after our first history read.
+        try:
+            entry = comfy.history(job_id)
+        except comfy.ComfyUnavailable:
+            return {}
+        if not entry:
+            now = time.time()
+            record["missing_since"] = record.get("missing_since") or now
+            if now - record["missing_since"] >= 10:
+                record["status"] = "interrupted"
+                record["error"] = "ComfyUI 暂时找不到任务，可能已中断或清理。打开详情可重新核对。"
+            return {}
+    if record.pop("missing_since", None):
+        record["error"] = ""
     status = entry.get("status", {})
     record["status"] = status.get("status_str", "success")
     interrupted = False
@@ -993,7 +1011,8 @@ def all_records(*, include_disk: bool = True) -> list[dict]:
         if history.is_dismissed(record.get("run_name")):
             continue
         item = dict(record)
-        _apply_status(item, queued)
+        if item.get("status") != "interrupted":
+            _apply_status(item, queued)
         # 状态变了要写回任务表：页面说"已中断"，而内部还以为是
         # "排队中"，同名检查就会把"从这次继续"挡下来。
         _remember(item)

@@ -269,7 +269,7 @@
               英文镜像是你写给编译器的：不会随中文设定自动更新，也不会被悄悄覆盖。
               <span class="warn small" x-show="executionStale" x-text="executionNote"></span>
               <button class="btn subtle" type="button" x-show="executionStale"
-                      @click="confirmExecution()">我已确认</button>
+                      @click="confirmExecution()" :disabled="isDirty || saveBusy">我已核对已保存版本</button>
               <button class="btn subtle" type="button" x-show="executionStale"
                       @click="draftExecution()" :disabled="draftingExecution"
                       title="只重写英文镜像，分镜、台词一个字都不动；改完先给你看差异">✨ 更新生成描述</button>

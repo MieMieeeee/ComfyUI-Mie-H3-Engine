@@ -26,6 +26,7 @@ function scriptsPage() {
     warningLevels: ["err", "warn", "info"],
     loadError: "",              /* 这份剧本读不出来时的原因（面板上直接说） */
     warnOpen: false,
+    openSeq: 0, loadedRevision: "",
     baseline: "",              /* 打开/保存时的模型快照（用来算未保存） */
     sourceSnapshot: "",        /* 镜像所对应的那一版中文源文本 */
     executionState: "unknown", /* confirmed | changed | edited | unknown */
@@ -63,7 +64,7 @@ function scriptsPage() {
       if (new URLSearchParams(window.location.search).get("chat") === "1") this.showScriptChat();
       window.addEventListener("beforeunload", (event) => {
         if (!this.isDirty) return;
-        if (this.intakeLoaded) this.saveDraft();
+        this.saveDraft();
         event.preventDefault();
         event.returnValue = "";   // the browser shows its own wording
       });
@@ -73,12 +74,16 @@ function scriptsPage() {
     /* 未保存保护                                                        */
     /* ---------------------------------------------------------------- */
 
+    saveSnapshot() {
+      return JSON.stringify([this.model, this.grouping, this.shotDurations]);
+    },
+
     get isDirty() {
       // JSON 源码标签页里还没解析成功的内容也算未保存：它还没回到模型里，
       // 只比模型的话，这段字会被当成不存在，切走就没了。
       if (this.jsonDirty) return true;
       if (!this.model) return false;
-      try { return JSON.stringify(this.model) !== this.baseline; }
+      try { return this.saveSnapshot() !== this.baseline; }
       catch { return true; }
     },
 
@@ -105,7 +110,7 @@ function scriptsPage() {
        注意：不动 sourceSnapshot —— 那是"镜像对上的是哪一版源文本"的
        记号，只有镜像本身被更新或确认时才该动它。 */
     setBaseline() {
-      this.baseline = JSON.stringify(this.model || {});
+      this.baseline = this.saveSnapshot();
     },
 
     /* 真的保存成功之后才用这个：基线更新，草稿也清掉。 */
@@ -158,23 +163,26 @@ function scriptsPage() {
     get executionNote() {
       if (!this.model || !this.executionStale) return "";
       if (this.executionState === "changed") {
-        return "中文设定改过了，英文镜像还是旧的：现在去生成会用旧描述。";
+        return "剧本有改动。请更新英文描述，或核对已保存版本后再制作。";
       }
       if (this.executionState === "edited") {
         return "英文镜像在确认之后被改过：这次确认不再作数。";
       }
-      return "中文设定改过了，英文镜像还没更新：现在去生成会用旧描述。";
+      return "中文设定有改动，请核对对应的英文描述。";
     },
 
     async confirmExecution() {
-      if (!this.selected) return;
+      if (!this.selected || !this.loadedRevision || this.isDirty) return;
+      const revision = this.loadedRevision, ticket = this.openSeq;
       try {
         await api.post(
-          `/api/scripts/${encodeURIComponent(this.selected)}/confirm_execution`, {});
+          `/api/scripts/${encodeURIComponent(this.selected)}/confirm_execution`, {expected_revision:revision});
+        if (ticket !== this.openSeq || revision !== this.loadedRevision || this.isDirty) return;
         this.executionState = "confirmed";
         this.sourceSnapshot = this.sourceSignature();
         this.okMessage = "已确认：英文镜像与当前中文设定一致。";
       } catch (error) {
+        if (ticket !== this.openSeq) return;
         this.errors = [error.message];
       }
     },
@@ -188,14 +196,16 @@ function scriptsPage() {
       this.errors = [];
       // 记下这份草稿是照着哪一版源文本写的：等模型的时候人可能
       // 还在改中文，那这份草稿就是照着旧版写的，不能用。
-      const source = this.sourceSignature();
+      const source = this.saveSnapshot(), ticket = this.openSeq;
       try {
         const data = await api.post(
           `/api/scripts/${encodeURIComponent(this.selected || "")}/execution/draft`,
           { json: this.buildPayload() });
+        if (ticket !== this.openSeq) return;
         this.executionDraft = data;
         this.executionDraftSource = source;
       } catch (error) {
+        if (ticket !== this.openSeq) return;
         this.errors = [error.message];
       } finally {
         this.draftingExecution = false;
@@ -205,7 +215,7 @@ function scriptsPage() {
     /* 把草稿里的英文镜像放进编辑器：只动 execution，其余一个字不改。 */
     applyExecutionDraft() {
       if (!this.executionDraft || !this.model) return;
-      if (this.executionDraftSource !== this.sourceSignature()) {
+      if (this.executionDraftSource !== this.saveSnapshot() || this.jsonDirty) {
         // 等模型的时候中文改过了：这份镜像是照着旧版写的，用上去
         // 就是"改了画风却按旧描述生成"。
         this.executionDraft = null;
@@ -221,7 +231,7 @@ function scriptsPage() {
       this.executionDraftSource = "";
       // 记住这份镜像对应的是哪一版源文本：之后中文再动，保存就
       // 不能拿它去确认了。
-      this.executionApplied = this.sourceSignature();
+      this.executionApplied = this.saveSnapshot();
       this.executionState = "confirmed";
       this.sourceSnapshot = this.sourceSignature();
       this.okMessage = "英文镜像已换成新的：看一眼上面的差异，满意就按「💾 保存」。";
@@ -245,7 +255,8 @@ function scriptsPage() {
     saveDraft() {
       if (!this.model || !this.isDirty) return;
       const draft = {
-        model: { ...this.model, shots: this.buildShots() },
+        model: this.model, grouping: this.grouping, durations: this.shotDurations,
+        revision: this.loadedRevision, snapshot: this.saveSnapshot(),
         raw: this.jsonDirty ? this.rawText : null,
       };
       if (this.intakeLoaded && this.intake && this.intake.candidate) {
@@ -273,6 +284,10 @@ function scriptsPage() {
       if (!this.recoveredDraft) return;
       const draft = this.recoveredDraft.draft || this.recoveredDraft;
       this.recoveredDraft = null;
+      if (draft.revision && draft.revision !== this.loadedRevision) {
+        this.loadedRevision = draft.revision;
+        this.okMessage = "草稿来自旧版，请另存为新名称，避免覆盖新版。";
+      }
       let model = draft.model || draft;
       let raw = null;
       if (draft.raw) {
@@ -285,6 +300,10 @@ function scriptsPage() {
       this.tab = raw ? "json" : "edit";
       this.syncDerived();
       this.adoptGroupingFromShots();
+      if (!raw && draft.grouping && draft.durations) {
+        this.grouping = draft.grouping;
+        this.shotDurations = draft.durations;
+      }
       this.queueValidate();
     },
 
@@ -316,13 +335,18 @@ function scriptsPage() {
       return parts.join(" · ");
     },
 
-    async open(name) {
+    async open(name, restored = false) {
       if (this.saveBusy) return;
-      if (name !== this.selected && !this.confirmDiscard("切换剧本")) return;
+      if (!restored && !this.confirmDiscard("切换剧本")) return;
       this.chatOpen = false;
       this.intakeLoaded = false;
       this.intakeConfirmed = null;
+      const ticket = ++this.openSeq;
+      this.validateSeq++;
       this.selected = name;
+      this.loadedRevision = "";
+      this.model = this.cleaned = null;
+      this.jsonDirty = false;
       this.errors = []; this.warnings = []; this.warningDetails = [];
       this.okMessage = ""; this.warnOpen = false;
       this.draftOpen = false; this.draftNotes = [];
@@ -332,11 +356,15 @@ function scriptsPage() {
       this.executionApplied = "";
       this.changeNote = "";
       await this.loadVersions(name);
+      if (ticket !== this.openSeq) return;
       try {
         const data = await api.get(`/api/scripts/${encodeURIComponent(name)}`);
+        if (ticket !== this.openSeq) return;
+        this.loadedRevision = data.revision || "";
         this.model = normalizeStoryboardModel(data.json);
         this.cleaned = data.json;
         this.executionState = data.execution_state || "unknown";
+        if (data.execution_changes?.length) this.okMessage = "请在编辑页核对英文执行描述。变动项为" + data.execution_changes.join("、");
         this.rawText = ""; this.jsonDirty = false;
         this.tab = "preview";
         // 先把派生状态同步好再记基线：同步会补 execution 的键，如果基线
@@ -350,12 +378,13 @@ function scriptsPage() {
         // 上次没保存就关掉的改动，还在本地。
         const draft = this.readDraft(name);
         this.setBaseline();
-        if (draft && JSON.stringify(draft) !== this.baseline) {
+        if (draft && (draft.raw || draft.snapshot !== this.baseline)) {
           // 记下它是哪一份剧本的：丢弃时要用同一个键去删。
           this.recoveredDraft = { name, draft };
         }
         this.queueValidate();
       } catch (error) {
+        if (ticket !== this.openSeq) return;
         // 读不出来要说出来。这个面板在没有 model 的时候只显示一句
         // "从左侧选择一个剧本"，把错误写进 okMessage 等于没人看见。
         this.model = null;
@@ -368,6 +397,9 @@ function scriptsPage() {
       this.chatOpen = false;
       if (this.saveBusy) return;
       if (!this.confirmDiscard("新建剧本")) return;
+      this.openSeq++;
+      this.validateSeq++;
+      this.loadedRevision = "";
       this.intakeLoaded = false;
       this.intakeConfirmed = null;
       this.selected = "";
@@ -407,7 +439,7 @@ function scriptsPage() {
       this.executionDraft = null;
       this.executionApplied = "";
       const draft = this.readDraft();
-      if (draft && JSON.stringify(draft) !== this.baseline) {
+      if (draft && (draft.raw || draft.snapshot !== this.baseline)) {
         this.recoveredDraft = { name: this.selected || "new", draft };
       }
       this.queueValidate();
@@ -849,11 +881,14 @@ function scriptsPage() {
     async loadVersions(name) {
       this.versionInfo = { current: 0, items: [] };
       if (!name) return;
+      const ticket = this.openSeq;
       try {
         const data = await api.get(
           `/api/scripts/${encodeURIComponent(name)}/versions`);
+        if (ticket !== this.openSeq || name !== this.selected) return;
         this.versionInfo = { current: data.current || 0, items: data.items || [] };
       } catch (error) {
+        if (ticket !== this.openSeq) return;
         this.versionInfo = { current: 0, items: [] };
       }
     },
@@ -862,10 +897,12 @@ function scriptsPage() {
        你正在看的是旧版，不是库里那份。 */
     async openVersion(number) {
       if (!this.selected || this.drafting) return;
-      if (!this.confirmDiscard("打开旧版本")) return;
+      if (this.saveBusy || !this.confirmDiscard("打开旧版本")) return;
+      const ticket = ++this.openSeq, original = this.saveSnapshot();
       try {
         const data = await api.get(
           `/api/scripts/${encodeURIComponent(this.selected)}/versions/${number}`);
+        if (ticket !== this.openSeq || original !== this.saveSnapshot() || this.saveBusy) return;
         this.model = normalizeStoryboardModel(data.json);
         this.cleaned = data.json;
         this.rawText = ""; this.jsonDirty = false;
@@ -898,12 +935,15 @@ function scriptsPage() {
       if (!window.confirm(`把版本 ${number} 的内容恢复成当前版？\n\n`
         + `现在这一版不会被删掉：它会变成新的一版（版本 `
         + `${(this.versionInfo.current || 0) + 1}），历史只增不减。` + dirty)) return;
+      if (this.saveBusy) return;
+      const ticket = ++this.openSeq, original = this.saveSnapshot();
       try {
         const result = await api.post(
-          `/api/scripts/${encodeURIComponent(this.selected)}/versions/${number}/restore`);
+          `/api/scripts/${encodeURIComponent(this.selected)}/versions/${number}/restore`, {expected_revision:this.loadedRevision});
+        if (ticket !== this.openSeq || original !== this.saveSnapshot() || this.saveBusy) return;
         const from = number;
         const to = result.content_version;
-        await this.open(this.selected);
+        await this.open(this.selected, true);
         this.okMessage = `已把版本 ${from} 的内容存成版本 ${to}，现在是当前版。`;
       } catch (error) {
         this.errors = [error.message];
@@ -971,10 +1011,11 @@ function scriptsPage() {
     async persistScript(json, note, createOnly) {
       const body = {json, note};
       if (createOnly) body.on_exists = "create";
+      else body.expected_revision = this.loadedRevision;
       let response = await this.intakePost("/api/scripts", body);
       if (response.status === 409 && response.data.code === "exists") {
         if (!window.confirm(`${response.data.error}\n\n保存为该剧本的新版本？取消后可以修改名字另存。`)) return null;
-        response = await this.intakePost("/api/scripts", { ...body, on_exists: "replace" });
+        response = await this.intakePost("/api/scripts", { ...body, on_exists: "replace", expected_revision:response.data.revision });
       }
       if (response.status !== 200) throw new Error(response.data.error || "剧本保存失败");
       return response.data;
@@ -987,10 +1028,20 @@ function scriptsPage() {
       this.saveBusy = true;
       try {
         const json = this.buildPayload();
+        const sent = this.saveSnapshot();
         const result = await this.persistScript(json, this.changeNote || "手工修改",
           !previousName || json.name !== previousName);
         if (!result) return false;
         this.selected = result.name;
+        this.loadedRevision = result.revision;
+        if (result.execution_changes?.length) this.executionState = "changed";
+        if (sent !== this.saveSnapshot() || this.jsonDirty) {
+          this.baseline = sent;
+          this.okMessage = "已保存提交时的版本，后续修改尚未保存。";
+          this.saveDraft();
+          await this.loadVersions(this.selected);
+          return true;
+        }
         this.okMessage = `已保存：${result.name}（${result.status}）`;
         if (result.content_version) {
           this.okMessage += ` · 版本 ${result.content_version}`;
@@ -999,12 +1050,11 @@ function scriptsPage() {
         this.changeNote = "";
         this.markSaved(previousName);
         // 存的是新源文本；镜像是否已经跟上，只有用户知道。
-        if (this.executionState === "unknown") this.executionState = "changed";
         // 保存不等于确认镜像：源文本动了而英文没动，"过期"必须留着。
         // 只有这次会话里刚用"更新生成描述"换过镜像、而且换过之后
         // 中文一个字没动，才算已经跟上。
         if (this.executionApplied
-            && this.executionApplied === this.sourceSignature()) {
+            && this.executionApplied === sent) {
           this.executionApplied = "";
           await this.confirmExecution();
         } else if (this.executionApplied) {
@@ -1032,12 +1082,13 @@ function scriptsPage() {
         this.okMessage = "保存没成功：先处理上面的错误，再去制作。";
         return;
       }
+      if (this.isDirty) return;
       window.location.href = (this.model.version === 2 ? "/apply?script=" : "/video?script=")
         + encodeURIComponent(this.selected || "");
     },
 
     async remove() {
-      if (!this.selected) return;
+      if (!this.selected || this.saveBusy) return;
       // 读不出来的剧本删掉就没有备份了：整个文件夹都会被拿走，
       // 里面那份文件也没了。所以这一次的确认要说清楚。
       // 版本历史也在那个文件夹里：删剧本连同历史一起没。
@@ -1048,8 +1099,12 @@ function scriptsPage() {
           + "里面的文件也不会留下备份。" + history
         : `删除 ${this.selected}？` + history;
       if (!window.confirm(ask)) return;
+      const ticket = ++this.openSeq;
       try {
         await api.post(`/api/scripts/${encodeURIComponent(this.selected)}/delete`);
+        if (ticket !== this.openSeq) return;
+        this.loadedRevision = "";
+        this.validateSeq++;
         this.selected = ""; this.model = null; this.cleaned = null;
         this.rawText = ""; this.parseEvents = []; this.grouping = [];
         this.baseline = "";
@@ -1059,6 +1114,7 @@ function scriptsPage() {
         this.okMessage = "已删除";
         await this.load();
       } catch (error) {
+        if (ticket !== this.openSeq) return;
         this.okMessage = `删除失败：${error.message}`;
       }
     },

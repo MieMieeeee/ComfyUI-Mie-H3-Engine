@@ -743,7 +743,7 @@ def test_a_new_mirror_is_not_confirmed_against_a_moved_source(page, web):
     # 打开高级区，把执行镜像当成"刚换过"的样子：记下源文本指纹。
     page.evaluate("""() => {
         const app = Alpine.$data(document.querySelector('section[x-data]'));
-        app.executionApplied = app.sourceSignature();
+        app.executionApplied = app.saveSnapshot();
     }""")
     applied = page.evaluate(
         "() => Alpine.$data(document.querySelector('section[x-data]')).executionApplied")
@@ -1422,6 +1422,66 @@ def test_camera_cut_revision_uses_reading_numbers_and_chinese(page):
     button(page,"采纳修改").click()
     page.locator(".script-chat-preview summary",has_text="镜头调度").click()
     page.locator(".script-chat-preview").get_by_text(cue,exact=True).wait_for()
+
+
+def test_editor_ignores_late_load_and_keeps_post_save_typing(page):
+    path = pathlib.Path(__file__).resolve().parents[1] / "webapp/examples/red_bean.application.json"
+    asset = json.loads(path.read_text(encoding="utf8"))["script"]
+    for name in ["race-A", "race-B"]:
+        reply = page.request.post(BASE + "/api/scripts", data={"json":dict(asset, name=name)})
+        assert reply.ok, reply.text()
+    page.set_default_timeout(8000)
+    page.goto(BASE + "/scripts", wait_until="networkidle")
+    delayed = []
+    page.route("**/api/scripts/race-A", lambda route: delayed.append(route))
+    with page.expect_request("**/api/scripts/race-A"):
+        row_named(page, "race-A").click()
+    row_named(page, "race-B").click()
+    button(page, "✏️ 编辑").click()
+    editor = page.get_by_placeholder("剧本名字")
+    assert editor.input_value() == "race-B"
+    editor.fill("race-typed")
+    delayed.pop().continue_()
+    page.wait_for_load_state("networkidle")
+    assert editor.input_value() == "race-typed"
+
+    page.route("**/api/scripts", lambda route: delayed.append(route)
+               if route.request.method == "POST" else route.continue_())
+    with page.expect_request(lambda r:r.url.endswith("/api/scripts") and r.method=="POST"):
+        page.get_by_role("button", name="💾 保存", exact=True).click()
+    editor.fill("race-next")
+    with page.expect_response(lambda r:r.url.endswith("/api/scripts") and r.request.method=="POST") as saved:
+        delayed.pop().continue_()
+    assert saved.value.ok and saved.value.json()["name"] == "race-typed"
+    page.get_by_text("后续修改尚未保存", exact=False).first.wait_for()
+    assert editor.input_value() == "race-next"
+    assert not page.locator(".split-detail a", has_text="应用剧本").is_visible()
+    page.wait_for_function("() => JSON.parse(localStorage.getItem('mie-script-draft:race-typed'))?.model.name==='race-next'")
+
+
+def test_split_only_restores_and_applies_saved_shots(page):
+    path = pathlib.Path(__file__).resolve().parents[1] / "webapp/examples/red_bean.application.json"
+    asset = json.loads(path.read_text(encoding="utf8"))["script"]
+    asset["name"] = "split-only"
+    response = page.request.post(BASE + "/api/scripts", data={"json":asset})
+    assert response.ok, response.text()
+    page.set_default_timeout(8000)
+    page.goto(BASE + "/scripts?script=split-only", wait_until="networkidle")
+    button(page, "✏️ 编辑").click()
+    visible(page, ".event-split").first.click()
+    page.locator(".split-detail .badge", has_text="未保存").first.wait_for()
+    assert not page.locator(".split-detail a", has_text="应用剧本").is_visible()
+    page.wait_for_function("() => localStorage.getItem('mie-script-draft:split-only')")
+    page.reload(wait_until="networkidle")
+    button(page, "↩ 恢复草稿").click()
+    playwright_api.expect(visible(page, ".shot-card")).to_have_count(6)
+    with page.expect_response(lambda r: r.url.endswith("/api/scripts") and r.request.method=="POST") as saved:
+        page.get_by_role("button", name="💾 保存", exact=True).click()
+    assert saved.value.ok, saved.value.text()
+    page.locator(".split-detail a", has_text="应用剧本").wait_for()
+    applied = page.request.get(BASE + "/api/script-applications/split-only?title=demo")
+    assert applied.ok, applied.text()
+    assert len(applied.json()["script"]["shots"]) == 6
 
 
 def test_script_application_from_saved_pie(page):

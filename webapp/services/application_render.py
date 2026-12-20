@@ -92,6 +92,8 @@ def graph_for(document, name, info, seed=WEB_SEED, *, quality="preview", take_id
 def submit(name, title, data):
     with runner._submit_lock:
         draft = applications.application(name, title)
+        if draft.get("execution_changes"):
+            raise applications.Conflict("剧本有改动，请先核对英文执行描述。变动项为" + "、".join(draft["execution_changes"]))
         if not draft["confirmed"] or any(data.get(k)!=draft[k] for k in ("revision","board_hash","input_hash")):
             raise applications.Conflict("剧本、素材或方案已变动，请刷新后核对。")
         document = applications.handoff(draft)

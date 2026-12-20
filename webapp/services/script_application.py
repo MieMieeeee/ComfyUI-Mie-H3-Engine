@@ -704,7 +704,8 @@ def _preview_plan(draft):
 def application(name, title, request=None):
     """Save deltas against an immutable script version. Never trust client job/result fields."""
     from webapp.services import application_media, visual_options
-    script = library.get_storyboard(name)["json"]
+    record = library.get_storyboard(name)
+    script = record["json"]
     draft = describe(script)
     path = _path(draft["board_hash"], title)
     with _LOCK:
@@ -716,6 +717,7 @@ def application(name, title, request=None):
         legacy_groups = bool(saved) and "sampling_groups" not in saved
         if legacy_groups:
             draft = describe(script, legacy_groups=True)
+        draft["execution_changes"] = record.get("execution_changes", [])
         groups = [a["shot_ids"] for a in draft["acts"]]
         if saved.get("sampling_groups", groups) != groups:
             raise Conflict("采样分组已变化，请新建制作方案后核对分镜。")
@@ -747,6 +749,8 @@ def application(name, title, request=None):
                 raise ValueError("制作方案需要对象")
             if request.get("board_hash") != draft["board_hash"] or request.get("revision") != revision:
                 raise Conflict("剧本或方案已更新，请重新打开核对")
+            if draft["execution_changes"] and request.get("action") == "confirm":
+                raise ValueError("请先回到剧本更新或核对英文执行描述。变动项为" + "、".join(draft["execution_changes"]))
             changes = request.get("changes", {})
             # Compare the saved selections against disk before applying local edits.
             # Also require the hash on older clients if they use library assets.
@@ -857,7 +861,7 @@ def application(name, title, request=None):
                     image_reviews=selections(draft.get("preflight", {}), reviews),
                     identities=_identities(draft),
                     profile_gaps=profile_gaps(draft),
-                    revision=revision, confirmed=bool(draft.get("preflight"))
+                    revision=revision, confirmed=not draft["execution_changes"] and bool(draft.get("preflight"))
                     and saved.get("accepted_review") == draft["preflight"]["review_id"]
                     and saved.get("confirmed") == handoff(draft)
                     and saved.get("input_hash", draft["input_hash"]) == draft["input_hash"]

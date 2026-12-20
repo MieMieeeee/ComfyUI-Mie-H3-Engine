@@ -46,6 +46,9 @@ def test_a_job_comfyui_has_forgotten_is_not_running(clean_jobs, monkeypatch):
                         lambda name, index=None: [])
 
     job = runner.job("job-1")
+    assert job["status"] != "interrupted" and job["missing_since"]
+    runner._jobs["job-1"]["missing_since"] -= 11
+    job = runner.job("job-1")
     assert job["status"] == "interrupted"
     assert job["error"], "a dead job must say why"
 
@@ -177,6 +180,21 @@ def test_the_page_shows_a_dead_job_as_an_error(clean_jobs, client, monkeypatch):
     monkeypatch.setattr(runner.comfy, "collect_artifacts",
                         lambda name, index=None: [])
 
+    runner._jobs["job-1"]["missing_since"] = 1
     payload = client.get("/api/render/jobs").get_json()
     job = next(j for j in payload["items"] if j["job_id"] == "job-1")
     assert job["status"] == "interrupted"
+
+
+def test_late_history_recovers_take_after_restart(clean_jobs, monkeypatch):
+    runner._jobs["job-1"] = _record(status="interrupted", missing_since=1,
+                                   params=dict(backend="segment-v1", quality="preview"))
+    runner._save_jobs()
+    runner._jobs.clear()
+    runner._restore_jobs()
+    monkeypatch.setattr(runner.comfy, "collect_artifacts", lambda *args: [])
+    monkeypatch.setattr(runner.comfy, "history", lambda _: {
+        "status": {"status_str": "success"}, "outputs": {"53": {"text": ["take-id"]}}})
+    job = runner.job("job-1")
+    assert job["status"] == "success" and not job.get("missing_since")
+    assert runner._load_jobs()["job-1"]["params"]["first_take"] == "take-id"

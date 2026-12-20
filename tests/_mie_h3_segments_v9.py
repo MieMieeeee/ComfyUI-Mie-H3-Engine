@@ -161,6 +161,8 @@ def exercise_web():
     doc["acts"][3]["drift_control"] = "anchor"
     doc["acts"][0]["seed"], doc["acts"][4]["seed"] = 1000, 1004
     node_info = dict.fromkeys(reg, {}) | info
+    for name in ("MieH3TelaScriptApplication", "MieH3SegmentFirstPass", "MieH3SegmentSecondPass"):
+        node_info[name] = {"input": reg[name].INPUT_TYPES(), "description": reg[name].DESCRIPTION}
     def web(quality, take=None):
         g = graph_for(doc,"test",node_info,quality=quality,take_id=take)
         if not take:
@@ -188,7 +190,7 @@ with (tempfile.TemporaryDirectory() as tmp,
       patch.object(folder_paths, "get_output_directory", return_value=restore_dir or tmp),
       patch.object(module, "sample_h3", sample),
       patch.object(module, "audio_continuation_path", return_value="replay"),
-      patch.object(module, "silent_history", lambda n, vae: torch.zeros(1,32,2,n*5//3), create=True),
+      patch.object(module, "silent_history", lambda n, vae, cache=None: torch.zeros(1,32,2,n*5//3), create=True),
       patch.object(reg["VAELoader"], "load_vae", lambda self, vae_name: (Decoder(),)),
       patch.object(reg["LatentUpscaleModelLoader"], "execute",
                    classmethod(lambda cls, model_name: io.NodeOutput(SimpleNamespace(model=torch.nn.Identity())))),

@@ -1224,7 +1224,7 @@ def test_editing_the_source_after_the_confirmation_makes_it_stale(client):
     assert saved.get("name"), saved
     name = saved["name"]
 
-    confirmed = client.post("/api/scripts/%s/confirm_execution" % name)
+    confirmed = client.post("/api/scripts/%s/confirm_execution" % name, json={"expected_revision": saved["revision"]})
     assert confirmed.status_code == 200, confirmed.get_json()
     state = client.get("/api/scripts/%s" % name).get_json()
     assert state["execution_state"] == "confirmed", state["execution_state"]
@@ -1245,7 +1245,7 @@ def test_saving_alone_does_not_confirm_the_mirror(client):
     saved = client.post("/api/scripts", json={"json": script}).get_json()
     assert saved.get("name"), saved
     name = saved["name"]
-    client.post("/api/scripts/%s/confirm_execution" % name)
+    client.post("/api/scripts/%s/confirm_execution" % name, json={"expected_revision": saved["revision"]})
 
     moved = json.loads(json.dumps(script))
     moved["look"] = "又改了"

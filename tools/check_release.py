@@ -14,10 +14,15 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# These integration runs require installed V9, Tela and an external asset library.
+V9_INTEGRATION = {"_mie_h3_segments_v9.py", "_mie_tela_v9_offline.py"}
+
+
 def discover(root):
     return sorted(path for path in (root / "tests").iterdir()
                   if path.name.startswith("_") and path.suffix in (".py", ".mjs")
-                  and "browser" not in path.name and path.name != "_mock_harness.py")
+                  and "browser" not in path.name and path.name != "_mock_harness.py"
+                  and path.name not in V9_INTEGRATION)
 
 
 def run(path, env, timeout):
@@ -49,6 +54,7 @@ def main(argv=None):
     if env.get("COMFYUI_PATH") and not (Path(env["COMFYUI_PATH"]) / "comfy/options.py").is_file():
         parser.error("COMFYUI_PATH/--comfy-root must point to a ComfyUI checkout")
     paths = discover(ROOT)
+    print("Separate V9 integration scripts:", ", ".join(sorted(V9_INTEGRATION)), flush=True)
     failures = []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for name, code, output in pool.map(lambda path: run(path, env, args.timeout), paths):

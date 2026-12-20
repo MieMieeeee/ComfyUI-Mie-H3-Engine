@@ -45,6 +45,15 @@ function scriptApplication() {
     playback:null, playing:false, job:null, jobTimer:null, checking:false, watchId:0,
     videoTimer:null, videoAttempt:0, videoState:"", videoVersion:0,
     cuts:{}, seeds:{}, quality:"preview", visualStyle:"", videoSize:"960x544",
+    get outputMemory(){
+      const report=this.preflight;
+      if(!report?.decode) return "";
+      const [w,h]=this.videoSize.split("x").map(Number);
+      const bytes=w*h*3*4*(this.quality==="standard"?4:1);
+      const gib=frames=>(frames*bytes/2**30).toFixed(1);
+      const peak=report.decode.largest_run_frames;
+      return "整片 RGB 约 "+gib(report.delivered_frames)+" GiB，最长连续解码 "+peak+" 帧（约 "+gib(peak)+" GiB）。按 float32 估算，两者可能共用内存，未计模型和编码开销。";
+    },
     get previewSize(){return this.videoSize.replace("x"," × ")},
     get finalSize(){return this.videoSize.split("x").map(n=>2*Number(n)).join(" × ")},
     transitions:{hard_cut:"硬切",video_only:"画面续接",audio_only:"声音续接",audio_video:"音画续接"},

@@ -57,7 +57,7 @@ def test_the_script_endpoint_says_whether_the_mirror_is_stale(client):
     client.post("/api/scripts", json={"json": json.dumps(SCRIPT)})
     body = client.get("/api/scripts/%E6%B5%8B%E8%AF%95%E5%89%A7%E6%9C%AC").get_json()
     assert body["execution_state"] == "unknown"
-    client.post("/api/scripts/%E6%B5%8B%E8%AF%95%E5%89%A7%E6%9C%AC/confirm_execution")
+    client.post("/api/scripts/%E6%B5%8B%E8%AF%95%E5%89%A7%E6%9C%AC/confirm_execution", json={"expected_revision": body["revision"]})
     body = client.get("/api/scripts/%E6%B5%8B%E8%AF%95%E5%89%A7%E6%9C%AC").get_json()
     assert body["execution_state"] == "confirmed"
     assert body["source_hash"]
