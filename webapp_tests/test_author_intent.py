@@ -308,6 +308,81 @@ def test_net_floor_does_not_shorten_other_shots():
     assert board["target_duration_seconds"] == pytest.approx(350 / 24)
 
 
+def test_auto_budget_counts_parallel_events_once_with_pauses_and_delivery():
+    data = dict(events=[dict(type="action"), dict(type="dialogue", text="好。", during={"text":"微笑"}),
+                        dict(type="dialogue", text="是。")],
+                event_beats={"event_001":"a","event_002":"a","event_003":"b"},
+                beat_pauses={"a":2}, thought_staging={"event_003":{"performance":"抬眼"}})
+    # Two 1.2 s beats and one 2 s pause, snapped up once.
+    assert director.initial_duration(data) == pytest.approx(107/24)
+    data["event_beats"].clear()
+    data["beat_pauses"].clear()
+    assert director.initial_duration(data) == pytest.approx(90/24)
+
+
+@pytest.mark.parametrize("sizes,parallel,expected", [
+    ([0,11,16,0,5,7,4,0,12], False, 362),
+    ([12,5,0,2,16,1,0,12,0], True, 328),
+])
+def test_auto_budget_does_not_force_an_extra_sample(sizes,parallel,expected):
+    rows=[dict(type="dialogue",text="字"*n) if n else dict(type="action") for n in sizes]
+    data=dict(events=rows, event_beats={"event_007":"b","event_008":"b"} if parallel else {})
+    assert director.initial_duration(data)*24 == pytest.approx(expected)
+    shot=dict(duration_seconds=447/24,events=[dict(e,id=f"event_{i:03d}") for i,e in enumerate(rows,1)])
+    board=dict(timing_mode="net_v1",event_beats=data["event_beats"],shots=[shot],target_duration_seconds=447/24)
+    director.fit_initial_budget(board)
+    assert board["target_duration_seconds"]*24 == pytest.approx(expected)
+
+
+def test_auto_budget_does_not_hide_overload_or_change_locked_length():
+    data=dict(events=[dict(type="dialogue",text="字"*46)]*2)
+    assert director.initial_duration(data)*24 > 362
+    shot=dict(duration_seconds=430/24,events=[dict(e,id=str(i)) for i,e in enumerate(data["events"])])
+    board=dict(timing_mode="net_v1",shots=[shot],target_duration_seconds=430/24)
+    assert director.fit_initial_budget(board)
+    assert shot["duration_seconds"]*24 == pytest.approx(430)
+    shot["events"].pop()
+    director.fit_initial_budget(board,fixed=True)
+    assert shot["duration_seconds"]*24 == pytest.approx(430)
+
+
+def test_outline_api_uses_beats_unless_the_author_sets_duration(client, monkeypatch):
+    from webapp.services import story_outline, autodraft
+    def inputs(_):
+        return dict(author_intent={"directives":[]}, events=[
+            dict(type="action"), dict(type="dialogue",text="好。")],
+            event_beats={"event_001":"x","event_002":"x"}, beat_pauses={"x":1})
+    monkeypatch.setattr(story_outline, "board_inputs", inputs)
+    monkeypatch.setattr(autodraft, "storyboard_script", lambda **kwargs: kwargs)
+    request = dict(mode="outline", outline={})
+    auto = client.post("/api/scripts/auto", json=request).get_json()
+    assert not auto["fixed_duration"]
+    assert auto["target_duration_seconds"] == pytest.approx(56 / 24)
+    fixed = client.post("/api/scripts/auto", json=dict(request, target_duration_seconds=18)).get_json()
+    assert fixed["fixed_duration"] and fixed["target_duration_seconds"] == 18
+
+
+@pytest.mark.parametrize("mode,h", [("hard_cut",0), ("video_only",22), ("audio_video",39)])
+def test_automatic_budget_accounts_for_history_once(mode, h):
+    a = dict(duration_seconds=124/24, events=[dict(type="action", id="a")])
+    b = dict(duration_seconds=(430-h)/24, connection=dict(mode=mode),
+             events=[dict(type="dialogue", text="字"*33, id=k) for k in ("b","c")])
+    board = dict(timing_mode="net_v1", shots=[a,b],target_duration_seconds=(554-h)/24)
+    director.fit_initial_budget(board)
+    # The midpoint is 14.65 s. Only the two continuations hit the raw limit.
+    raw = 362 if h else 345
+    assert b["duration_seconds"] * 24 + h == pytest.approx(raw)
+    assert director.contract.allocate_frames(board) == [124, raw-h]
+
+
+def test_single_speech_cap_stays_valid_if_normal_speed_does_not_fit():
+    event = dict(type="dialogue", id="a", text="字"*50)
+    t = director.initial_duration(dict(events=[event]))
+    board = dict(timing_mode="net_v1", shots=[dict(duration_seconds=t, events=[event])], target_duration_seconds=t)
+    assert director.fit_initial_budget(board)
+    assert director.contract.allocate_frames(board) == [round(t*24)]
+
+
 def test_fixed_duration_not_overridden():
     board = {
         "timing_mode": "net_v1",

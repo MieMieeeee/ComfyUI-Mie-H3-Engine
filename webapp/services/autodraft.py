@@ -647,11 +647,27 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
         material_context += "\n已确认的心声画面及返回现实的安排（对应事件 ID）：" + json.dumps(thought_staging, ensure_ascii=False)
     if event_beats:
         material_context += "\n节拍映射如下。相同节拍内的事件同时发生，不能拆镜或在中间切换景别。" + json.dumps(event_beats)
+    if author_intent and not fixed_duration and not shot_count:
+        from tela_production.preflight import pacing
+        from tela_production.reference_prompt import MAX_SAMPLE_FRAMES
+        timeline = dict(timing_mode="net_v1", event_beats=event_beats or {},
+                        beat_pauses=beat_pauses or {}, thought_staging=thought_staging or {})
+        rows = [dict(row, id=e["id"]) for row, e in zip(events, confirmed, strict=True)]
+        timing = pacing(timeline, [{"events": rows}], target_duration_seconds)
+        limit = MAX_SAMPLE_FRAMES / 24
+        if timing["estimated_seconds"] > limit:
+            planner_rules += (f"\n单段含续接历史最多建议 {limit:.2f} 秒。按下面的逐拍常规估时，在完整节拍间的自然停顿"
+                              "分成尽量少的采样段。不要截断持续动作或用镜内切点代替分段。")
+            material_context += "\n逐拍秒数（已含停顿）：" + json.dumps(
+                [[b["event_ids"], b["seconds"]] for b in timing["beats"]])
+        else:
+            planner_rules += "\n整段时长已按节拍核算。同一连续场景优先一段完成，保留作者要求的分幕和切点。"
     if action_participants:
         planner_rules += "\n同一条多人动作在一个连续画面同步执行。画外旁白覆盖同一地点的动作，保持同镜，换地点再切镜。"
     if event_beats:
         planner_rules += ("\n只翻译每个动作本身。每个地点保持在同镜直到换场或需要超过时长上限。不要自行添加定格、"
-                          "停留、沉默、口型管理等拍摄指令。无旁白时不需要安排听者闭嘴。仅在对应场景写布景、机位和灯光，不把地点混入全局风格。")
+                          "停留、沉默、口型管理等拍摄指令。无旁白时不需要安排听者闭嘴。execution.setting 只写空间关系和站位，"
+                          "灯光单独放 light 和 execution.light，地点留在对应场景。")
     if any(r.get("presence") == "off_screen" for r in roles):
         planner_rules += "\n同一地点同时发生的画外发言和画内反应保留在同一生成镜头，按事件顺序标清每个反应对应的语句。"
     if author_intent:

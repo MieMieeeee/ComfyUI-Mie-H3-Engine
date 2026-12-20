@@ -228,32 +228,70 @@ def apply(base, plan, target=""):
         raise ValueError("拍法没有变化，请指定新的连接方式、景别、切点或时长。")
     return result
 
+def _budget(shot, board, history_frames):
+    """Net frames. Keep speech headroom only where the normal performance fits."""
+    from mie_craft.script.beats import grid
+    from tela_production.reference_prompt import MAX_SAMPLE_FRAMES
+    normal = review_estimate(shot, asset=board)
+    slow = review_estimate(shot, asset=board, rate=4.)
+    needed = grid(max(1, normal), history_frames)
+    preferred = grid((normal + slow) / 2, history_frames, nearest=True)
+    limit = MAX_SAMPLE_FRAMES - history_frames
+    if needed <= limit:
+        preferred = min(preferred, limit)
+    return needed, max(needed, preferred)
+
+
+def initial_duration(confirmed):
+    """Budget the confirmed outline before Craft assigns shots and event IDs."""
+    events = [dict(e, id=f"event_{i:03d}") for i, e in enumerate(confirmed["events"], 1)]
+    shot = {"events": events}
+    board = dict(confirmed, timing_mode="net_v1")
+    _, frames = _budget(shot, board, 0)
+    # The planner validates a lone line before attaching the approved beats.
+    # Its two-grid slack cap must not reject this provisional header.
+    if len(events) == 1 and events[0]["type"] == "dialogue":
+        from mie_craft.script.beats import grid
+        frames = min(frames, grid(max(1, contract.estimate_shot_seconds(shot)), 0) + 2 * 17)
+    return min(600, frames / 24)
+
+
 def fit_initial_budget(board, *, fixed=False):
-    """Only expand an automatic net timeline. Leave authored timing alone."""
-    from mie_craft.script.beats import grid, history
+    """Recheck the actual shots, including history. Never truncate a full beat."""
+    from mie_craft.script.beats import history
     from tela_production.reference_prompt import MAX_SAMPLE_FRAMES
     if board.get("timing_mode") != "net_v1":
         return []
-    notes=[]
-    durations=[]
-    for i,shot in enumerate(board["shots"]):
-        seconds=shot["duration_seconds"]
-        h=history(shot,i)
-        frames=grid(max(1,review_estimate(shot,asset=board)),h)
-        if frames>seconds*24+1e-7:
-            if fixed or frames+h>MAX_SAMPLE_FRAMES:
-                reason="总时长已指定" if fixed else "超过单段推荐上限"
-                notes.append(f"第 {i+1} 镜表演预计需 {frames/24:.2f} 秒，{reason}，请核对节拍或拆镜。")
-            else:
-                seconds=frames/24
+    notes = []
+    durations = []
+    for i, shot in enumerate(board["shots"]):
+        seconds = shot["duration_seconds"]
+        h = history(shot, i)
+        frames, preferred = _budget(shot, board, h)
+        if frames + h > MAX_SAMPLE_FRAMES:
+            notes.append(f"第 {i+1} 镜表演预计需 {frames/24:.2f} 秒，超过单段推荐上限，请核对节拍或拆镜。")
+        elif fixed:
+            if frames > seconds * 24 + 1e-7:
+                notes.append(f"第 {i+1} 镜表演预计需 {frames/24:.2f} 秒，总时长已指定，请核对节拍或拆镜。")
+        elif seconds * 24 + h > MAX_SAMPLE_FRAMES + 1e-7:
+            seconds = preferred / 24
+        elif frames > seconds * 24 + 1e-7:
+            seconds = frames / 24
         durations.append(seconds)
-    if not fixed and any(v>s["duration_seconds"] for v,s in zip(durations,board["shots"],strict=True)):
-        if sum(durations)>600:
+    if not fixed and durations != [s["duration_seconds"] for s in board["shots"]]:
+        if sum(durations) > 600:
             return [*notes,"补足节拍后超过全片时长上限，请拆分剧本。"]
-        for shot,seconds in zip(board["shots"],durations,strict=True):
-            shot["duration_seconds"]=seconds
-        board["target_duration_seconds"]=sum(durations)
+        shots = [dict(s, duration_seconds=t) for s, t in zip(board["shots"], durations, strict=True)]
+        try:
+            # A single dialogue shot can have a tighter cap than the model limit.
+            contract.allocate_frames(dict(board, shots=shots, target_duration_seconds=sum(durations)))
+        except ValueError:
+            return [*notes, "按表演估时调整后无法分配帧数，已保留原分镜，请核对时长或拆镜。"]
+        for shot, seconds in zip(board["shots"], durations, strict=True):
+            shot["duration_seconds"] = seconds
+        board["target_duration_seconds"] = sum(durations)
     return notes
+
 
 def bind_cuts(board, cut_before):
     """Materialize author-approved event boundaries, even in one location."""

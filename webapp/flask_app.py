@@ -804,7 +804,7 @@ def create_app() -> Flask:
                 return jsonify(revise(data.get("base_asset"),data["discussion"]))
             if mode == "outline":
                 from webapp.services.story_outline import board_inputs
-                from mie_craft.script.contract import estimate_shot_seconds
+                from webapp.services.director import initial_duration
                 confirmed = board_inputs(data.get("outline"))
                 notes = data.get("connection_notes")
                 if isinstance(notes, str) and notes.strip():
@@ -814,9 +814,7 @@ def create_app() -> Flask:
                 if "author_intent" in confirmed:
                     confirmed["fixed_duration"] = bool(duration)
                 if not duration:
-                    duration = min(600, round(sum(max(1.75, estimate_shot_seconds(
-                        {"events": [event]}, rate=5.5, beat_seconds=1.2, travel_seconds=2))
-                        for event in confirmed["events"]), 1))
+                    duration = initial_duration(confirmed)
                 return jsonify(autodraft.storyboard_script(
                     **confirmed, name=data.get("name") or "新剧本",
                     shot_count=int(data.get("shot_count") or 0),
