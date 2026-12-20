@@ -204,3 +204,127 @@ def test_camera_rejects_out_of_scope_and_unusable_plans(monkeypatch, plan):
     assert not result["plan"] and result["warning"] and result["checks"]
     assert len(seen) == 3
     assert board == phone_call()
+
+
+def moved_action():
+    old = story()
+    current = deepcopy(old)
+    current["events"][:0] = [
+        dict(actor="甲", type="action", text="停在门前"),
+        dict(actor="甲", type="thought", text="要进去吗？", staging=dict(
+            mode="fantasy", scene="空房间", scene_en="An empty room.",
+            performance="抬头", performance_en="Character 1 looks up.",
+            resume="回到门前", resume_en="Back at the door."))]
+    history = [dict(role="user", content="在门口转身"), dict(role="assistant", outline=old),
+               dict(role="user", content="在第1幕的第1条前面加一段心声"), dict(role="assistant", outline=current)]
+    return current, history
+
+
+@pytest.mark.parametrize("order", [{}, dict(anchor_event=1, relation="before"),
+                                  dict(anchor_event=3, relation="before")])
+def test_stale_order_finding_rechecked_against_moved_action(monkeypatch, order):
+    current, history = moved_action()
+    base = dict(status="ok", turn=1, event=3, evidence="转身", note="保留")
+    false = dict(status="issue", turn=2, event=2, evidence="加一段心声",
+                 note="站在门前出现在心声之前", fix="把心声移到原第1条前", **order)
+    fixed = dict(status="ok", turn=2, event=2, evidence="加一段心声", note="心声已在转身之前")
+    seen = responses(monkeypatch, dict(checks=[base, false]), dict(checks=[base, fixed]))
+    result = review.story(current, history)
+    assert len(seen) == 2
+    move = seen[0]["作者要求"][1]["条目移位"]
+    assert move["当前事件"] == 3 and "第3幕第1条" in move["现位置"] and "转身" in move["原位置"]
+    assert "要进去吗" in move["当前上一条"]
+    assert [c["status"] for c in result["checks"]] == ["ok","ok"]
+    assert "停在门前" not in str(seen[0]["作者要求"][1]["依据"])
+
+
+@pytest.mark.parametrize("problem", ["", "wrong_actor", "missing", "duplicate", "same_source"])
+def test_new_quote_before_an_older_line_keeps_source_checks(monkeypatch, problem):
+    current, history = moved_action()
+    original = dict(id="l1", speaker="甲", text="我来吧。")
+    added = dict(id="l2", speaker="甲", text="要进去吗？")
+    history[0]["content"] += "，我来吧。"
+    history[1]["outline"]["intent"] = dict(lines=[original], directives=[])
+    history[2]["content"] += "，要进去吗？"
+    current["intent"] = dict(lines=[original, added], directives=[])
+    if problem == "wrong_actor":
+        added["speaker"] = "乙"
+    elif problem == "missing":
+        current["events"][1]["text"] = "别过去。"
+    elif problem == "duplicate":
+        current["events"].append(dict(actor="甲", type="dialogue", text=added["text"]))
+    elif problem == "same_source":
+        history[0]["content"] += added["text"]
+        history[1]["outline"]["intent"]["lines"].append(added)
+    checks = [dict(status="ok", turn=1, event=3, evidence="转身", note="保留"),
+              dict(status="ok", turn=2, event=2, evidence="加一段心声", note="心声在转身前")]
+    responses(monkeypatch, dict(checks=checks))
+    result = review.story(current, history)
+    note = result["speech"][1]["note"]
+    expected = {"wrong_actor":"发言人", "missing":"未找到", "duplicate":"次数", "same_source":"顺序"}
+    if problem:
+        assert expected[problem] in note
+        assert any(c["status"] in ("ask", "issue") for c in result["checks"])
+    else:
+        assert not note
+        assert all(c["status"] == "ok" for c in result["checks"])
+
+
+def test_relocating_a_previous_turns_quote_does_not_pin_it_to_the_end(monkeypatch):
+    current, history = moved_action()
+    old = history[1]["outline"]
+    history[0]["content"] += "，我来吧。"
+    old["intent"] = dict(lines=[dict(id="l1", speaker="甲", text="我来吧。")], directives=[])
+    interim = deepcopy(old)
+    interim["events"].append(dict(actor="甲", type="dialogue", text="要进去吗？"))
+    interim["intent"]["lines"].append(dict(id="l2", speaker="甲", text="要进去吗？"))
+    current["intent"] = deepcopy(interim["intent"])
+    history[2:2] = [dict(role="user", content="加一句要进去吗？"), dict(role="assistant", outline=interim)]
+    checks = [dict(status="ok", turn=1, event=3, evidence="转身", note="保留"),
+              dict(status="superseded", turn=2, event=2, evidence="要进去吗？", note="改为心声"),
+              dict(status="ok", turn=3, event=2, evidence="加一段心声", note="心声已在转身前")]
+    seen = responses(monkeypatch, dict(checks=checks))
+    result = review.story(current, history)
+    assert seen[0]["作者要求"][-1]["条目移位"]["当前事件"] == 3
+    assert [r["event"] for r in result["speech"]] == [4, 2]
+    assert [c["status"] for c in result["checks"]] == ["ok", "superseded", "ok"]
+
+
+def test_repeated_stale_advice_cannot_pass_or_mutate_the_draft(monkeypatch):
+    current, history = moved_action()
+    before = deepcopy(current)
+    checks = [dict(status="ok", turn=1, event=3, evidence="转身", note="保留"),
+              dict(status="issue", turn=2, event=2, evidence="加一段心声", note="顺序不对",
+                   fix="把心声移到原第1条前", anchor_event=3, relation="before")]
+    seen = responses(monkeypatch, dict(checks=checks))
+    with pytest.raises(review.ReviewIncomplete):
+        review.story(current, history)
+    assert len(seen) == 3
+    assert current == before
+
+
+@pytest.mark.parametrize("relation", ["after", "other"])
+def test_real_order_or_content_problem_is_still_reported(monkeypatch, relation):
+    current, history = moved_action()
+    history[2]["content"] = "在第1幕第1条后面加一段心声，演得紧张些"
+    checks = [dict(status="ok", turn=1, event=3, evidence="转身", note="保留"),
+              dict(status="issue", turn=2, event=2, evidence="加一段心声", note="仍需修改",
+                   fix="调整", anchor_event=3, relation=relation)]
+    seen = responses(monkeypatch, dict(checks=checks))
+    assert review.story(current, history)["checks"][1]["status"] == "issue"
+    assert len(seen) == 1
+
+
+def test_never_guess_an_edited_or_duplicate_row():
+    from webapp.services.material import row_guide
+    from webapp.services.story_outline import _reading_refs
+    current, history = moved_action()
+    old = _reading_refs(history[1]["outline"])
+    rows = _reading_refs(current)
+    text = history[2]["content"]
+    assert "条目移位" in row_guide(text, old, rows)
+    assert "条目移位" not in row_guide(text, old, rows + [rows[-2]])
+    assert "条目移位" not in row_guide(text, old, old)
+    assert "条目移位" not in row_guide("第1条到第2条", old, rows)
+    assert "条目移位" not in row_guide(text, old, [dict(r, 内容="慢慢转身") for r in rows])
+    assert "条目移位" not in row_guide(text, old, [dict(r, 人物="乙") for r in rows])

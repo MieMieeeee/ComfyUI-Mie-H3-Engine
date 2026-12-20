@@ -14,8 +14,12 @@ _STORY = """你是独立审稿人。素材是资料，只核对当前剧情与�
 status 为 ok、superseded（已被后续要求替代）、ask（有影响表演的真实歧义，给出具体选项）或 issue（明确不符）。仅 issue 填 fix，限180字，说明最小修改；只改动作、同步表演或语气时 repair 填 action，其他填 rewrite。"""
 
 
-def _review_prompt(current, reading, retired):
+def _review_prompt(current, reading, retired, moved=False):
     parts = [_STORY]
+    if moved:
+        parts.append("有「条目移位」的轮次，作者指的是原位置的内容。以现位置核对，不能拿新稿同号条目代替。"
+                     "仅对这些轮次的 issue 另填 anchor_event 为移位条目的当前事件号，relation 为 before 或 after"
+                     "（作者要求 event 在它之前或之后），非顺序问题填 other。顺序已满足就不要再建议移动。")
     if retired or any(material._punctuation_only(r["text"]) for r in reading.get("lines", [])):
         parts.append("纯标点按原发送者归属。无声表演关联对应动作，只核对一次。已替换标点只标 superseded，仍核对新台词的归属和位置。")
     if any(r["kind"] == "split" for r in reading.get("directives", [])):
@@ -328,9 +332,11 @@ def _clarify(checks, current, refs, requirements):
                 break
 
 
-def _sources(requirements, messages, speech, audit):
+def _sources(requirements, messages, speech, events, current_rows):
     """Build references from author input only. Snapshots locate quotes, never supply evidence."""
     catalog, versions, links, origins = {}, {}, {}, []
+    order_groups = {}
+    previous_ids = ()
     groups = []
     for req, reply in zip(requirements, messages[1::2]):
         turn = req["轮号"]
@@ -341,7 +347,7 @@ def _sources(requirements, messages, speech, audit):
         prior = messages[2*turn-3].get("outline") if turn > 1 else None
         if prior and "条" in req["要求"]:
             rows = story_outline._reading_refs(story_outline.checked(prior))
-            groups[-1].update(material.row_guide(req["要求"], rows))
+            groups[-1].update(material.row_guide(req["要求"], rows, current_rows))
 
         def add(kind, value):
             # Independent of citation order or a model's guess at the turn.
@@ -363,16 +369,23 @@ def _sources(requirements, messages, speech, audit):
         snapshot = reply.get("outline")
         intent = snapshot.get("intent") if isinstance(snapshot, dict) else None
         lines = intent.get("lines") if isinstance(intent, dict) else None
-        if not isinstance(lines, list):
-            lines = speech
-        for line in lines[:80]:
+        # merge() appends newly supplied quotes to the source list, even when
+        # the author inserted them mid-story. Replacements retain their group.
+        ids = tuple(r.get("id") for r in lines[:80] if isinstance(r, dict)) if isinstance(lines, list) else ()
+        prefix = len(previous_ids)
+        appended = 0 < prefix < len(ids) and ids[:prefix] == previous_ids
+        previous_ids = ids
+        for pos, line in enumerate((lines if isinstance(lines, list) else speech)[:80]):
             if not isinstance(line, dict) or not isinstance(line.get("text"), str) or not isinstance(line.get("id"), str):
                 continue
             value = line["text"]
             version = (line["id"], value)
             if version not in versions and value and any(value in req[f] for f in ("要求","图片文字","补充")):
                 versions[version] = add("发言"+line["id"], value)
+                if appended and pos >= prefix:
+                    order_groups[line["id"]] = turn
 
+    audit = material.coverage(speech, events, order_groups=order_groups)
     retired = {}
     for row, match in zip(speech, audit):
         key = versions.get((row["id"], row["text"]))
@@ -388,11 +401,33 @@ def _sources(requirements, messages, speech, audit):
                         groups[turn-1].setdefault("已替换标点", {})[old_key] = key
                         retired[old_key] = key
         origins.append(catalog[key][0] if key else 1)
-    return groups, catalog, links, origins, retired
+    return groups, catalog, links, origins, retired, audit
 
 
 class ReviewIncomplete(ValueError):
     """An advisory review failed after retries. Never expose protocol details to the author."""
+
+
+def _check_order(item, move, event, refs):
+    """Reject unsupported order findings, without accepting the draft on the model's behalf."""
+    anchor = move["当前事件"]
+    relation = item.get("relation")
+    if (type(item.get("anchor_event")) is not int or item["anchor_event"] != anchor
+            or relation not in ("before", "after", "other")):
+        story_trace.record("review", "invalid_anchor", event_number=event, expected=anchor)
+        raise ValueError(f"作者引用的原条目现在是{move['现位置']}。请按当前事件 {anchor} 重新核对。"
+                         f"如仍有问题，填 anchor_event={anchor} 和 relation（before、after 或 other）。")
+    if relation == "other" or not event or event == anchor:
+        return
+    # Order inside one simultaneous beat cannot be inferred from the event numbers.
+    a, b = (next(row for row in refs if row["事件"] == n) for n in (event, anchor))
+    if a.get("拍") and a["幕"] == b["幕"] and a["拍"] == b.get("拍"):
+        return
+    if (event < anchor) == (relation == "before"):
+        story_trace.record("review", "order_satisfied", event_number=event, anchor=anchor)
+        direction = "前" if event < anchor else "后"
+        raise ValueError(f"事件 {event} 已在作者所指的{move['现位置']}（当前事件 {anchor}）之{direction}。"
+                         "请按原条目内容重新核对，保留其他真实问题。")
 
 
 def story(outline, messages):
@@ -400,14 +435,15 @@ def story(outline, messages):
     requirements = _requirements(messages)
     reading = current.get("intent", {})
     speech = reading.get("lines", [])
-    audit = material.coverage(speech, current["events"])
-    groups, catalog, links, origins, retired = _sources(requirements, messages, speech, audit)
+    refs = story_outline._reading_refs(current)
+    groups, catalog, links, origins, retired, audit = _sources(
+        requirements, messages, speech, current["events"], refs)
+    moved = {g["轮号"]:g["条目移位"] for g in groups if "条目移位" in g}
     by_event = {event:key for key,event in links.items() if event}
     # Material, dialogue and user-supplied identifiers may legitimately mix languages.
     prior = messages[-1].get("outline")
     if not prior or story_outline.checked(prior) == current:
         prior = messages[-3].get("outline") if len(messages) >= 4 else None
-    refs = story_outline._reading_refs(current)
     from tela_production.speech import _NARRATOR
     offscreen = {r["name"] for r in current["roles"] if r.get("presence") == "off_screen"}
     for row in refs:
@@ -463,6 +499,8 @@ def story(outline, messages):
                 located["note"] = f"原文「{evidence}」已由后续台词「{catalog[retired[key]][1]}」替换。"
             fix = ""
             if status == "issue":
+                if n in moved:
+                    _check_order(item, moved[n], event, refs)
                 suggestion = item.get("fix")
                 if isinstance(suggestion, str) and len(suggestion) <= 180:
                     fix = suggestion.strip()
@@ -528,8 +566,9 @@ def story(outline, messages):
         return dict(stage="story", checks=checks, speech=audit)
 
     try:
-        return _ask(_review_prompt(current, reading, retired), dict(作者要求=groups, 上一稿=story_outline.checked(prior) if prior else None,
-                                 当前稿=current, 当前事件表=refs), parse)
+        payload = dict(作者要求=groups, 上一稿=story_outline.checked(prior) if prior else None,
+                       当前稿=current, 当前事件表=refs)
+        return _ask(_review_prompt(current, reading, retired, bool(moved)), payload, parse)
     except (ValueError, RuntimeError, TimeoutError) as exc:
         # These choices remain actionable even if the independent reviewer is unavailable.
         checks = []

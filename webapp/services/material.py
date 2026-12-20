@@ -48,7 +48,7 @@ def _reader_prompt(payload):
     return "\n".join(parts)
 
 
-def row_guide(text, rows):
+def row_guide(text, rows, current_rows=()):
     """Resolve UI addresses against the draft visible when the author wrote this turn."""
     if not rows or "条" not in text:
         return {}
@@ -66,7 +66,7 @@ def row_guide(text, rows):
     def label(r):
         return f"第{r['幕']}幕第{r['条']}条 {r['人物']}·{r['类型']}「{r['内容'][:80]}」"
 
-    hits, seen = [], set()
+    hits, seen, matched = [], set(), []
     act = None
     for ref in re.finditer(r"第\s*([\d一二三四五六七八九十]+)\s*([幕条])", text):
         value = numbers.get(ref[1])
@@ -80,15 +80,31 @@ def row_guide(text, rows):
         for i, row in enumerate(rows):
             if row["条"] != value or act is not None and row["幕"] != act:
                 continue
+            matched.append(row)
             targets.append(dict(该条=label(row), 下一条=label(rows[i+1]) if i+1 < len(rows) else "已到结尾"))
         hits.append(dict(引用=ref[0], 对应条目=targets))
         if len(hits) >= len(rows):
             break
     if not hits:
         return {}
-    return {"条号说明":"按作者发言时的剧情表定位，动作也占一条。禁止把条号当成第几句对白或原文编号。"
-            "从该条开始包含本条，该条之后从下一条起。范围有缺口或多解时先核对，不自行换成别的条目。",
-            "改稿前条目定位":hits}
+    guide = {"条号说明":"按作者发言时的剧情表定位，动作也占一条。禁止把条号当成第几句对白或原文编号。"
+             "从该条开始包含本条，该条之后从下一条起。范围有缺口或多解时先核对，不自行换成别的条目。",
+             "改稿前条目定位":hits}
+    # The user addressed the old draft. The same row number may now be a new action.
+    # Only map an unchanged, unambiguous row. Never compare truncated display labels.
+    if current_rows and len(hits) == len(matched) == 1:
+        old = matched[0]
+        def same(row):
+            return all(row[k] == old[k] for k in ("人物", "类型", "内容"))
+        positions = [i for i, row in enumerate(current_rows) if same(row)]
+        if len(positions) == 1 and sum(map(same, rows)) == 1:
+            i = positions[0]
+            new = current_rows[i]
+            if any(old[k] != new[k] for k in ("幕", "条", "事件")):
+                guide["条目移位"] = dict(原位置=label(old), 现位置=label(new), 当前事件=new["事件"],
+                                     当前上一条=label(current_rows[i-1]) if i else "已到开头",
+                                     当前下一条=label(current_rows[i+1]) if i+1 < len(current_rows) else "已到结尾")
+    return guide
 
 
 def _list(values, n=80):
@@ -624,8 +640,8 @@ def key(text):
     return re.sub(r"[\W_]+", "", text).casefold()
 
 
-def coverage(rows, events):
-    """Map each source turn to one occurrence; flag gaps without changing the script."""
+def coverage(rows, events, *, order_groups=None):
+    """Match each occurrence once. Only quotes from the same source have a known order."""
     lines = [(i, e) for i, e in enumerate(events, 1) if e["type"] in ("dialogue", "thought")]
     names = {e["actor"] for _, e in lines}
     expected = {i: r["speaker"] for i, r in enumerate(rows) if r.get("speaker")}
@@ -635,9 +651,11 @@ def coverage(rows, events):
     remaining = Counter(phrase_key(r["text"]) for r in rows)
     actual = Counter(phrase_key(e["text"]) for _, e in lines)
     matched = set()
-    index = 0
+    cursors = {}
     audit = []
     for i, row in enumerate(rows):
+        group = order_groups.get(row.get("id")) if order_groups else None
+        index = cursors.get(group, 0)
         phrase = phrase_key(row["text"])
         options = [
             (n, e) for n, e in lines if phrase_key(e["text"]) == phrase and n not in matched
@@ -685,7 +703,7 @@ def coverage(rows, events):
                 and len({r["speaker"] for r in rows if r["speaker"]}) > 1
             ):
                 note = "多位说话人的原话集中交给了一个角色。"
-            index = hit[0]
+            cursors[group] = hit[0]
         audit.append(
             dict(
                 **row,

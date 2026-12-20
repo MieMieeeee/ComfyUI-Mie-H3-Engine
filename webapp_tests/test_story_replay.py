@@ -10,6 +10,13 @@ from webapp.services import autodraft
 SESSION = "ab12"*8
 
 
+def test_local_and_shared_recording_paths_are_read_only():
+    from pathlib import PureWindowsPath
+    from tools.story_replay import _readonly_uri
+    assert _readonly_uri(PureWindowsPath("//server/share/draft #1.db")) == "file:////server/share/draft%20%231.db?mode=ro"
+    assert _readonly_uri(PureWindowsPath("C:/draft.db")) == "file:///C:/draft.db?mode=ro"
+
+
 def records(tmp_path):
     with closing(sqlite3.connect(tmp_path / "story-replay.sqlite3")) as db:
         return [json.loads(row[0]) for row in db.execute("select payload from replay order by id")]

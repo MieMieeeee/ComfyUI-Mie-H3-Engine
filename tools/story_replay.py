@@ -119,8 +119,18 @@ def timeline(item):
     for check in result.get("checks", []):
         yield f"{check.get('status')} {check.get('location','')} {check.get('note','')} {check.get('fix','')}"
     for step in item["steps"]:
-        if step["event"] in ("failed", "retry", "ignored", "invalid_reference", "incomplete"):
+        if step["event"] in ("failed", "retry", "ignored", "invalid_reference", "invalid_anchor",
+                             "order_satisfied", "incomplete"):
             yield f"{step['stage']} #{step['attempt']} {step['event']} {step['detail']}"
+
+
+def _readonly_uri(path):
+    # SQLite rejects file://server/share as a non-local URI authority.
+    # Keep UNC paths in the path component and preserve percent encoding.
+    uri = path.as_uri()
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        uri = "file:////" + uri[len("file://"):]
+    return uri + "?mode=ro"
 
 
 def main():
@@ -153,7 +163,7 @@ def main():
         args.db = config.SETTINGS_FILE.parent / "story-replay.sqlite3"
     failures = 0
     try:
-        with closing(sqlite3.connect(args.db.resolve().as_uri()+"?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(_readonly_uri(args.db.resolve()), uri=True)) as db:
             if not args.prefix:
                 for session, last, count in db.execute("SELECT session,datetime(max(created),'localtime'),count(*) "
                                                       "FROM replay GROUP BY session ORDER BY max(id) DESC"):
