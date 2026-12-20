@@ -452,6 +452,7 @@
           <details x-show="data.authoring.intent">
             <summary>作者要求与原文发言</summary>
             <template x-for="row in data.authoring.intent?.directives || []"><p x-text="row.evidence"></p></template>
+            <template x-for="row in data.authoring.intent?.kept_reviews || []"><p x-text="row.location+' · 已保留原稿。核对意见为「'+row.note+'」'"></p></template>
             <template x-for="row in data.authoring.intent?.lines || []"><p x-text="row.speaker+' · '+row.text"></p></template>
           </details>
         </section></template>

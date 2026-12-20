@@ -15,7 +15,7 @@ MAX_BYTES = 1024 * 1024
 _FIELDS = ("mode", "phase", "arrange_beats", "stage", "outline", "choice", "instruction", "change")
 _TURN = ("role", "content", "image_text", "image_correction", "reading", "performance", "outline", "actionRepair")
 _RESULT = ("reply", "image_text", "image_correction", "line_edit", "material", "outline", "stage", "incomplete",
-           "review_warning", "checks", "speech", "evidence", "warning")
+           "review_warning", "checks", "speech", "evidence", "warning", "decision")
 _PRIVATE = {"image", "image_url", "base64", "authorization", "password", "secret", "token",
             "api_key", "apikey", "access_token", "headers", "api_base", "endpoint"}
 _ACTIONS = {"speech_unchanged", "speech_blank", "speech_written", "suggestion_written",
@@ -44,7 +44,7 @@ def start(data):
     if not enabled():
         return
     kind = data.get("stage") or data.get("phase") or data.get("mode")
-    if kind not in ("story", "beat_edit", "confirm_reading", "repair_actions", "edit_line",
+    if kind not in ("story", "beat_edit", "confirm_reading", "repair_actions", "edit_line", "keep_review",
                     "synopsis", "read_material", "understand"):
         return
     inputs = _select(data, _FIELDS)

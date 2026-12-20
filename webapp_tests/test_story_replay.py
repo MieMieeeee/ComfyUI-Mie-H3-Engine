@@ -154,6 +154,24 @@ def test_edit_one_line_keeps_actor_scene_beats_and_replays(client, tmp_path, mod
         assert resp.status_code == 400
 
 
+def test_keep_and_revoke_replay_without_a_provider(client, tmp_path):
+    from tools import story_replay
+    from test_author_review import counter_story
+    choice = dict(event=1, location="第 1 幕第 1 条", status="issue", evidence="正在点餐",
+                  note="顾客在排队，未明确点餐。", fix="顾客伸手点餐。")
+    def decide(outline, choice):
+        response = client.post("/api/scripts/review", json=dict(
+            replay_id=SESSION, stage="keep_review", outline=outline, choice=choice))
+        assert response.status_code == 200
+        return response.json
+    kept = decide(counter_story(), choice)
+    restored = decide(kept["outline"], {"undo":kept["decision"]})
+    assert "kept_reviews" not in restored["outline"]["intent"]
+    steps = records(tmp_path)
+    assert len(steps) == 2
+    assert all(not step["answers"] and story_replay.verify(step) for step in steps)
+
+
 def test_ui_events_are_bounded_and_private(client, tmp_path, monkeypatch):
     from webapp.services import story_replay
     monkeypatch.setattr(story_replay, "KEEP", 2)

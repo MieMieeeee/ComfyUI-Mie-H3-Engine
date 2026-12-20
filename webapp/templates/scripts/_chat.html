@@ -414,23 +414,39 @@
                 </template>
                 <button type="button" class="btn" x-show="!draft && !storyProposal && issue.source && !issue.marks"
                   :disabled="!!busy" @click="confirmReading(issue,'dialogue',issue.source)" x-text="'确认由'+issue.actor+'说'"></button>
-                <button class="btn" type="button" x-show="!draft && !storyProposal && issue.retain"
-                  :disabled="!!busy" @click="confirmReading(issue,issue.retain.type,issue.retain.text,true)">确认沿用这一条</button>
                 <p class="small muted" x-show="issue.fix" x-text="issue.fix"></p>
-              <button class="btn subtle" type="button" x-show="!draft && !storyProposal && issue.fix"
-                :disabled="!!busy" @click="addFeedback(issue.location+'，'+issue.fix,'suggestion_written',[issue.event || 0])">将建议写入修改意见</button>
+                <div class="panel-head-actions" x-show="!draft && !storyProposal && !issue.marks && !issue.source">
+                  <button class="btn" type="button" x-show="issue.fix"
+                    :disabled="!!busy || !!message.trim() || !!attachment" @click="previewReview(issue)">采纳建议</button>
+                  <button class="btn" type="button" :disabled="!!busy" x-show="!issue.unspoken"
+                    @click="keepReview(issue)">保留原稿</button>
+                  <button class="btn" type="button" :disabled="!!busy" x-show="issue.unspoken"
+                    @click="confirmReading(issue,issue.retain.type,issue.retain.text,true)">确认无声表演</button>
+                  <button class="btn subtle" type="button" :disabled="!!busy" @click="editSuggestion(issue)">自行修改</button>
+                </div>
               </div>
             </template>
+            </details>
+            <p class="small muted" x-show="!draft && !storyProposal && reviewIssues.some(i => i.fix && !i.source)"
+               x-text="message.trim() || attachment ? '先处理输入框里的内容，再预览建议。' : '采纳建议会先显示对比，确认后才会修改剧情。'"></p>
+            <details x-show="keptReviews.length && !storyProposal">
+              <summary x-text="'已保留原稿（'+keptReviews.length+'）'"></summary>
+              <template x-for="kept in keptReviews" :key="kept.key">
+                <div class="author-issue">
+                  <strong x-text="kept.location"></strong>
+                  <p x-text="kept.note"></p>
+                  <button class="btn subtle" type="button" :disabled="!!busy" @click="keepReview(kept,true)">撤销保留</button>
+                </div>
+              </template>
             </details>
             <details x-show="authorReview?.stage === 'story'">
               <summary>逐轮核对依据</summary>
               <template x-for="(check,i) in (authorReview?.stage === 'story' ? authorReview.checks : [])" :key="i">
-                <p class="small" x-text="'第 ' + check.turn + ' 轮　「' + check.evidence + '」　' + check.note"></p>
+                <p class="small" x-text="'第 ' + check.turn + ' 轮　「' + check.evidence + '」　' + (check.status === 'kept' ? '已保留原稿。' : '') + check.note"></p>
               </template>
             </details>
-            <button class="btn" x-show="canPreviewReview" :disabled="!!busy || !!message.trim() || !!attachment"
-                    type="button" @click="previewReview()" x-text="draft ? '预览拍法建议' : storyProposal ? '继续修订建议稿' : '预览动作修订'"></button>
-          <p class="small muted" x-show="!draft && canPreviewReview">动作预览只处理可单独调整的表演。其他建议可写入修改意见后再提交。</p>
+            <button class="btn" x-show="canPreviewReview && (draft || storyProposal)" :disabled="!!busy || !!message.trim() || !!attachment"
+                    type="button" @click="previewReview()" x-text="draft ? '预览拍法建议' : '继续修订建议稿'"></button>
           <p class="small muted" x-show="storyProposal">先采纳建议稿或保留原剧情，再继续留言。</p>
           </div>
         </template>

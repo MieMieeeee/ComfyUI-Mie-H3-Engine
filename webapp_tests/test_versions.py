@@ -54,12 +54,14 @@ def test_authoring_is_bound_to_saved_version_and_restore(client):
     intent = dict(lines=[dict(id="l1", speaker="甲", text="？？？")],
                   directives=[dict(id="d1", kind="speech", evidence="按你好演",
                                    confirmation=dict(actor="甲", source="？？？", text="你好"))])
+    intent["kept_reviews"] = [dict(event=1, location="第 1 幕第 1 条", note="确认原稿", key="abc", scope="def")]
     record = dict(intent=intent, slow_events=[speech],
                   camera=dict(checks=[dict(shot=1,note="轻声",fix="拉近")]))
     r = client.post("/api/scripts", json=dict(json=script,authoring=record))
     assert r.status_code == 200, r.get_json()
     first = r.get_json()["authoring"]
     assert first["intent"]["directives"] == intent["directives"]
+    assert first["intent"]["kept_reviews"] == intent["kept_reviews"]
     assert first["slow_events"] == [speech] and first["camera"]["checks"][0]["fix"] == "拉近"
     assert "authoring" not in versions.read_version(NAME, 1)
     # Changing only the author's confirmation must still create a recoverable revision.

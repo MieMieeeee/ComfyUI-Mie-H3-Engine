@@ -203,6 +203,15 @@ def checked(data):
         result["visual_style"] = data["visual_style"]
         result["style_evidence"] = _text(data.get("style_evidence"), 6000)
     result["resolved"] = not result["question"]
+    for kept in _list(data.get("kept_reviews", [])):
+        if (not isinstance(kept, dict) or type(kept.get("event")) is not int
+                or not 0 <= kept["event"] <= 1000):
+            raise ValueError("请核对保留原稿的位置。")
+        result.setdefault("kept_reviews", []).append(dict(
+            event=kept["event"], location=_text(kept.get("location"), 60),
+            note=_text(kept.get("note"), 120), key=_text(kept.get("key"), 64),
+            **({"fix_key":_text(kept["fix_key"], 64)} if "fix_key" in kept else {}),
+            scope=_text(kept.get("scope"), 64)))
     return result
 
 
@@ -270,6 +279,8 @@ def merge(raw, sources, prior=None):
     ):
         raise ValueError("仅可撤销已有条目 id。")
     data = {**old, **raw}
+    # Only an explicit author choice may add or revoke a review decision.
+    data["kept_reviews"] = old.get("kept_reviews", [])
     # The middle source is OCR. A line inside an image cannot change the film's look.
     style, quote = raw.get("visual_style"), raw.get("style_evidence")
     if (not isinstance(style, str) or style not in LOOKS
@@ -508,6 +519,7 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
                 return merge({"lines": lines, "directives": []}, sources)
     if prior:
         payload["当前有效清单"] = checked(prior)
+        payload["当前有效清单"].pop("kept_reviews", None)
         if entries:
             payload["当前剧情条目"] = entries
             payload.update(row_guide(text, entries))

@@ -1449,6 +1449,57 @@ def test_incomplete_review_keeps_story_and_allows_retry(page):
     assert "你好" in page.locator(".writing-synopsis").inner_text()
 
 
+def test_author_choice_keeps_one_counter_finding_without_rewriting_or_losing_input(page):
+    from test_author_review import counter_story
+    logs, errors = [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json=dict(outline=counter_story(), reply="排队点餐。")))
+    issue = dict(event=1, turn=1, status="issue", location="第 1 幕第 1 条", evidence="正在点餐",
+                 note="顾客未明确正在点餐。", fix="让顾客伸手点餐。", repair="action")
+
+    def review(route):
+        data = route.request.post_data_json
+        logs.append(data["stage"])
+        if data["stage"] == "keep_review":
+            return route.continue_()
+        if data["stage"] == "repair_actions":
+            assert "让顾客伸手点餐" in data["instruction"] and "退后一步" not in data["instruction"]
+            outline = data["outline"]
+            outline["events"][0]["text"] = "顾客伸手点餐"
+            return route.fulfill(json=dict(reply="伸手点餐。", outline=outline))
+        kept = data["outline"].get("intent", {}).get("kept_reviews")
+        checks = [dict(issue, event=6, location="第 1 幕第 6 条", note="大姐退得太远。", fix="退后一步。")]
+        if not kept and data["outline"]["events"][0]["text"] != "顾客伸手点餐":
+            checks.insert(0, issue)
+        route.fulfill(json=dict(stage="story", checks=checks))
+
+    page.route("**/api/scripts/review", review)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    box = page.get_by_label("给剧本助手留言")
+    box.fill("正在点餐，大姐插队")
+    button(page, "生成剧情").click()
+    opening = page.locator(".author-issue").filter(has_text="让顾客伸手点餐")
+    opening.get_by_role("button", name="采纳建议").click()
+    button(page, "保留原剧情").click()
+    box.fill("我还想改一下结尾")
+    opening.get_by_role("button", name="保留原稿").click()
+    summary = page.get_by_text("已保留原稿（1）", exact=True)
+    summary.wait_for()
+    assert logs == ["story", "repair_actions", "story", "keep_review"]
+    assert box.input_value() == "我还想改一下结尾"
+    assert "安静排在点餐柜台前" in page.locator(".writing-synopsis").inner_text()
+    assert button(page, "保留原稿").count() == 1
+    box.fill("")
+    button(page, "重新审稿").click()
+    button(page, "保留原稿").wait_for()
+    page.reload(wait_until="networkidle")
+    summary.click()
+    button(page, "撤销保留").click()
+    opening.get_by_role("button", name="保留原稿").wait_for()
+    assert logs[-3:] == ["story", "keep_review", "story"]
+    assert not errors
+
+
 def test_author_choice_survives_reload_and_can_be_undone(page):
     marks = dict(actor="甲", type="dialogue", text="？？？")
     outline = dict(roles=[dict(name="甲")], events=[marks], language="zh", setting="")
@@ -2214,13 +2265,19 @@ def test_writer_workspace_routes_scene_advice_without_repairing_actions(page):
     box = page.get_by_label("给剧本助手留言")
     box.fill("两个人打电话")
     button(page, "生成剧情").click()
-    put = button(page, "将建议写入修改意见")
+    put = button(page, "自行修改")
     put.wait_for(timeout=4000)
-    assert not button(page, "预览动作修订").is_visible()
+    button(page, "采纳建议").click()
+    button(page, "保留原剧情").wait_for()
+    assert "皱眉" in page.locator(".story-delta .now").inner_text()
+    assert stages == ["story", "story"]
+    button(page, "保留原剧情").click()
+    assert "微笑" in page.locator(".writing-synopsis").inner_text()
     box.fill("甲改为皱眉")
     put.click()
     assert box.input_value() == "甲改为皱眉\n第 1 幕第 1 条，左右分屏"
-    assert stages == ["story"]
+    assert box.evaluate("box => box.value.slice(box.selectionStart, box.selectionEnd)") == "左右分屏"
+    assert stages == ["story", "story"]
     button(page, "修改剧情").click()
     delta = page.locator(".story-delta")
     delta.wait_for(timeout=4000)
@@ -2267,7 +2324,7 @@ def test_semantic_review_keeps_source_until_accept_or_undo(page):
     page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
     page.get_by_role("textbox", name="给剧本助手留言").fill("甲微笑着点头说好吧")
     button(page, "生成剧情").click()
-    button(page, "预览动作修订").click()
+    button(page, "采纳建议").click()
     button(page, "继续修订建议稿").click()
     page.get_by_text("剧情核对通过。").wait_for()
     assert repairs[1][0]["text"] == "微笑"
@@ -2277,11 +2334,11 @@ def test_semantic_review_keeps_source_until_accept_or_undo(page):
     assert not button(page, "用推荐拍法，直接应用").is_visible()
     page.reload(wait_until="networkidle")
     button(page, "保留原剧情").click()
-    button(page, "预览动作修订").click()
+    button(page, "采纳建议").click()
     button(page, "采纳剧情修订").click()
     page.get_by_text("微笑着点头", exact=True).first.wait_for()
     button(page, "撤回上次修改").click()
-    button(page, "预览动作修订").wait_for()
+    button(page, "采纳建议").wait_for()
     assert page.get_by_role("textbox", name="给剧本助手留言").input_value() == ""
     assert not page.get_by_text("微笑着点头", exact=True).count()
     assert not errors

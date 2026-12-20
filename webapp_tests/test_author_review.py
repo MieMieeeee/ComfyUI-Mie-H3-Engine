@@ -225,6 +225,59 @@ def counter_story():
     return story
 
 
+def test_keep_counter_opening_is_scoped_reversible_and_survives_unrelated_edits(client, monkeypatch):
+    current = counter_story()
+    history = [dict(role="user", content="正在点餐，大姐插队"), dict(role="assistant", outline=current)]
+    issue = dict(turn=1, event=1, evidence="正在点餐", status="issue", repair="action",
+                 note="顾客安静排在柜台前，未明确其正在点餐。", fix="让顾客伸手点餐。")
+    other = dict(issue, note="顾客视线偏离柜台。", fix="让顾客看向柜台。")
+    seen = responses(monkeypatch, dict(checks=[issue, other]))
+    check = review.story(current, history)["checks"][0]
+    response = client.post("/api/scripts/review", json=dict(stage="keep_review", outline=current, choice=check))
+    assert response.status_code == 200 and len(seen) == 1
+    kept = response.json["outline"]
+    assert kept["events"] == review.story_outline.checked(current)["events"]
+    decision, = kept["intent"]["kept_reviews"]
+    assert decision["location"] == "第 1 幕第 1 条" and decision["note"] == check["note"]
+    assert not kept["intent"]["directives"]
+    kept["intent"] = review.material.merge({"directives":[{"kind":"action", "evidence":"让大姐退后"}],
+                                            "kept_reviews":[]}, ["让大姐退后"], kept["intent"])
+    kept["events"][5]["text"] = "大姐退后一步"
+    report = review.story(kept, history)
+    assert [c["status"] for c in report["checks"]] == ["kept", "issue"]
+    assert seen[-1]["作者已确认保留"][0]["位置"] == decision["location"]
+    assert "kept_reviews" not in seen[-1]["当前稿"]["intent"]
+    issue["note"] = "顾客还没有开始点餐。"
+    assert review.story(kept, history)["checks"][0]["status"] == "kept"
+    restored = review.keep_review(kept, {"undo":decision["key"]})["outline"]
+    assert "kept_reviews" not in restored["intent"]
+    assert review.story(restored, history)["checks"][0]["status"] == "issue"
+    kept["events"][0]["text"] = "顾客转身离开柜台"
+    assert "kept_reviews" not in review.story_outline.checked(kept)["intent"]
+    assert review.story(kept, history)["checks"][0]["status"] == "issue"
+    assert "作者已确认保留" not in seen[-1]
+
+
+def test_keep_whole_story_question_cannot_hide_another_source_or_changed_script(monkeypatch):
+    current = story()
+    history = [dict(role="user", content="停下，然后问好"), dict(role="assistant", outline=current)]
+    ask = dict(event=0, turn=1, status="ask", note="是否需要停顿？", evidence="停下")
+    other = dict(ask, evidence="问好")
+    responses(monkeypatch, dict(checks=[ask, other]))
+    check = review.story(current, history)["checks"][0]
+    kept = review.keep_review(current, check)["outline"]
+    assert [c["status"] for c in review.story(kept, history)["checks"]] == ["kept", "ask"]
+    kept["events"][1]["text"] = "您好。"
+    assert "kept_reviews" not in review.story_outline.checked(kept)["intent"]
+
+
+@pytest.mark.parametrize("extra", [{"source":"？", "marks":True}, {"source":"你好"}, {"location":"第 3 幕第 1 条"}])
+def test_keep_review_does_not_replace_required_readings_or_bind_stale_rows(extra):
+    check = dict(event=1, status="ask", evidence="问好", note="是否问好", location="第 1 幕第 1 条")
+    with pytest.raises(ValueError):
+        review.keep_review(story(), {**check, **extra})
+
+
 def test_one_thought_can_occupy_two_visible_rows_without_renumbering(monkeypatch):
     current = counter_story()
     history = [dict(role="user", content="顾客心想直接全买走"), dict(role="assistant", outline=current)]

@@ -771,6 +771,8 @@ def create_app() -> Flask:
                 return jsonify(beat_edit.edit(data.get("outline"), data.get("change")))
             if data.get("stage") == "story":
                 return jsonify(author_review.story(data.get("outline"), data.get("messages")))
+            if data.get("stage") == "keep_review":
+                return jsonify(author_review.keep_review(data.get("outline"), data.get("choice")))
             if data.get("stage") == "edit_line":
                 return jsonify(author_review.edit_line(data.get("outline"), data.get("choice")))
             if data.get("stage") == "confirm_reading":

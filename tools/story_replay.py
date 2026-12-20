@@ -55,6 +55,8 @@ def verify(entry):
                 result["outline"] = beat_edit.arrange(result["outline"], messages)
         elif kind == "story":
             result = author_review.story(current, messages)
+        elif kind == "keep_review":
+            result = author_review.keep_review(current, inputs.get("choice"))
         elif kind == "edit_line":
             result = author_review.edit_line(current, inputs.get("choice"))
         elif kind == "confirm_reading":

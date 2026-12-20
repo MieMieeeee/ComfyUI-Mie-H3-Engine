@@ -357,6 +357,8 @@ def _clarify(checks, current, refs, requirements):
                 and not event.get("actors") and len(event["text"]) <= 120 and len(c["evidence"]) <= 120):
             c["retain"] = dict(actor=event["actor"], type=event["type"], event=c["event"],
                                text=event["text"], source=event["text"], evidence=c["evidence"], retain=True)
+            if event["type"] == "action" and not material.key(c["evidence"]):
+                c["unspoken"] = True
         for d in decisions:
             decision = d["confirmation"]
             if (decision["actor"] == event["actor"] and decision["text"] == event["text"]
@@ -464,10 +466,59 @@ def _check_order(item, move, event, refs):
                          "请按原条目内容重新核对，保留其他真实问题。")
 
 
+def _review_key(check, field="note"):
+    # One source image can support several findings on the very same line.
+    parts = [check.get("evidence_id") or check["evidence"], check["location"], field, check[field]]
+    return hashlib.blake2s(json.dumps(parts, ensure_ascii=False).encode(), digest_size=16).hexdigest()
+
+
+def _kept_key(check, decisions):
+    if not decisions or check.get("source") or check.get("marks") or check.get("unspoken"):
+        return None
+    key = _review_key(check)
+    fix = _review_key(check, "fix") if check.get("fix") else None
+    return next((d["key"] for d in decisions if d["event"] == check["event"]
+                 and (d["key"] == key or (fix and d.get("fix_key") == fix))), None)
+
+
+def keep_review(outline, choice):
+    """A reversible editorial decision. Never change speech, events or material locks."""
+    current = story_outline.checked(outline)
+    if not isinstance(choice, dict):
+        raise ValueError("请选择要保留的核对意见。")
+    if "intent" not in current:
+        current["intent"] = material.checked({"lines":[], "directives":[]})
+    reading = current["intent"]
+    kept = reading.get("kept_reviews", [])
+    if "undo" in choice:
+        key = choice["undo"]
+        if not any(d["key"] == key for d in kept):
+            raise ValueError("这条保留记录已失效，请重新核对。")
+        reading["kept_reviews"] = [d for d in kept if d["key"] != key]
+    else:
+        if (choice.get("status") not in ("issue", "ask") or choice.get("marks")
+                or choice.get("source") or choice.get("unspoken")):
+            raise ValueError("请使用这条台词的演法或发言人选项。")
+        refs = story_outline._reading_refs(current)
+        row = _locate(choice, refs, len(current["events"]), whole=True)
+        if row["location"] != choice.get("location"):
+            raise ValueError("条目位置已经变化，请重新核对。")
+        _text(choice.get("evidence"), 6000, "核对依据")
+        key = _kept_key(choice, kept)
+        if not key:
+            key = _review_key(choice)
+            reading.setdefault("kept_reviews", []).append(dict(
+                key=key, event=row["event"], location=row["location"], note=row["note"],
+                **({"fix_key":_review_key(choice, "fix")} if choice.get("fix") else {}),
+                scope=story_outline.review_scope(current, refs, row["event"])))
+    return dict(outline=story_outline.checked(current), decision=key)
+
+
 def story(outline, messages):
     current = story_outline.checked(outline)
     requirements = _requirements(messages)
     reading = current.get("intent", {})
+    kept = reading.get("kept_reviews", [])
     speech = reading.get("lines", [])
     refs = story_outline._reading_refs(current)
     groups, catalog, links, origins, retired, audit = _sources(
@@ -583,7 +634,8 @@ def story(outline, messages):
                             for c in checks)):
                 continue
             checks = [c for c in checks if not (c["status"]=="ok" and c["event"] in (event,0))]
-            if any(c["event"]==event and c["status"] in ("ask","issue") for c in checks):
+            if any(c["event"] == event and c["status"] in ("ask","issue") and not _kept_key(c, kept)
+                   for c in checks):
                 continue
             if row["actor"] and row["actor"] != row["speaker"] and row["note"] == "发言人与原文标记不同。":
                 note = f"原文是{row['speaker']}说「{row['text'][:36]}」，当前稿由{row['actor']}说。"
@@ -599,12 +651,23 @@ def story(outline, messages):
             checks.append(dict(_locate(dict(event=event,note=question), refs,len(current["events"]),whole=True),
                                evidence=row["text"],turn=origins[index-1],status="ask",fix=""))
         _clarify(checks, current, refs, requirements)
+        for c in checks:
+            if c["status"] in ("issue", "ask") and (key := _kept_key(c, kept)):
+                c.update(status="kept", kept=key, previous_status=c["status"])
         return dict(stage="story", checks=checks, speech=audit)
 
     try:
         payload = dict(作者要求=groups, 上一稿=story_outline.checked(prior) if prior else None,
                        当前稿=current, 当前事件表=_review_entries(refs))
-        return _ask(_review_prompt(current, reading, retired, bool(moved)), payload, parse)
+        prompt = _review_prompt(current, reading, retired, bool(moved))
+        # Keep internal fingerprints and expired decisions out of the reviewer's context.
+        for field in ("上一稿", "当前稿"):
+            if snapshot := payload[field]:
+                snapshot.get("intent", {}).pop("kept_reviews", None)
+        if kept:
+            payload["作者已确认保留"] = [{"位置":d["location"], "已忽略意见":d["note"]} for d in kept]
+            prompt += "\n作者已确认保留的位置，已忽略的同一意见按 ok 处理。新的要求和其他问题仍须独立核对。"
+        return _ask(prompt, payload, parse)
     except (ValueError, RuntimeError, TimeoutError) as exc:
         # These choices remain actionable even if the independent reviewer is unavailable.
         checks = []

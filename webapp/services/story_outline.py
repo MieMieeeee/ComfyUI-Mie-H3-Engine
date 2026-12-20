@@ -1,4 +1,5 @@
 """Cast-first writing. The outline is the source for both the reader and the shot planner."""
+import hashlib
 import json
 import re
 
@@ -875,6 +876,32 @@ def _check_split(reading, scenes):
     raise ValueError("要求两地同时入画，需在同一场景列出两人站位，场景名注明分屏，英文写 split-screen。")
 
 
+def review_scope(plan, refs, event):
+    """Scope an author decision to the visible performance, not the entire revision."""
+    if not event:
+        content = [plan["setting"], plan["roles"], plan.get("scenes"), refs]
+    else:
+        rows = [{k:v for k,v in row.items() if k != "拍"} for row in refs if row["事件"] == event]
+        if not rows:
+            return None
+        scenes = plan.get("scenes") or []
+        place = next((e["location"]["name"] for e in reversed(plan["events"][:event]) if e.get("location")),
+                     scenes[0]["name"] if scenes else plan["setting"])
+        scene = next((s for s in scenes if s["name"] == place), {})
+        actor = plan["events"][event-1]["actor"]
+        content = [rows, place, scene.get("blocking", {}).get(actor)]
+    return hashlib.blake2s(json.dumps(content, sort_keys=True, ensure_ascii=False).encode(), digest_size=16).hexdigest()
+
+
+def _prune_reviews(plan):
+    reading = plan.get("intent", {})
+    if decisions := reading.pop("kept_reviews", []):
+        refs = _reading_refs(plan)
+        for d in decisions:
+            if review_scope(plan, refs, d["event"]) == d["scope"]:
+                reading.setdefault("kept_reviews", []).append(d)
+
+
 def checked(data):
     if not isinstance(data, dict):
         raise ValueError("缺少已确认的人物和事件。")
@@ -900,6 +927,7 @@ def checked(data):
             from copy import deepcopy
             plan[field] = deepcopy(data[field])
     beat_edit.validate(plan)
+    _prune_reviews(plan)
     return plan
 
 
@@ -1067,7 +1095,7 @@ def write(connector, turns, image=None):
         context["本轮图片文字"] = source
     mode, questions, pause = ("auto", [], False) if previous else acting.prepare(turns[0], context, source)
     narrator_scenes = set(reading["narrator_scenes"])
-    context["素材理解"] = reading
+    context["素材理解"] = {k:v for k,v in reading.items() if k != "kept_reviews"}
     design, design_notice = None, ""
     if not previous and turns[0].get("performance", {}).get("direct") is True:
         try:
@@ -1448,6 +1476,7 @@ def write(connector, turns, image=None):
                    intent=reading, cut_before=points)
     if design:
         outline["direction"] = design
+    _prune_reviews(outline)
     result = {"reply": paragraph(outline), "outline": outline, "image_text": source, "material":reading}
     if concern or position_notice or design_notice:
         result["review_warning"] = " ".join(filter(None, [concern, position_notice, design_notice]))
