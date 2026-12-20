@@ -1928,6 +1928,8 @@ def test_direct_save_from_confirmed_plot_needs_no_director_turn(page, with_decis
     assert page.get_by_label("给剧本助手留言").input_value() == ""
     if with_decision:
         versions = api_get("/api/scripts/" + urllib.parse.quote(asset["name"]) + "/versions")
+        record = api_get("/api/scripts/" + urllib.parse.quote(asset["name"]))
+        assert record["authoring"]["intent"]["directives"][0]["confirmation"]["text"] == "你好"
         assert "作者确认，甲的「？？？」改为「你好」。" in versions["items"][0]["note"]
 
 
@@ -2211,6 +2213,14 @@ def test_semantic_review_director_preview_is_optional_and_scoped(page):
 
 def test_stage_recommended_apply_reuses_plan_after_name_conflict(page):
     asset, calls = _stub_asset("推荐拍法验收"), []
+    reviews = []
+    def review(route):
+        if route.request.post_data_json["stage"] != "camera":
+            return route.fulfill(json={"stage":"story","checks":[]})
+        reviews.append(route.request.post_data_json)
+        route.fulfill(json={"stage":"camera","target":"","checks":[dict(shot=1,status="issue",
+                           note="留意问候结束时的表情",fix="建议多停留一拍")]})
+    page.route("**/api/scripts/review", review)
     asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
     assert page.request.post(BASE + "/api/scripts", data={"json":asset}).ok
     _stub_auto(page, asset, calls)
@@ -2228,11 +2238,28 @@ def test_stage_recommended_apply_reuses_plan_after_name_conflict(page):
     button(page, "沿用分镜，保存并应用").click()
     page.wait_for_url("**/apply?script=*", timeout=5000)
     assert urllib.parse.unquote(page.url).endswith("/apply?script="+name)
+    page.get_by_text("留意问候结束时的表情").wait_for(timeout=4000)
+    assert len(reviews) == 1 and reviews[0]["target"] == ""
     assert len(calls) == 1
     assert api_get("/api/scripts/" + urllib.parse.quote(name))["json"]["source_script"] == "甲：你好"
     page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
     button(page, "生成剧情").wait_for()
     assert page.get_by_label("给剧本助手留言").input_value() == ""
+
+
+def test_stage_recommended_apply_review_unavailable(page):
+    asset = _stub_asset("推荐拍法未完成核对")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    _stub_auto(page, asset, [])
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json={"reply":"甲问好。"}))
+    page.route("**/api/scripts/review", lambda r:r.fulfill(status=503,json={"error":"临时不可用"}))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_label("给剧本助手留言").fill("甲问好")
+    button(page,"生成剧情").click()
+    button(page,"用推荐拍法，直接应用").click()
+    page.wait_for_url("**/apply?script=*",timeout=5000)
+    page.get_by_text("未完成全剧核对",exact=False).wait_for(timeout=4000)
+    assert not page.get_by_text("导演未提出修改建议。").is_visible()
 
 
 def test_stage_story_return_keeps_camera_draft_until_story_changes(page):
@@ -4384,6 +4411,18 @@ def test_application_recovers_late_video_without_resubmission(page, tmp_path):
     button(page,"直接开始制作").click()
     page.wait_for_function("document.querySelector('.ap-job video')?.duration > 0", timeout=12000)
     assert len(submitted) == 1 and len(reads) >= 2 and reads[0] != reads[1]
+    button(page,"标记当前画面问题").click()
+    assert page.evaluate("""() => {
+        const a=scriptApplication(), rows=[{frames:90},{frames:102,raw_frames:141},{frames:73}];
+        return [89,90,191,192,265].map(i=>a.actAtTime(i/24,rows));
+    }""") == [0,1,1,2,2]
+    page.get_by_label("关联条目").select_option(index=1)
+    page.get_by_label("问题说明").fill("看向了另一边")
+    button(page,"保存标记").click()
+    page.get_by_text("看向了另一边").wait_for(timeout=3000)
+    button(page,"定位返工").click()
+    assert page.locator("button.ap-toggle",has_text="逐幕预览与调整").get_attribute("aria-expanded")=="true"
+    assert len(submitted)==1
     assert not page.get_by_role("button", name="重新加载视频").is_visible()
 
     button(page, "复用这版一采，直接二采放大").click()
@@ -4395,6 +4434,7 @@ def test_application_recovers_late_video_without_resubmission(page, tmp_path):
     retry.click()
     page.wait_for_function("document.querySelector('.ap-job video')?.duration > 0", timeout=8000)
     assert "/media/second/" in page.locator(".ap-job video").get_attribute("src")
+    assert not page.get_by_text("看向了另一边").count()
     assert len(submitted) == 2
 
 

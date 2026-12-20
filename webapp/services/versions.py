@@ -265,19 +265,60 @@ def check_storyboard_execution(cleaned: dict) -> None:
         check(cleaned)
 
 
+def authoring_for(name, board, number=None):
+    """Only expose notes from the matching saved snapshot, never a stale index."""
+    index = read_index(name)
+    version = number if number is not None else index.get("current")
+    row = next((v for v in index.get("items", []) if v["number"] == version), {})
+    return row.get("authoring", {}) if row.get("hash") == fingerprint(board) else {}
+
+
+def _authoring(data, board):
+    """Keep evidence and review notes outside the portable Craft V2 document."""
+    from . import material
+    if not isinstance(data, dict):
+        raise ValueError("创作依据格式无效")
+    result = {}
+    if data.get("intent"):
+        intent = material.checked(data["intent"])
+        # Only the source lines and explicit requests travel with the script.
+        result["intent"] = {k:intent[k] for k in ("lines","directives","version")}
+    speech = {e["id"] for s in board["shots"] for e in s["events"] if e["type"] == "dialogue"}
+    slow = data.get("slow_events", [])
+    if not isinstance(slow,list) or any(not isinstance(e,str) or e not in speech for e in slow):
+        raise ValueError("慢速发言必须指向本版的对白。")
+    if slow:
+        result["slow_events"] = sorted(set(slow))
+    review = data.get("camera")
+    if review is not None:
+        if not isinstance(review, dict):
+            raise ValueError("分镜核对记录格式无效")
+        notes = []
+        checks = review.get("checks", [])
+        if not isinstance(checks, list) or len(checks) > 3:
+            raise ValueError("请核对分镜建议数量。")
+        for row in checks:
+            shot = row.get("shot") if isinstance(row,dict) else None
+            if type(shot) is not int or not 1 <= shot <= len(board["shots"]):
+                raise ValueError("分镜建议与当前稿不匹配。")
+            notes.append(dict(shot=shot, note=str(row.get("note",""))[:600], fix=str(row.get("fix",""))[:300]))
+        result["camera"] = dict(checks=notes, incomplete=bool(review.get("incomplete")))
+    return result
+
+
 def save_versioned(name: str, payload: dict, note: str = "", *,
                    create_only: bool = False, restore: bool = False, expected_revision=None,
-                   copy_from=None) -> dict:
+                   copy_from=None, authoring=None) -> dict:
     cleaned = contract.validate_v2(payload)
     if not restore:
         check_storyboard_execution(cleaned)
     with _save_lock:
         if expected_revision is not None:
             check_revision(cleaned["name"], expected_revision)
-        return _save_versioned(name, cleaned, note, create_only, copy_from)
+        return _save_versioned(name, cleaned, note, create_only, copy_from, authoring)
 
 
-def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool, copy_from) -> dict:
+def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool, copy_from, authoring=None) -> dict:
     """Save a board as a new version of a script.
 
     The order matters. The version file is written before the live
@@ -315,7 +356,18 @@ def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool, copy
             index["execution_basis"] = execution_parts(live or cleaned)
     digest = fingerprint(cleaned)
     current = int(index.get("current") or 0)
-    if isinstance(live, dict) and fingerprint(live) == digest:
+    previous = authoring_for(name, live) if isinstance(live, dict) else {}
+    if authoring is None:
+        # Preserve evidence across camera-only edits, never reuse an outdated review.
+        def story(doc):
+            return (doc.get("roles"), [e for s in doc.get("shots", []) for e in s["events"]],
+                    doc.get("thought_staging"), doc.get("event_locations"))
+        authoring = previous if live and story(live) == story(cleaned) else {}
+        if authoring and fingerprint(live) != digest:
+            authoring = {k:v for k,v in authoring.items() if k != "camera"}
+    else:
+        authoring = _authoring(authoring, cleaned)
+    if isinstance(live, dict) and fingerprint(live) == digest and authoring == previous:
         # Nothing changed: no new version, no new number.
         return {"name": cleaned.get("name", name), "path": str(live_path(name)),
                 "status": "unchanged", "content_version": current,
@@ -326,6 +378,7 @@ def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool, copy
     index.setdefault("items", []).append({
         "number": number, "time": _now(), "note": note or "保存",
         "hash": digest,
+        **({"authoring": authoring} if authoring else {}),
     })
     index["current"] = number
     pending = versions_dir(name) / "pending.json"
@@ -352,7 +405,8 @@ def restore_version(name: str, number: int, expected_revision=None) -> dict:
     touched, and what comes back is a new version on top of it.
     """
     board = read_version(name, number)
-    result = save_versioned(name, board, note="恢复自版本 %s" % number, restore=True, expected_revision=expected_revision)
+    result = save_versioned(name, board, note="恢复自版本 %s" % number, restore=True,
+                            expected_revision=expected_revision, authoring=authoring_for(name,board,number))
     result["json"] = board
     return result
 

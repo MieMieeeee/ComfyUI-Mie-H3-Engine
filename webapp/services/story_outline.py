@@ -894,7 +894,7 @@ def checked(data):
         plan["cut_before"] = intent.cut_points(plan["intent"], data.get("cut_before", {}), events)
         intent.check_locks(plan["intent"], events)
     from . import beat_edit
-    for field in beat_edit.beats.FIELDS:
+    for field in (*beat_edit.beats.FIELDS, "slow_events"):
         if field in data:
             from copy import deepcopy
             plan[field] = deepcopy(data[field])
@@ -1513,7 +1513,7 @@ def board_inputs(data):
                 role.setdefault("position", "none")
         positions = " ".join(f"{who} · {pos}" for who, pos in opening["blocking"].items())
         plan["setting"] = " ".join(filter(None, [plan["setting"] or opening["name"], positions]))
-    timing = {k:plan[k] for k in ("event_beats", "beat_pauses", "sustained_actions") if k in plan}
+    timing = {k:plan[k] for k in ("event_beats", "beat_pauses", "sustained_actions", "slow_events") if k in plan}
     if "intent" in plan:
         timing.update(author_intent=plan["intent"], cut_before=plan["cut_before"])
     if "direction" in plan:

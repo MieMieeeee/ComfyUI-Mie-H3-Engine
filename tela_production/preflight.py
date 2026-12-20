@@ -62,7 +62,20 @@ def _groups(board, shot):
         pending = []
 
 
-def pacing(board, shots, seconds):
+def _beat_duration(board, part, slow_events):
+    directed = any(e["id"] in (slow_events or ()) for e in part["events"])
+    return estimate(part, board.get("action_participants"), board, rate=4. if directed else 5.5)
+
+
+def performance_seconds(board, shot, slow_events=()):
+    """Preserve unrounded durations through frame allocation and final budget checks."""
+    if not slow_events:
+        return estimate(shot, board.get("action_participants"), board)
+    return sum(_beat_duration(board, dict(shot, events=items), slow_events)
+               for _, items in _groups(board, shot))
+
+
+def pacing(board, shots, seconds, *, slow_events=()):
     """Estimates for the director, never timestamps or sampling instructions."""
     beats = []
     total = slow = 0.
@@ -72,7 +85,7 @@ def pacing(board, shots, seconds):
     for shot in shots:
         for key, items in _groups(board, shot):
             part = dict(shot, events=items)
-            duration = estimate(part, participants, board)
+            duration = _beat_duration(board, part, slow_events)
             total += duration
             slow += estimate(part, participants, board, rate=4.)
             has_line = any(e["type"] == "dialogue" for e in items)
@@ -86,7 +99,7 @@ def pacing(board, shots, seconds):
     note = ""
     spacious = lines >= 2 and seconds - slow > max(2., .20 * slow)
     if total > seconds + 1e-9:
-        note = "按常规语速可能容纳不下。"
+        note = "按指定语速可能容纳不下。" if slow_events else "按常规语速可能容纳不下。"
     elif lines and seconds - total < .5:
         note = "余量偏小，请回听末句。"
     elif spacious:
@@ -187,8 +200,8 @@ def assess(document, plan):
             raise ValueError(f"第 {i} 幕的制作计划与剧本不符")
         frames = shot["length"] - shot["context_length"]
         seconds = frames / 24
-        need = sum(estimate(s, board.get("action_participants"), board) for s in parts)
-        budget = pacing(board, parts, seconds)
+        need = sum(performance_seconds(board, s, document.get("slow_events")) for s in parts)
+        budget = pacing(board, parts, seconds, slow_events=document.get("slow_events"))
         rows.append(dict(id=shot["id"], seed=shot["seed"], frames=frames,
                          raw_frames=shot["length"], **budget))
 

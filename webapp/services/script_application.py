@@ -718,6 +718,7 @@ def application(name, title, request=None):
         if legacy_groups:
             draft = describe(script, legacy_groups=True)
         draft["execution_changes"] = record.get("execution_changes", [])
+        draft["authoring"] = record.get("authoring", {})
         groups = [a["shot_ids"] for a in draft["acts"]]
         if saved.get("sampling_groups", groups) != groups:
             raise Conflict("采样分组已变化，请新建制作方案后核对分镜。")
@@ -889,6 +890,8 @@ def handoff(draft):
         else:
             bindings.append(item)
     canvas = {"video_size": draft["video_size"]} if draft.get("video_size", "960x544") != "960x544" else {}
+    if slow := draft.get("authoring", {}).get("slow_events"):
+        canvas["slow_events"] = slow
     return dict(schema=SCHEMA, script=draft["script"], scenes=draft["scenes"], **canvas,
                 acts=[{k:v for k,v in act.items() if k != "needs_duration"} for act in draft["acts"]],
                 bindings=bindings)

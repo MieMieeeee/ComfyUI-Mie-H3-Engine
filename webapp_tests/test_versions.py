@@ -48,6 +48,32 @@ def test_saving_twice_keeps_the_first_version(plugin_root):
     assert library.get_storyboard(NAME)["json"]["source_script"] == "甲：改过的台词"
 
 
+def test_authoring_is_bound_to_saved_version_and_restore(client):
+    script = _script()
+    speech = script["shots"][0]["events"][0]["id"]
+    intent = dict(lines=[dict(id="l1", speaker="甲", text="？？？")],
+                  directives=[dict(id="d1", kind="speech", evidence="按你好演",
+                                   confirmation=dict(actor="甲", source="？？？", text="你好"))])
+    record = dict(intent=intent, slow_events=[speech],
+                  camera=dict(checks=[dict(shot=1,note="轻声",fix="拉近")]))
+    r = client.post("/api/scripts", json=dict(json=script,authoring=record))
+    assert r.status_code == 200, r.get_json()
+    first = r.get_json()["authoring"]
+    assert first["intent"]["directives"] == intent["directives"]
+    assert first["slow_events"] == [speech] and first["camera"]["checks"][0]["fix"] == "拉近"
+    assert "authoring" not in versions.read_version(NAME, 1)
+    # Changing only the author's confirmation must still create a recoverable revision.
+    record["intent"]["directives"][0]["evidence"] = "明确说你好"
+    assert library.save_storyboard(script, authoring=record)["content_version"] == 2
+    library.save_storyboard(_script("再见"))
+    assert not library.get_storyboard(NAME)["authoring"]
+    versions.restore_version(NAME,1)
+    assert library.get_storyboard(NAME)["authoring"] == first
+    with pytest.raises(ValueError, match="慢速"):
+        library.save_storyboard(script, authoring={"slow_events":["missing"]})
+    assert library.get_storyboard(NAME)["authoring"] == first
+
+
 def test_the_note_says_how_the_version_came_about(plugin_root):
     library.save_storyboard(_script("你好"), note="手工修改")
     library.save_storyboard(_script("改过的台词"), note="AI 修订")

@@ -282,6 +282,64 @@ function scriptApplication() {
       this.notice="已跳过未完成项，保留已准备的素材。";
     },
     chooseAct(i) {this.stopPlayback();this.actIndex=i;this.timelineOpen=true},
+    locateAct(i, eventId="") {
+      if(!this.data?.acts[i])return;
+      this.chooseAct(i);
+      this.$nextTick(()=>{
+        const event=eventId && Array.from(this.$root.querySelectorAll(".ap-events li")).find(li=>li.dataset.event===eventId);
+        if(event){
+          event.scrollIntoView({block:"center"});
+          event.animate([{backgroundColor:"var(--accent, #69b950)"},{backgroundColor:"transparent"}],1500);
+        } else this.$refs.timeline?.scrollIntoView({block:"start"});
+      });
+    },
+    shotAct(shot) {
+      const id=this.data.script.shots[shot-1]?.id;
+      return this.data.acts.findIndex(a=>a.shot_ids.includes(id));
+    },
+    marks:[], marking:null, markError:"",
+    get matchesJob(){
+      const p=this.job?.params;
+      return !!p?.plan_sha256 && !!this.data?.preflight && !this.edited && this.job?.status==="success" &&
+        p?.plan_sha256===this.data.preflight.plan_sha256 &&
+        p.application_revision===this.data.revision && p.input_hash===this.data.input_hash;
+    },
+    get markKey(){return "mie-h3:marks:"+this.job?.job_id},
+    actAtTime(time,frames){
+      let end=0;
+      const index=frames.findIndex(a=>Math.floor(time*24)<(end+=a.frames));
+      return index<0 ? frames.length-1 : index;
+    },
+    markFrame() {
+      const video=this.$refs.resultVideo;
+      if(!video || !this.matchesJob)return;
+      video.pause();
+      const frames=this.job.params.preflight?.acts || this.data.preflight.acts;
+      const time=video.currentTime;
+      const act=this.actAtTime(time,frames);
+      if(!this.data.acts[act])return;
+      this.marking={time,act,kind:"动作与节奏",event:"",note:""};
+    },
+    get markEvents(){
+      const ids=this.data?.acts[this.marking?.act]?.event_ids || [];
+      return this.data.script.shots.flatMap(s=>s.events).filter(e=>ids.includes(e.id));
+    },
+    storeMarks(next){
+      try {
+        localStorage.setItem(this.markKey,JSON.stringify(next));
+        this.marks=next;this.marking=null;this.markError="";
+      } catch {this.markError="浏览器无法保存标记，请检查本机存储空间。"}
+    },
+    saveMark(){
+      if(!this.matchesJob || !this.marking)return;
+      const event=this.markEvents.find(e=>e.id===this.marking.event);
+      const label=event ? (this.data.script.action_participants?.[event.id]||[event.character]).map(id=>this.roleName(id)).join("、")+" · "+event.text : "";
+      this.storeMarks([...this.marks,{...this.marking,label}].sort((a,b)=>a.time-b.time));
+    },
+    replayMark(mark){
+      const video=this.$refs.resultVideo;
+      if(video){video.pause();video.currentTime=mark.time}
+    },
     stopPlayback() {clearTimeout(this.playback);this.playing=false},
     play() {
       if(this.playing){this.stopPlayback();return}
@@ -651,9 +709,7 @@ function scriptApplication() {
     },
     get running() {return ["queued","running"].includes(this.job?.status)},
     get canRefine(){
-      return !this.edited && this.job?.status==="success" && this.job.params?.quality==="preview" &&
-        !!this.data?.preflight && this.job.params.plan_sha256===this.data.preflight.plan_sha256 &&
-        this.job.params.application_revision===this.data?.revision && this.job.params.input_hash===this.data?.input_hash &&
+      return this.matchesJob && this.job.params?.quality==="preview" &&
         !!(this.job.params.first_take || this.job.texts?.["53"]);
     },
     async start(reuse=false) {
@@ -691,6 +747,13 @@ function scriptApplication() {
         if(token!==this.watchId || key!==this.endpoint)return;
         if(result.status==="unknown"){sessionStorage.removeItem(key);localStorage.removeItem(key);this.job=null;return}
         this.job=result;this.checking=false;
+        if(result.status==="success"){
+          this.marking=null;this.markError="";this.marks=[];
+          try {
+            const saved=JSON.parse(localStorage.getItem(this.markKey));
+            if(Array.isArray(saved))this.marks=saved.filter(m=>m && Number.isFinite(m.time) && Number.isInteger(m.act));
+          } catch {this.markError="无法读取本机标记。"}
+        }
         if(result.status==="success") {
           if(refresh)this.videoVersion=Date.now();
           this.videoState="loading";

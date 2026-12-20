@@ -165,6 +165,7 @@ function scriptConversation(looks = {}) {
       } finally { this.busy = ""; }
     },
     reviewPending: null,
+    reviewTask: null,
     get versions() {
       const turns = this.draft ? this.turns.slice(0, this.discussionStart) : this.turns;
       return turns.flatMap((turn,i) => turn.role === "assistant" && !turn.legacyReading
@@ -291,14 +292,18 @@ function scriptConversation(looks = {}) {
       const history = this.turns.length > limit ? [...this.turns.slice(0, 2), ...this.turns.slice(2 - limit)] : this.turns;
       return history.map(({authorReview, material, ...turn}) => turn);
     },
-    async reviewStoryOrBoard() {
+    reviewStoryOrBoard() {
+      this.reviewTask = this.runReview();
+      return this.reviewTask;
+    },
+    async runReview() {
       const item = this.reviewItem;
       if (!item || (!item.json && !item.outline)) return;
       this.reviewPending = item;
       const current = () => this.reviewPending === item && this.reviewItem === item;
       try {
         const result = await api.post("/api/scripts/review", item.json
-          ? {stage: "camera", json: this.styledBoard(item.json), target: this.target, author_intent: item.author_intent || this.outline?.intent}
+          ? this.cameraRequest(item, this.target)
           : {stage: "story", outline: item.outline, messages: this.reviewHistory(42)});
         if (!item.json && this.turns.length > 42) {
           for (const check of result.checks) {
@@ -493,7 +498,7 @@ function scriptConversation(looks = {}) {
         this.discussionStart = saved.discussionStart || 0;
         this.message = saved.message || "";
         this.parked = saved.parked || null;
-        this.draft = saved.draft || (this.chatSeed && !this.parked ? { json: this.chatSeed, notes: [] } : null);
+        this.draft = saved.draft || (this.chatSeed && !this.parked ? this.seedDraft() : null);
         if (!this.draft && !Object.hasOwn(saved, "synopsis")) {
           this.turns.forEach(turn => { if (turn.role === "assistant") turn.legacyReading = true; });
         }
@@ -562,7 +567,7 @@ function scriptConversation(looks = {}) {
       this.message = "";
       this.clearPhoto();
       this.removeAttachment();
-      this.draft = this.chatSeed ? { json: this.chatSeed, notes: [] } : null;
+      this.draft = this.chatSeed ? this.seedDraft() : null;
       this.draftName = this.draft?.json.name || "";
       this.target = "";
       this.proposal = this.previous = null;
@@ -880,11 +885,37 @@ function scriptConversation(looks = {}) {
       if (!this.reviewItem.authorReview) this.reviewStoryOrBoard();
       this.showStage();
     },
+    seedDraft() {
+      const saved = this.isDirty || !this.editorOrigin ? null : this.editorAuthoring;
+      return {json:this.chatSeed, notes:[], author_intent:saved?.intent, slow_events:saved?.slow_events};
+    },
+    cameraRequest(item, target) {
+      return {stage:"camera", json:this.styledBoard(item.json), target,
+        author_intent:item.author_intent || this.outline?.intent, slow_events:item.slow_events};
+    },
+    authoringRecord(item) {
+      const review = item.authorReview;
+      const whole = review?.stage === "camera" && !review.target && Array.isArray(review.checks);
+      return {intent:item.author_intent || this.outline?.intent, slow_events:item.slow_events,
+        camera:{incomplete:!whole || !!review.incomplete || !!review.error,
+          checks:whole ? review.checks.map(({shot,note,fix})=>({shot,note,fix})) : []}};
+    },
     async saveForApplication(result) {
       const json = {...this.styledBoard(result.json), name:this.draftName.trim() || result.json.name};
+      if (this.reviewPending === result) await this.reviewTask;
+      if (!result.authorReview || result.authorReview.target) {
+        this.busy = "正在核对分镜…";
+        try {
+          result.authorReview = await api.post("/api/scripts/review", {...this.cameraRequest(result, ""), json});
+        } catch (error) {
+          result.authorReview = {error:error.message, trace_id:error.traceId};
+        }
+        this.stashChat();
+        this.busy = "正在保存剧本…";
+      }
       const confirmed = (result.author_intent || this.activeVersion?.outline?.intent)?.directives || [];
       const note = ["从对话起草", ...confirmed.filter(d=>d.confirmation).map(d=>d.evidence)].join("\n");
-      const response = await this.persistScript(json, note, true, this.chatOrigin || null);
+      const response = await this.persistScript(json, note, true, this.chatOrigin || null, this.authoringRecord(result));
       if (response) {
         this.finishChat();
         window.location.assign("/apply?script=" + encodeURIComponent(response.name));
@@ -963,6 +994,7 @@ function scriptConversation(looks = {}) {
           {role: "assistant", content: this.draft ? "已生成待审核的修改建议。" : "已生成分镜草稿。"});
         this.message = "";
         this.quickOpen = false;
+        data.slow_events ??= this.reviewItem?.slow_events || this.outline?.slow_events;
         if (this.draft) {
           data.author_intent ??= this.reviewItem.author_intent;
           if (this.reviewBoard.shots.length !== data.json.shots.length) this.target = "";
@@ -1063,6 +1095,8 @@ function scriptConversation(looks = {}) {
       const confirmed = (this.draft.author_intent || this.outline?.intent)?.directives?.filter(d=>d.confirmation) || [];
       const note = [this.chatSeed ? "按对话修订" : "从对话起草", ...confirmed.map(d=>d.evidence)].join("\n");
       this.applyDraftResult(json, this.draft.notes, note, this.chatOrigin || null);
+      this.editorAuthoring = this.authoringRecord(this.draft);
+      this.authoringBasis = this.saveSnapshot();
       this.chatOpen = false;
       return true;
     },

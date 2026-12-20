@@ -6,7 +6,7 @@ import re
 from . import staging
 from .reference_prompt import HEADERS, VOCAL, retention, sentence, check_compiled
 from .speech import VOICEOVER, audible, offscreen_name, speech_mode, vocal_order
-from .reference_prompt import animal_cast, animal_blocking, cast_location, scoped_light, appearance_name
+from .reference_prompt import animal_cast, animal_blocking, cast_location, scoped_light
 
 _RESERVED = re.compile(r"<\s*(?:/?d\s*>|Picture\b|Audio\b|Subject\b|Video\b)|\(S\d+\)|\[Shot \d+\]", re.I)
 _CHARACTER = re.compile(r"\bCharacter\s+(\d+)\b", re.I)
@@ -74,13 +74,13 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
         raise ValueError(f"{act['id']}: 构图人物必须在开场可见并有对应的构图图")
     anchored = [r for r in present if r in portraits or r in figures]
     subjects = {}
-    for i, role in enumerate(present, 1):
+    # Keep unanchored speakers stable across cuts, even when the visible order changes.
+    labels = {r["id"]: f"Character {i}" for i, r in enumerate(script["roles"], 1)}
+    for role in present:
         if role in anchored:
             subjects[role] = f"<Subject {anchored.index(role)+1}>"
             continue
-        design = cards.get(role, {}).get("identity_en", "")
-        name = appearance_name(design, i)
-        subjects[role] = name if name not in subjects.values() else f"Character {i}"
+        subjects[role] = labels[role]
     animals = animal_cast(cards, present)
     speakers = dict(subjects)
     roles = {role["id"]: role for role in script["roles"]}

@@ -383,6 +383,29 @@ def test_single_speech_cap_stays_valid_if_normal_speed_does_not_fit():
     assert director.contract.allocate_frames(board) == [round(t*24)]
 
 
+def test_slow_beats_use_directed_delivery_not_punctuation(monkeypatch):
+    from webapp.services import beat_edit, author_review, story_outline
+    from tela_production.preflight import pacing
+    o = dict(roles=[dict(name="甲")],events=[
+        dict(actor="甲",type="dialogue",text="一二三四五六七八九十"*2),
+        dict(actor="甲",type="dialogue",text="不……我……要……走……了！")])
+    monkeypatch.setattr(author_review, "_ask", lambda rules,payload,parse,**kw:
+                        parse(dict(join_previous=[],slow=[1])))
+    result = beat_edit.arrange(o,[])
+    assert result["slow_events"] == ["event_001"]
+    inputs = story_outline.board_inputs(result)
+    normal = dict(inputs,slow_events=[])
+    assert director.initial_duration(inputs) > director.initial_duration(normal)
+    shot = dict(events=[dict(e,id=beat_edit.eid(i)) for i,e in enumerate(inputs["events"],1)])
+    board = dict(inputs,timing_mode="net_v1")
+    base = pacing(board,[shot],10)
+    timed = pacing(board,[shot],10,slow_events=inputs["slow_events"])
+    assert timed["beats"][0]["seconds"] > base["beats"][0]["seconds"]
+    assert timed["beats"][1] == base["beats"][1]
+    with pytest.raises(ValueError,match="慢速"):
+        beat_edit.validate(dict(result,slow_events=["event_999"]))
+
+
 def test_fixed_duration_not_overridden():
     board = {
         "timing_mode": "net_v1",
@@ -554,6 +577,20 @@ def test_only_caller_can_change_target_duration():
         Model(dict(SCRIPT, target_duration_seconds=30))
     ).invoke(prompt)
     assert json.loads(response)["target_duration_seconds"] == 10
+
+
+def test_bilingual_locations_own_the_confirmed_setting():
+    from test_api import SCRIPT
+    from webapp.services.autodraft import _StoryboardConnector
+    request = dict(mode="script",asset_header=dict(setting="室内，双方相隔一臂。"),
+                   confirmed_event_locations={"event_001":{"en":"Room.","name":"室内"}})
+    def written():
+        response = _StoryboardConnector(Model(dict(SCRIPT,setting="室内，双方相隔一米。"))).invoke(
+            [dict(role="system",content=""),dict(role="user",content=json.dumps(request))])
+        return json.loads(response)["setting"]
+    assert written() == request["asset_header"]["setting"]
+    del request["confirmed_event_locations"]
+    assert written() == "室内，双方相隔一米。"
 
 
 def test_premise_is_not_an_implicitly_locked_line():

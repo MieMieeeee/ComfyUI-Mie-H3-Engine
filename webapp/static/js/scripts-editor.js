@@ -27,6 +27,7 @@ function scriptsPage() {
     loadError: "",              /* 这份剧本读不出来时的原因（面板上直接说） */
     warnOpen: false,
     openSeq: 0, loadedName: "", loadedRevision: "",
+    editorAuthoring:null, authoringBasis:"",
     get editorOrigin() {
       return this.loadedName && this.loadedRevision
         ? {name:this.loadedName, revision:this.loadedRevision} : null;
@@ -367,6 +368,8 @@ function scriptsPage() {
         const data = await api.get(`/api/scripts/${encodeURIComponent(name)}`);
         if (ticket !== this.openSeq) return;
         this.loadedRevision = data.revision || "";
+        this.editorAuthoring = data.authoring || null;
+        this.authoringBasis = "";
         this.model = normalizeStoryboardModel(data.json);
         this.cleaned = data.json;
         this.executionState = data.execution_state || "unknown";
@@ -1017,8 +1020,9 @@ function scriptsPage() {
 
     saveBusy: false,
 
-    async persistScript(json, note, createOnly, origin = this.editorOrigin) {
+    async persistScript(json, note, createOnly, origin = this.editorOrigin, authoring = null) {
       const body = {json, note};
+      if (authoring) body.authoring = authoring;
       if (origin && origin.name !== json.name) body.copy_from = origin;
       if (createOnly) body.on_exists = "create";
       else body.expected_revision = origin?.revision || this.loadedRevision;
@@ -1041,11 +1045,14 @@ function scriptsPage() {
         const json = this.buildPayload();
         const sent = this.saveSnapshot();
         const result = await this.persistScript(json, this.changeNote || "手工修改",
-          !previousName || json.name !== previousName);
+          !previousName || json.name !== previousName, this.editorOrigin,
+          this.authoringBasis === sent ? this.editorAuthoring : null);
         if (!result) return false;
         this.selected = result.name;
         this.loadedName = result.name;
         this.loadedRevision = result.revision;
+        this.editorAuthoring = result.authoring || null;
+        this.authoringBasis = "";
         if (result.execution_changes?.length) this.executionState = "changed";
         if (sent !== this.saveSnapshot() || this.jsonDirty) {
           this.baseline = sent;

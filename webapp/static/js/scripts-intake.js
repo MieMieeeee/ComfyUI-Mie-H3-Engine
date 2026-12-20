@@ -1509,6 +1509,8 @@ const scriptsIntakePart = {
     this.validateSeq++;
     this.loadedName = origin?.name || "";
     this.loadedRevision = origin?.revision || "";
+    this.editorAuthoring = null;
+    this.authoringBasis = "";
     this.model = normalizeStoryboardModel(json);
     this.cleaned = json;
     this.tab = "preview";

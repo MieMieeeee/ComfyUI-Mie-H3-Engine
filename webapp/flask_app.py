@@ -382,6 +382,7 @@ def create_app() -> Flask:
             return jsonify(library.save_storyboard(
                 payload, note=str(data.get("note") or ""),
                 create_only=data.get("on_exists") == "create",
+                authoring=data.get("authoring"),
                 copy_from=data.get("copy_from"),
                 expected_revision=data.get("expected_revision")))
         except versions.RevisionConflict as exc:
@@ -412,8 +413,8 @@ def create_app() -> Flask:
     def api_script_version(name, number):
         """One version's script, to look at or to build on."""
         try:
-            return jsonify({"number": number,
-                            "json": versions.read_version(name, number)})
+            board = versions.read_version(name, number)
+            return jsonify(number=number, json=board, authoring=versions.authoring_for(name,board,number))
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 404
 
@@ -768,7 +769,8 @@ def create_app() -> Flask:
             if data.get("stage") == "repair_actions":
                 return jsonify(author_review.repair_actions(data.get("outline"), data.get("instruction"), data.get("messages")))
             if data.get("stage") == "camera":
-                return jsonify(author_review.camera(data.get("json"), data.get("target", ""), data.get("author_intent")))
+                return jsonify(author_review.camera(data.get("json"), data.get("target", ""),
+                                                    data.get("author_intent"), data.get("slow_events")))
             return jsonify(error="请选择剧情或分镜审核。"), 400
         except author_review.ReviewIncomplete as exc:
             story_trace.record("review", "unavailable", exc=exc)

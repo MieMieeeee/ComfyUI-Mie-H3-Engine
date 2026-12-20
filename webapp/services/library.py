@@ -396,6 +396,7 @@ def get_storyboard(name: str) -> dict:
         "sections": meta.get("sections") or [],
         "source_hash": source_fingerprint(cleaned),
         "revision": versions.fingerprint(cleaned),
+        "authoring": versions.authoring_for(name, cleaned),
         "execution_changes": changes,
         "execution_state": state,
         "execution_reason": execution_reason(state),
@@ -595,7 +596,7 @@ def execution_reason(state: str) -> str:
 
 
 def save_storyboard(payload: dict, note: str = "", *,
-                    create_only: bool = False, expected_revision=None, copy_from=None) -> dict:
+                    create_only: bool = False, expected_revision=None, copy_from=None, authoring=None) -> dict:
     """Validate and write a script asset.
 
     The write goes through the version store: the copy that is being
@@ -605,7 +606,7 @@ def save_storyboard(payload: dict, note: str = "", *,
     """
     result = versions.save_versioned(str(payload.get("name") or ""), payload,
                                      note=note, create_only=create_only, expected_revision=expected_revision,
-                                     copy_from=copy_from)
+                                     copy_from=copy_from, authoring=authoring)
     cleaned = result.get("json") or {}
     return {
         "name": cleaned.get("name", ""),
@@ -613,6 +614,7 @@ def save_storyboard(payload: dict, note: str = "", *,
         "status": result.get("status", ""),
         "preview": _script_asset.storyboard_preview(cleaned),
         "content_version": result.get("content_version", 0),
+        "authoring": versions.authoring_for(cleaned["name"], cleaned),
         "revision": versions.fingerprint(cleaned),
         "execution_changes": execution_changes(cleaned["name"], cleaned),
     }

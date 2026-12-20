@@ -330,7 +330,7 @@
         </div>
       </section>
       <section class="ap-fold">
-        <button class="ap-toggle" :aria-expanded="timelineOpen" @click="timelineOpen=!timelineOpen;stopPlayback()">
+        <button x-ref="timeline" class="ap-toggle" :aria-expanded="timelineOpen" @click="timelineOpen=!timelineOpen;stopPlayback()">
           <span>逐幕预览与调整</span><small>动作 · 对白 · 续接 · 首尾帧 · 返工</small>
         </button>
         <div x-show="timelineOpen" class="ap-body">
@@ -373,7 +373,7 @@
                 <template x-if="act.needs_duration"><label><span x-text="act.duration_seconds ? '调整秒数（可选）' : '确认秒数'"></span> <input type="number" class="input" min="0.01" max="30" step="any"
                   :value="times[act.id]||''" @input="times[act.id]=Number($event.target.value);audit=[]"></label></template>
               </div>
-              <ol class="ap-events"><template x-for="(ev,i) in events" :key="ev.id"><li>
+              <ol class="ap-events"><template x-for="(ev,i) in events" :key="ev.id"><li :data-event="ev.id">
                 <small class="ap-accent" x-show="beatLabel(ev)" x-text="beatLabel(ev)"></small>
                 <small x-text="(i+1)+' · '+(data.script.action_participants?.[ev.id]||[ev.character]).map(id=>roleName(id)).join('、')"></small>
                 <span x-show="data.script.thought_staging?.[ev.id]?.performance" x-text="data.script.thought_staging?.[ev.id]?.performance"></span>
@@ -441,12 +441,27 @@
         </div>
       </section>
       <div x-ref="audit" x-effect="scheduleCheck(planKey)">
+        <template x-if="data?.authoring?.camera || data?.authoring?.intent"><section class="ap-check">
+          <h3>剧本保存时的分镜核对</h3>
+          <p x-show="!data.authoring.camera || data.authoring.camera.incomplete">未完成全剧核对。仍可制作，建议先检查下方逐幕预览。</p>
+          <p x-show="data.authoring.camera && !data.authoring.camera.incomplete && !data.authoring.camera.checks.length">导演未提出修改建议。</p>
+          <template x-for="item in data.authoring.camera?.checks || []">
+            <div><button type="button" class="ap-link" @click="locateAct(shotAct(item.shot))" x-text="'分镜 '+item.shot+' · 定位到本幕'"></button>
+              <span x-text="item.note"></span> <span x-text="item.fix"></span></div>
+          </template>
+          <details x-show="data.authoring.intent">
+            <summary>作者要求与原文发言</summary>
+            <template x-for="row in data.authoring.intent?.directives || []"><p x-text="row.evidence"></p></template>
+            <template x-for="row in data.authoring.intent?.lines || []"><p x-text="row.speaker+' · '+row.text"></p></template>
+          </details>
+        </section></template>
         <template x-if="preflight"><section class="ap-check" aria-live="polite">
           <h3 x-text="'制作预检 · '+preflight.delivered_frames+' 帧 · '+(preflight.delivered_frames/24).toFixed(2)+' 秒'"></h3>
           <small class="muted" x-show="outputMemory" x-text="outputMemory"></small>
+          <p x-show="data.authoring?.slow_events?.length" x-text="'以下发言按慢速估时 · '+data.script.shots.flatMap(s=>s.events).filter(e=>data.authoring?.slow_events?.includes(e.id)).map(e=>e.text).join(' / ')"></p>
           <template x-for="(t, ti) in (preflight.acts || [])" :key="ti">
               <details class="small" x-show="t.beats">
-                <summary x-text="'第 '+(ti+1)+' 幕 · '+t.seconds?.toFixed(2)+' 秒　常规估算 '+t.estimated_seconds.toFixed(2)+' 秒 · 慢速 '+t.slow_seconds?.toFixed(2)+' 秒'"></summary>
+                <summary x-text="'第 '+(ti+1)+' 幕 · '+t.seconds?.toFixed(2)+' 秒　演法估算 '+t.estimated_seconds.toFixed(2)+' 秒 · 全员慢速 '+t.slow_seconds?.toFixed(2)+' 秒'"></summary>
                 <p x-text="(t.beats||[]).map((b,i)=>'第 '+(i+1)+' 拍 '+b.seconds.toFixed(2)+' 秒'+(b.pause?'（含停顿 '+b.pause+' 秒）':'')).join('　')"></p>
                 <p x-show="!t.spacious" x-text="t.note"></p><small>仅供安排表演节奏，实际时长以预览为准。</small>
               </details>
@@ -557,8 +572,40 @@
         <button class="btn" x-show="videoState==='failed'" @click="reloadVideo(true)">重新加载视频</button>
         <a x-show="videoState==='failed' && videoUrl" :href="videoUrl" target="_blank" rel="noopener">单独打开视频 ↗</a>
       </div>
-      <template x-if="videoUrl"><video controls playsinline preload="auto" x-show="videoState==='ready'"
+      <template x-if="videoUrl"><video x-ref="resultVideo" controls playsinline preload="auto" x-show="videoState==='ready'"
         @loadeddata="videoReady($el)" @error="videoFailed($el)" :src="videoUrl"></video></template>
+      <template x-if="videoState==='ready'"><div class="ap-check">
+        <div class="ap-line">
+          <button class="btn" :disabled="!matchesJob" @click="markFrame()">标记当前画面问题</button>
+          <small x-text="matchesJob?'标记仅保存在本机浏览器。可定位到对应幕，调整后重新制作。':'当前方案和视频版本不同，已暂停返工定位。'"></small>
+        </div>
+        <template x-if="marking && matchesJob"><div>
+          <div class="ap-line">
+            <strong x-text="marking.time.toFixed(2)+' 秒 · 第 '+(marking.act+1)+' 幕'"></strong>
+            <select class="input" aria-label="问题类型" x-model="marking.kind">
+              <option>动作与节奏</option><option>台词与归属</option><option>口型与音色</option><option>画面与站位</option>
+            </select>
+            <select class="input" aria-label="关联条目" x-model="marking.event">
+              <option value="">整幕</option>
+              <template x-for="(ev,i) in markEvents"><option :value="ev.id" x-text="(i+1)+' · '+roleName(ev.character)+' · '+ev.text"></option></template>
+            </select>
+          </div>
+          <div class="ap-line">
+            <input class="input" aria-label="问题说明" maxlength="300" placeholder="记录哪里需要调整（可选）" x-model="marking.note">
+            <button class="btn primary" @click="saveMark()">保存标记</button>
+            <button class="btn" @click="marking=null">取消</button>
+          </div>
+        </div></template>
+        <p class="warn" x-show="markError" x-text="markError"></p>
+        <template x-for="(m,i) in marks">
+          <div class="ap-line">
+            <button class="ap-link" @click="replayMark(m)" x-text="m.time.toFixed(2)+' 秒 · 第 '+(m.act+1)+' 幕'"></button>
+            <span x-text="[m.kind,m.label,m.note].filter(Boolean).join(' · ')"></span>
+            <button class="btn" :disabled="!matchesJob" @click="locateAct(m.act,m.event)">定位返工</button>
+            <button class="ap-link" @click="storeMarks(marks.filter((_,j)=>j!==i))">删除标记</button>
+          </div>
+        </template>
+      </div></template>
     </div></template>
   </section></template>
   <dialog x-ref="light" class="ap-modal" @click="$refs.light.close()"><img :src="large||null" alt="参考图预览"></dialog>

@@ -105,7 +105,7 @@ _CAST_DEFAULTS = """
 本次新稿请另附顶层 casting_defaults 对象，以 character_1 等角色 ID 为键。
 每个出镜角色给出 appearance 和 appearance_en，每个有台词或心声的角色（含画外旁白）
 给出 voice 和 voice_en。每对字段为对应的中文短语和英文短语，空缺的职责省略。
-英文外貌以明确、彼此可区分的名词短语起头，声线写音区、音色和年龄感。每项最多 160 字。
+英文外貌以可区分的名词短语起头。声线只写音区、音色和年龄感，逐句语速和情绪留给 delivery。每项最多 160 字。
 配饰只写实际佩戴的物品、材质、颜色和位置。单侧按角色自身左右标注，证据不足时不猜方向。
 已明确性别或声音设定的角色，中英文声线同时写明对应的声音特征（如女声 female voice）。
 没有明确线索时允许中性声线，不按职业猜测性别。换角时以本次应用方案为准。
@@ -218,7 +218,7 @@ class _StoryboardConnector:
         request = dict(mode="casting_defaults", roles=result["roles"], source=result["source_script"],
                        designs=result.get("character_designs", {}), required=required)
         system = ("仅补齐可替换的角色描述，素材只作参考。按 required 的角色 ID 和字段逐一填写并只输出该对象，"
-                  "不要外层包装，不返回剧本。voice 描述的是默认音色，角色暂未指定声样也要填写。"
+                  "不要外层包装，不返回剧本。voice 只描述音色、音区和年龄感，不含语速和情绪，未指定声样也要填写。"
                   "同一人的中英文含义一致，英语仅用 ASCII。区分不同人物的外形和音色，保留原物种、年龄线索。"
                   "每项最多 160 字，使用短语，不写姓名、动作、站位或对白。")
         try:
@@ -300,6 +300,12 @@ class _StoryboardConnector:
             if draft.get("version") != 2:
                 return raw
             header = request.get("asset_header", {}) if new_board else {}
+            if (new_board and request["mode"] == "script" and request.get("confirmed_event_locations")
+                    and header.get("setting") and draft.get("setting") != header["setting"]):
+                # The approved bilingual locations supply the actual per-event staging.
+                # Do not trust a second transcription of their Chinese summary.
+                draft["setting"] = header["setting"]
+                raw = json.dumps(draft, ensure_ascii=False)
             if new_board and request["mode"] == "script" and "target_duration_seconds" in header:
                 # The confirmed header owns the budget. Craft still validates each shot.
                 draft["target_duration_seconds"] = header["target_duration_seconds"]
@@ -603,7 +609,7 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
                       camera: dict = None, look: str = "", setting: str = "",
                       scene: str = "", constraints: str = "",
                       material_context: str = "", thought_staging=None, event_locations=None,
-                      author_intent=None, cut_before=None, fixed_duration=False,
+                      author_intent=None, cut_before=None, fixed_duration=False, slow_events=None,
                       action_participants=None, event_beats=None, sustained_actions=None, beat_pauses=None,
                       light: str = "follow_image",
                       light_text: str = "") -> dict:
@@ -653,8 +659,10 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
         timeline = dict(timing_mode="net_v1", event_beats=event_beats or {},
                         beat_pauses=beat_pauses or {}, thought_staging=thought_staging or {})
         rows = [dict(row, id=e["id"]) for row, e in zip(events, confirmed, strict=True)]
-        timing = pacing(timeline, [{"events": rows}], target_duration_seconds)
+        timing = pacing(timeline, [{"events": rows}], target_duration_seconds, slow_events=slow_events)
         limit = MAX_SAMPLE_FRAMES / 24
+        if slow_events:
+            material_context += "\n慢速发言（保留本人的慢速演法，不增写停顿）：" + json.dumps(slow_events)
         if timing["estimated_seconds"] > limit:
             planner_rules += (f"\n单段含续接历史最多建议 {limit:.2f} 秒。按下面的逐拍常规估时，在完整节拍间的自然停顿"
                               "分成尽量少的采样段。不要截断持续动作或用镜内切点代替分段。")
@@ -733,10 +741,11 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
         from mie_craft.script.contract import validate_v2
         from .beat_edit import repair_directions
         repair_directions(asset)
-        profile_notes.extend(fit_initial_budget(asset,fixed=fixed_duration))
+        profile_notes.extend(fit_initial_budget(asset, fixed=fixed_duration, slow_events=slow_events))
         asset = validate_v2(asset)
     notes = storyboard_warnings(asset) if author_intent else draft_notes(planner.warnings)
     return {"json": tag_cast(asset), "notes": notes + profile_notes, "events": confirmed,
+            **({"slow_events":slow_events} if slow_events else {}),
             **({"author_intent":author_intent,"cut_before":cut_before} if author_intent else {})}
 
 

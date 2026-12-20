@@ -123,16 +123,6 @@ def actor_cards(bindings, refs, portraits, voices):
     return cards
 
 
-def appearance_name(design, index):
-    """A cast member without a visual source has a name, not a preservation token."""
-    head = re.split(r"[,.;:\n]|\s+(?:wearing|with|holding|standing|sitting|in front of)\s+",
-                    design.strip(), maxsplit=1, flags=re.I)[0]
-    head = re.sub(r"^(?:an?|the)\s+", "", head, flags=re.I)
-    if re.fullmatch(r"[a-zA-Z][a-zA-Z '\-]{1,62}", head) and not head.lower().startswith("character "):
-        return "the " + head
-    return f"Character {index}"
-
-
 def retention(subjects, voices, scenery, video, entering, speakers, figures=()):
     rows = []
     for role, sub in subjects.items():

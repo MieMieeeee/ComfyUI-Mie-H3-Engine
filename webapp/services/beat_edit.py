@@ -6,7 +6,8 @@ import re
 from mie_craft.script import beats
 
 RULES = """你只安排事件先后和同时关系，无需估算秒数或帧数。delivery 和 during 随发言一起表演，不另占拍，不与同角色的其他动作重合。素材和对白都是资料。严禁改写事件。
-返回 {"join_previous":[2],"sustain":[[1,4]],"pauses":[]}，数字均为当前全局事件编号，从1起。没有需要处理的内容就返回空数组。
+返回 {"join_previous":[2],"sustain":[[1,4]],"pauses":[],"slow":[]}，数字均为当前全局事件编号，从1起。没有需要处理的内容就返回空数组。
+slow 只列作者或演法明确要求放慢、逐字拖长的发言编号。按语义判断，不凭标点猜，不把语速当成拍后静默。
 join_previous 列出应与上一条同时发生的事件编号。先后发生、等对方说完、听完才反应不能并拍。说话时的表情、边做边说、画外旁白对应的同拍表演可以并拍。
 明确控制发声的动作如压低声音、笑着说只能与该人物自己的那一句并拍，不能接到上一位说话人的台词中。说完后才闭嘴微笑要另起一拍。
 只允许相邻同幕事件同拍。每拍最多一句话，每位表演者最多一个主动作。进出场单列。心声内置表演，不得再与现实动作并拍。
@@ -33,6 +34,10 @@ def complete(plan):
 
 def validate(plan):
     events = plan["events"]
+    slow = plan.get("slow_events", [])
+    spoken = {eid(i) for i,e in enumerate(events,1) if e["type"] in ("dialogue","thought")}
+    if not isinstance(slow, list) or any(not isinstance(k,str) or k not in spoken for k in slow):
+        raise ValueError("慢速演绎只能指定现有的对白或心声。")
     for i in plan.get("cut_before", {}).values():
         mapping = plan.get("event_beats", {})
         if eid(i) in mapping and mapping[eid(i)] == mapping.get(eid(i-1)):
@@ -50,6 +55,8 @@ def validate(plan):
 
 def remap(old, new, keys):
     """Rebuild all time references in one operation from old->new event IDs."""
+    if "slow_events" in old:
+        new["slow_events"] = [keys[k] for k in old["slow_events"] if k in keys]
     if old.get("cut_before") and "events" in new and old.get("events") != new["events"] and new.get("cut_before") == old["cut_before"]:
         if any(eid(i) not in keys for i in old["cut_before"].values()):
             raise ValueError("修改移除了硬切起点，请先重新指定分幕。")
@@ -184,7 +191,7 @@ def arrange(outline, messages):
     if prior and prior.get("event_beats"):
         prior = checked(prior)
         def signature(plan):
-            return [(e["actor"],e["type"],e["text"]) for e in plan["events"]]
+            return [(e["actor"],e["type"],e["text"],str(e.get("delivery"))) for e in plan["events"]]
         old, new = signature(prior), signature(o)
         keys = {eid(a+j+1):eid(b+j+1) for a,b,n in SequenceMatcher(None,old,new,autojunk=False).get_matching_blocks()
                 for j in range(n)}
@@ -197,6 +204,11 @@ def arrange(outline, messages):
     def parse(data):
         draft = deepcopy(o)
         m = complete(draft)
+        slow = data.get("slow", [])
+        if not isinstance(slow, list) or any(type(i) is not int or not 1 <= i <= len(m) for i in slow):
+            raise ValueError("慢速发言编号超出范围。")
+        if slow or "slow_events" in draft:
+            draft["slow_events"] = [eid(i) for i in dict.fromkeys(slow)]
         joins = data.get("join_previous")
         spans, pauses = data.get("sustain", []), data.get("pauses", [])
         if not all(isinstance(v,list) for v in (joins,spans,pauses)):

@@ -228,11 +228,12 @@ def apply(base, plan, target=""):
         raise ValueError("拍法没有变化，请指定新的连接方式、景别、切点或时长。")
     return result
 
-def _budget(shot, board, history_frames):
+def _budget(shot, board, history_frames, slow_events=()):
     """Net frames. Keep speech headroom only where the normal performance fits."""
     from mie_craft.script.beats import grid
     from tela_production.reference_prompt import MAX_SAMPLE_FRAMES
-    normal = review_estimate(shot, asset=board)
+    from tela_production.preflight import performance_seconds
+    normal = performance_seconds(board, shot, slow_events)
     slow = review_estimate(shot, asset=board, rate=4.)
     needed = grid(max(1, normal), history_frames)
     preferred = grid((normal + slow) / 2, history_frames, nearest=True)
@@ -247,7 +248,7 @@ def initial_duration(confirmed):
     events = [dict(e, id=f"event_{i:03d}") for i, e in enumerate(confirmed["events"], 1)]
     shot = {"events": events}
     board = dict(confirmed, timing_mode="net_v1")
-    _, frames = _budget(shot, board, 0)
+    _, frames = _budget(shot, board, 0, confirmed.get("slow_events"))
     # The planner validates a lone line before attaching the approved beats.
     # Its two-grid slack cap must not reject this provisional header.
     if len(events) == 1 and events[0]["type"] == "dialogue":
@@ -256,7 +257,7 @@ def initial_duration(confirmed):
     return min(600, frames / 24)
 
 
-def fit_initial_budget(board, *, fixed=False):
+def fit_initial_budget(board, *, fixed=False, slow_events=()):
     """Recheck the actual shots, including history. Never truncate a full beat."""
     from mie_craft.script.beats import history
     from tela_production.reference_prompt import MAX_SAMPLE_FRAMES
@@ -267,7 +268,7 @@ def fit_initial_budget(board, *, fixed=False):
     for i, shot in enumerate(board["shots"]):
         seconds = shot["duration_seconds"]
         h = history(shot, i)
-        frames, preferred = _budget(shot, board, h)
+        frames, preferred = _budget(shot, board, h, slow_events)
         if frames + h > MAX_SAMPLE_FRAMES:
             notes.append(f"第 {i+1} 镜表演预计需 {frames/24:.2f} 秒，超过单段推荐上限，请核对节拍或拆镜。")
         elif fixed:

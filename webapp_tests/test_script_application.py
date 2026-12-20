@@ -372,7 +372,8 @@ def test_mixed_profiles_and_confirmed_figure(client, application):
     shots = compile_application(snapshot).plan["shots"]
     p = "\n".join(shots[0]["prompt"])
     assert len(shots[0]["references"]["pictures"])==2 and not shots[0]["references"]["voices"]
-    assert "a kitten wearing a red bow" in p and "the small lamb (S1)" in p
+    assert "a kitten wearing a red bow" in p and "Character 2: a small lamb" in p
+    assert "Character 2 (S1)" in p
     assert "a bright and airy voice" in p and "<Subject 3>" not in p
     assert "<Subject 2> is the figure behind the counter in <Picture 2>" in p
     assert "partially_preserved" in p and "spatial layout only" not in p
