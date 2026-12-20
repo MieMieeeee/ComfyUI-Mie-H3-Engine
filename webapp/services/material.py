@@ -34,6 +34,9 @@ def _reader_prompt(payload):
     prior = payload.get("当前有效清单")
     if prior:
         parts.append(_DELTA)
+        if payload.get("图片识读原文"):
+            parts.append('若作者只在纠正图片中一句话的识读错误，只交 {"correction":{"line":"原文编号","old":"误读片段","new":"作者给出的正确片段"}}。'
+                         '只填改动的连续字词，new 必须逐字来自本轮。没有指出正确文字或无法定位时交 {"correction":null}，不得猜。普通剧情改写仍交增量。')
         parts.append('只调某句语气时可只交 replace 和 delivery，replace 用该句原文编号，无需抄旧台词。')
         if _single_instruction([payload.get(k, "") for k in ("作者输入", "图片原文", "演法说明")]):
             parts.append(_INSTRUCTION)
@@ -382,7 +385,33 @@ def _check_bubbles(bubbles, lines, changed):
             raise ValueError(f"请按气泡的 sender 分组。第 {n} 条与相同代号的气泡属于同一人，不同代号必须分开。")
 
 
-def interpret(connector, text, image_text="", style=None, prior=None, *, entries=None, bubbles=None):
+class _UnclearCorrection(ValueError):
+    pass
+
+
+def _correct_quote(data, original, prior, text, entries):
+    """Resolve one explicit transcription edit, keeping source and event IDs intact."""
+    edit = data.get("correction")
+    if edit is None:
+        raise _UnclearCorrection("请指出图片里哪句读错了，并写出正确的字。当前稿已保留。")
+    if (set(data) != {"correction"} or not isinstance(edit, dict)
+            or set(edit) != {"line", "old", "new"}):
+        raise ValueError("请只指出一处识读错误和正确原文。")
+    row = next((r for r in prior["lines"] if r["id"] == edit["line"]), None)
+    event = next((e["事件"] for e in entries if e.get("原文编号") == edit["line"]), None)
+    old, new = _text(edit["old"], 1800), _text(edit["new"], 1800)
+    if (not row or not event or old == new or new not in text or row["text"].count(old) != 1
+            or original.count(row["text"]) != 1 or "\n" in new or "\r" in new):
+        raise ValueError("请核对原文编号、误读片段和作者给出的正确文字。")
+    before = row["text"]
+    after = before.replace(old, new, 1)
+    image = _text(original.replace(before, after, 1), 6000)
+    corrected = merge({"lines": [{"replace": row["id"], "text": after}]}, [image], prior)
+    return dict(corrected, correction={"event": event, "before": before, "after": after, "image": image})
+
+
+def interpret(connector, text, image_text="", style=None, prior=None, *, entries=None, bubbles=None,
+              original_image=""):
     from .autodraft import _json_object
 
     style = style or {}
@@ -419,6 +448,8 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
         payload["当前有效清单"] = checked(prior)
         if entries:
             payload["当前剧情条目"] = entries
+            if original_image and not image_text:
+                payload["图片识读原文"] = _text(original_image, 6000)
     if bubbles:
         payload["图片气泡"] = bubbles
         story_trace.record("understand", "bubbles", count=len(bubbles),
@@ -433,8 +464,13 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
     for attempt in range(2):
         story_trace.record("understand", attempt=attempt+1, revision=bool(prior))
         raw = connector.invoke(messages, temperature=0.2, max_tokens=2200)
+        data = None
         try:
             data = _json_object(raw)
+            if "correction" in data and payload.get("图片识读原文"):
+                result = _correct_quote(data, payload["图片识读原文"], payload["当前有效清单"], sources[0], entries)
+                story_trace.record("understand", "corrected", attempt=attempt+1, item=result["correction"]["event"])
+                return result
             merged = merge(data, sources, prior)
             if (prior and not image_text and data.get("style_only") is True
                     and merged.get("visual_style") and merged["visual_style"] == data.get("visual_style")
@@ -448,10 +484,15 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
             story_trace.record("understand", "validated", attempt=attempt+1,
                                lines=len(merged["lines"]), directives=len(merged["directives"]))
             return merged
+        except _UnclearCorrection as exc:
+            story_trace.record("understand", "clarify", attempt=attempt+1)
+            raise
         except ValueError as exc:
             facts = dict(field=exc.field, item=exc.item) if isinstance(exc, _UnverifiedQuote) else {}
             story_trace.record("understand", "error" if attempt else "retry", attempt=attempt+1, exc=exc, **facts)
             if attempt:
+                if payload.get("图片识读原文") and isinstance(data, dict) and "correction" in data:
+                    raise ValueError("还不能确定图片里哪几个字读错了。请写明第几句、误读的字和正确原文。当前稿已保留。") from exc
                 if prior and isinstance(exc, _UnverifiedQuote):
                     reason = ("助手未能逐字核对新台词。改词请用引号标出新台词，只改演法请注明保留原话。"
                               if exc.field == "lines" else "助手未能核对修改依据。请分开写明要改的条目和具体要求。")
@@ -509,6 +550,12 @@ def check_locks(reading, events):
 
 
 def role_name(name):
+    # Both "identity (I)" and "I (identity)" occur in cast lists.
+    for left, right in (("（", "）"), ("(", ")")):
+        label, sep, detail = name.strip().partition(left)
+        if (sep and label.strip().casefold() in {"我", "本人", "第一人称", "i", "me"}
+                and detail.endswith(right) and right not in detail[:-1] and left not in detail):
+            return detail[:-1].strip() or label.strip()
     return re.sub(
         r"\s*[（(]\s*(?:我|本人|第一人称|I|me)\s*[）)]\s*$", "", name, flags=re.I
     ).strip()

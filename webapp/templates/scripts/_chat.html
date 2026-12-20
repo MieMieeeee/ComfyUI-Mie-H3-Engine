@@ -65,10 +65,24 @@
         <details open class="writer-original">
           <summary>原始素材</summary>
           <template x-if="sourcePhoto"><a :href="sourcePhoto" target="_blank" rel="noopener"><img :src="sourcePhoto" alt="原始素材图"></a></template>
-          <details x-show="turns[0]?.image_text"><summary>图片识读原文</summary><p x-text="turns[0]?.image_text"></p></details>
+          <details x-show="turns[0]?.image_text">
+            <summary x-text="correctedImageText ? '图片文字 · 已更正' : '图片识读原文'"></summary>
+            <p x-text="correctedImageText || turns[0]?.image_text"></p>
+            <details x-show="correctedImageText"><summary>查看首次识读</summary><p x-text="turns[0]?.image_text"></p></details>
+            <small class="muted" x-show="!draft">读错字时，直接在修改剧情里写「第几句把哪个字看错了，应该是什么」。</small>
+          </details>
           <p x-text="turns[0]?.content"></p>
         </details>
         <p class="small muted" x-show="styleSummary" x-text="styleSummary"></p>
+        <template x-if="outline?.direction">
+          <details class="speech-review">
+            <summary>导演演绎建议</summary>
+            <p class="small"><b>表演节奏　</b><span x-text="outline.direction.acting"></span></p>
+            <p class="small"><b>场景氛围　</b><span x-text="outline.direction.atmosphere"></span></p>
+            <p class="small"><b>视觉重点　</b><span x-text="outline.direction.focus"></span></p>
+            <p class="small muted">建议仅供参考，实际表演以剧情条目为准，拍法可在分镜中调整。</p>
+          </details>
+        </template>
       <template x-if="sourceReading?.viewpoint || sourceReading?.lines?.length || sourceReading?.directives?.length || sourceReading?.conditions?.length || sourceReading?.question">
         <details class="speech-review" :open="!!sourceReading.question">
           <summary x-text="sourceReading.lines.length ? '原文发言核对 · '+sourceReading.lines.length+' 句' : '素材理解与拍摄要求'"></summary>
@@ -438,6 +452,9 @@
             </template>
           </div>
           <p class="small" x-text="styleDescription"></p>
+          <label class="small"><input type="checkbox" x-model="directStory" @change.debounce.100ms="stashChat()">
+            导演演绎设计</label>
+          <p class="small muted" x-text="directStory ? '首稿多一步，设计关键反应、场景氛围和视觉重点。' : '极简模式，直接按素材和所选演法起草。'"></p>
           <input class="input" type="text" maxlength="600" aria-label="补充演法" x-model="styleNote"
                  :placeholder="chosenStyle === 'custom' ? '写下你想怎么演' : '补充演法（可选），例如两人始终同框'"
                  @input.debounce.150ms="stashChat()">

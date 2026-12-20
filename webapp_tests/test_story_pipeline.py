@@ -232,6 +232,47 @@ def test_read_before_cast_preserves_source_and_checks_speaker():
     assert [e["actor"] for e in result["outline"]["events"]] == roles + ["妻子"]
 
 
+@pytest.mark.parametrize("direct,failed", [(False,False),(True,False),(True,True)])
+def test_direction_is_optional_and_separate_from_author_evidence(direct, failed):
+    from webapp.services import performance
+    design = dict(acting="抬眼再答",atmosphere="树影",focus="看向说话人",framing="medium_close_up")
+    reading = material.merge({"lines":[dict(speaker="甲",text="你好",locked=True)]}, ["你好"])
+    calls = []
+    class Steps:
+        def invoke(self, messages, **options):
+            system = messages[0]["content"]
+            data = json.loads(messages[1]["content"])
+            calls.append(system)
+            if system == performance.DESIGN:
+                if failed:
+                    raise TimeoutError()
+                return json.dumps(design)
+            if "草拟事件" in data:
+                assert "导演建议" not in data
+                return '{"issue":""}'
+            if "人物表" in data:
+                assert data.get("导演建议") == (design["acting"] if direct and not failed else None)
+                return json.dumps(dict(events=[line("甲","你好")]))
+            assert data.get("建议氛围") == (design["atmosphere"] if direct and not failed else None)
+            return json.dumps(dict(roles=[dict(name="甲")],setting="林中",
+                                   scenes=[dict(name="林中",en="In a forest",blocking={"甲":"左"})]))
+    user = dict(content="你好",performance=dict(direct=direct),reading=reading)
+    result = story_outline.write(Steps(),[user])
+    o = result["outline"]
+    assert calls.count(performance.DESIGN) == int(direct)
+    assert o["intent"] == reading and o["events"][0]["text"] == "你好"
+    assert bool(result.get("review_warning")) == failed
+    if direct and not failed:
+        assert o["direction"] == design
+        board = story_outline.board_inputs(o)
+        assert board["camera"]["framing"] == design["framing"]
+        assert design["focus"] in board["material_context"]
+        o["intent"]["directives"] = [dict(id="d1",kind="camera",evidence="全片固定中景")]
+        assert "camera" not in story_outline.board_inputs(o)
+    else:
+        assert "direction" not in o
+
+
 def test_ask_only_when_attribution_uncertain():
     result = material.merge(
         {"lines": [], "directives": [], "question": "中间这句由谁说？"}, [SOURCE]

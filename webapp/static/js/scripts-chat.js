@@ -1,6 +1,7 @@
 const SCRIPT_CHAT_CACHE = "mie-script-chat:v1";
 const STORY_STEPS = {
   image: [0, "识读图片文字"], understand: [0, "理解素材与发言归属"],
+  direction: [1, "设计表演、氛围和视觉重点"],
   cast: [1, "确定人物和场景"], places: [1, "设置场景与站位"], place_fields: [1, "补齐场景信息"],
   performance: [1, "整理表演要求"], events: [2, "编排动作与对白"], positions: [1, "修正人物站位"],
   cue_translation: [2, "核对语气与同步动作"],
@@ -215,6 +216,9 @@ function scriptConversation(looks = {}) {
     get sourceReading() {
       return (this.activeVersion?.outline?.intent || this.activeVersion?.material) || null;
     },
+    get correctedImageText() {
+      return this.turns.findLast(turn => turn.image_correction)?.image_text || "";
+    },
     speechChanges(section) {
       const edits = [];
       for (const [i, field] of [...section.querySelectorAll("input")].entries()) {
@@ -386,6 +390,7 @@ function scriptConversation(looks = {}) {
     },
     styleId: "",
     styleNote: "",
+    directStory: true,
     series: null,
 
     get choosingStyle() {
@@ -440,7 +445,7 @@ function scriptConversation(looks = {}) {
     splitStories() {
       if (this.busy || this.attachment || this.series || this.segments.length < 2) return;
       this.series = {index: 0, items: this.segments.map(message =>
-        ({message, styleId: this.styleId, styleNote: this.styleNote}))};
+        ({message, styleId: this.styleId, styleNote: this.styleNote, directStory:this.directStory}))};
       this.restoreStory(this.series.items[0]);
       this.stashChat();
     },
@@ -482,6 +487,7 @@ function scriptConversation(looks = {}) {
         this.lookChoice = saved.lookChoice==="" || Object.hasOwn(looks,saved.lookChoice) ? saved.lookChoice : null;
         this.styleId = Object.hasOwn(SCRIPT_STYLES, saved.styleId) ? saved.styleId : "";
         this.styleNote = saved.styleNote || "";
+        this.directStory = saved.directStory !== false;
         this.turns = saved.turns || [];
         this.synopsis = saved.synopsis || "";
         this.discussionStart = saved.discussionStart || 0;
@@ -501,7 +507,7 @@ function scriptConversation(looks = {}) {
 
     storyState() {
         return {
-          styleId: this.styleId, styleNote: this.styleNote, lookChoice:this.lookChoice,
+          styleId: this.styleId, styleNote: this.styleNote, directStory:this.directStory, lookChoice:this.lookChoice,
           seed: this.chatSeed, target: this.target, proposal: this.proposal, parked: this.parked,
           storyProposal: this.storyProposal,
           storyNotice: this.storyNotice, storyTrace: this.storyTrace,
@@ -545,6 +551,7 @@ function scriptConversation(looks = {}) {
     resetChat() {
       if (this.busy || !window.confirm(this.series ? "开始新对话？所有分条草稿将清空，已保存的资产不受影响。" : "开始新对话？本次对话和对话中的草稿将清空。")) return;
       this.styleId = this.styleNote = "";
+      this.directStory = true;
       this.lookChoice = null;
       this.storyNotice = this.storyTrace = "";
       this.series = null;
@@ -677,7 +684,7 @@ function scriptConversation(looks = {}) {
       if (this.busy || this.storyProposal || !previous) return;
       const request = this.turns.at(-2);
       if (!this.message.trim() && !request.actionRepair) {
-        this.message = [request.content, request.image_text].filter(Boolean).join("\n");
+        this.message = [request.content, !request.image_correction && request.image_text].filter(Boolean).join("\n");
       }
       this.turns = this.turns.slice(0, -2);
       this.synopsis = previous;
@@ -694,7 +701,7 @@ function scriptConversation(looks = {}) {
       this.busy = "chat";
       const user = { role: "user", content: (this.target ? "分镜 " + this.target + "：" : "") +
         (text || (attachment ? "请根据这张素材图写作。" : "请把前面的素材整理成剧本梗概。")) };
-      if (this.choosingStyle) user.performance = {mode: this.chosenStyle, note: this.styleNote.trim()};
+      if (this.choosingStyle) user.performance = {mode: this.chosenStyle, note: this.styleNote.trim(), direct:this.directStory};
       const original = this.message;
       this.message = "";
       this.pendingTurn = user.content;
@@ -753,6 +760,7 @@ function scriptConversation(looks = {}) {
           this.synopsis = result.reply;
         }
         if (result.image_text) user.image_text = result.image_text;
+        if (result.image_correction) user.image_correction = true;
         this.pendingTurn = "";
         this.turns = [...this.turns, user, { role: "assistant", content: result.reply, namedRoles: !this.draft,
           ...(this.draft ? {discussion:true, storyRequest:result.story_request} : {}),

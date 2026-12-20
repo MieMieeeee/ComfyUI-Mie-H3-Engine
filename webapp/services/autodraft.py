@@ -254,6 +254,7 @@ class _StoryboardConnector:
             rules = self.planner_rules + (_CAST_DEFAULTS if new_board else "")
             if new_board:
                 self.defaults = {}
+                rules += "\nexecution.visible_state 只用肯定句写开场画面中看得见的物体和状态，不写缺席者、排除项或否定句。"
                 if request.get("mode") == "script" and not request.get("asset_header", {}).get("character_designs"):
                     rules += "\n未指定原稿外貌，默认外貌只写在 casting_defaults。不要另外生成 character_designs 和 execution.character_designs。"
                 if request.get("mode") == "script" and not request.get("asset_header", {}).get("scene"):

@@ -883,6 +883,8 @@ def checked(data):
         raise ValueError("场景或语言无效。")
     events = _events(data.get("events"), roles, language=language)
     plan = dict(events=events, setting=setting, language=language)
+    if "direction" in data:
+        plan["direction"] = acting.checked_design(data["direction"])
     if "scenes" in data:
         plan["scenes"] = _declarations(data["scenes"], roles, stage="saved")
     plan["roles"] = _stage(roles, events, plan.get("scenes"))
@@ -946,6 +948,11 @@ def read_material(connector, image):
     return _image_source(connector, image)[0]
 
 
+def _original_image(turns):
+    return next((t["image_text"] for t in reversed(turns[::2]) if t.get("image_correction") and t.get("image_text")),
+                turns[0].get("image_text", ""))
+
+
 def understand(connector, turns, image=None):
     if not isinstance(turns, list) or not turns or len(turns)>41 or not all(isinstance(t,dict) for t in turns):
         raise ValueError("素材和轮次无效。")
@@ -962,7 +969,18 @@ def understand(connector, turns, image=None):
                    for row in _reading_refs(previous)]
         intent.annotate_cues(entries, previous["intent"]["lines"], previous["events"])
     reading = intent.interpret(connector, text, source, last.get("performance"), prior,
-                               entries=entries, bubbles=bubbles)
+                               entries=entries, bubbles=bubbles,
+                               original_image=_original_image(turns[:-1]) if prior else "")
+    correction = reading.pop("correction", None)
+    if correction:
+        event = previous["events"][correction["event"] - 1]
+        event["text"] = correction["after"]
+        previous["intent"] = reading
+        # Do not pass obsolete prose about the misread line to the shot planner.
+        previous.pop("direction", None)
+        fixed = checked(previous)
+        return dict(reply=paragraph(fixed), outline=fixed, material=reading,
+                    image_text=correction["image"], image_correction=True)
     if reading.pop("style_only", False) and prior:
         previous["intent"] = dict(previous["intent"], visual_style=reading["visual_style"],
                                   style_evidence=reading["style_evidence"])
@@ -1018,7 +1036,7 @@ def write(connector, turns, image=None):
     refs = _reading_refs(previous) if previous else []
     replacements, scene_notes = _revision_targets(turns[-1]["content"], refs, old_events)
     insertions = _insertions_after_dialogue(turns[-1]["content"], old_events)
-    context = {"素材": turns[0].get("image_text") or turns[0]["content"], "作者要求": turns[-1]["content"]}
+    context = {"素材": _original_image(turns) or turns[0]["content"], "作者要求": turns[-1]["content"]}
     if previous:
         context["上一稿幕及条目"] = refs
         context["锁定的逐字替换"] = replacements
@@ -1032,12 +1050,22 @@ def write(connector, turns, image=None):
     last = turns[-1]
     result = (dict(material=intent.checked(last["reading"]),image_text=last.get("image_text",""))
               if "reading" in last and not image else understand(connector,turns,image))
+    if result.get("image_correction"):
+        return result
     reading, source = result["material"], result["image_text"]
     if source:
         context["本轮图片文字"] = source
     mode, questions, pause = ("auto", [], False) if previous else acting.prepare(turns[0], context, source)
     narrator_scenes = set(reading["narrator_scenes"])
     context["素材理解"] = reading
+    design, design_notice = None, ""
+    if not previous and turns[0].get("performance", {}).get("direct") is True:
+        try:
+            design = _ask(connector, acting.DESIGN, json.dumps(context, ensure_ascii=False),
+                          acting.checked_design, stage="direction", attempts=1, temperature=.35)
+        except Exception as exc:
+            story_trace.record("direction", "ignored", exc=exc)
+            design_notice = "导演设计未完成，已沿用原素材起草。"
     if previous:
         context.pop("此前作者要求", None)
         context["有效要求说明"] = "旧稿只用于定位，已撤销要求不再执行。directives 是有效作者要求，conditions 仅为推断。"
@@ -1065,7 +1093,10 @@ def write(connector, turns, image=None):
         return roles, origins, setting, language, relationships, allowed, data.get("scenes")
 
     roles, origins, setting, language, relationships, mode_changes, proposed = _ask(
-        connector, _cast_prompt(reading, previous), json.dumps(context, ensure_ascii=False), read_cast, stage="cast")
+        connector, _cast_prompt(reading, previous) + (
+            "\n现实场景 en 可参考建议氛围，服从原文，不写景别或动作。" if design else ""
+        ), json.dumps(dict(context, 建议氛围=design["atmosphere"]) if design else context,
+                      ensure_ascii=False), read_cast, stage="cast")
     scenes = _complete_declarations(connector, proposed, roles, context)
     performance = _locked_performance(connector, turns[-1]["content"], scenes) if narrator_scenes and not previous else []
     context["人物编号"] = {f"<Character {i}>": r["name"] for i, r in enumerate(roles, 1)}
@@ -1344,8 +1375,12 @@ def write(connector, turns, image=None):
                     "写实际出现的人与物；只有一人时写该人物独自入画。新插入的幻想按它自己的对白和前后事件来设计。",
                     json.dumps(scene_input, ensure_ascii=False), read_scenes, stage="fantasy")
 
-    material = json.dumps(context, ensure_ascii=False)
+    # Keep the director's proposal out of source evidence and the independent audit.
+    material = json.dumps(dict(context, 导演建议=design["acting"]) if design else context, ensure_ascii=False)
     instructions = _EVENTS
+    if design:
+        instructions += ("\n根据导演建议让观众看见转折前后的差别。说话时的表情和手势用 during，"
+                         "说完才发生的无声反应用独立动作。不要用动作重复对白意图。原话和作者指定表演优先，镜头说明不入事件。")
     if previous:
         instructions += "\n" + _EDIT_EVENTS
     if len(scenes) > 1:
@@ -1399,9 +1434,11 @@ def write(connector, turns, image=None):
     _check_split(reading, scenes)
     outline = dict(roles=roles, events=events, scenes=scenes, setting=setting, language=language,
                    intent=reading, cut_before=points)
+    if design:
+        outline["direction"] = design
     result = {"reply": paragraph(outline), "outline": outline, "image_text": source, "material":reading}
-    if concern or position_notice:
-        result["review_warning"] = " ".join(filter(None, [concern, position_notice]))
+    if concern or position_notice or design_notice:
+        result["review_warning"] = " ".join(filter(None, [concern, position_notice, design_notice]))
     return result
 
 
@@ -1479,6 +1516,13 @@ def board_inputs(data):
     timing = {k:plan[k] for k in ("event_beats", "beat_pauses", "sustained_actions") if k in plan}
     if "intent" in plan:
         timing.update(author_intent=plan["intent"], cut_before=plan["cut_before"])
+    if "direction" in plan:
+        design = plan["direction"]
+        if not any(d["kind"] in ("camera", "split") for d in plan.get("intent", {}).get("directives", [])):
+            timing["material_context"] = ("导演建议，服从确认稿，不添加事件。视觉重点：" + design["focus"]
+                + '\n需要突出关键反应时优先在本镜对应事件前用 camera_cuts 切近，避免为了景别拆分采样段。'
+                  '格式 [{"before_event":"event_003","framing":"medium_close_up"}]。不切在开场、换场或同拍中间。')
+            timing["camera"] = {"framing": design["framing"]}
     return dict(roles=plan["roles"], events=events, setting=plan["setting"], language=plan["language"], **timing,
                 thought_staging=thoughts, **({"event_locations": _board_locations(places, plan["roles"])} if places else {}),
                 **({"action_participants": groups} if groups else {}))

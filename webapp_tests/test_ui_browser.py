@@ -1147,6 +1147,7 @@ def test_performance_choice_and_separate_question_drafts(page):
     button(page, "按行拆成 3 条独立短片").click()
     assert composer.input_value() == "夜店？酒店？"
     page.get_by_role("radio", name="双人捧哏").check()
+    assert page.get_by_role("checkbox", name="导演演绎设计").is_checked()
     button(page, "生成剧情").click()
     page.locator(".writing-synopsis").get_by_text("试稿夜店？酒店？").wait_for()
     button(page, "第 2 条").click()
@@ -1155,13 +1156,15 @@ def test_performance_choice_and_separate_question_drafts(page):
     page.get_by_role("radio", name="自己设计").check()
     assert button(page, "生成剧情").is_disabled()
     page.get_by_label("补充演法").fill("站在窗前")
+    page.get_by_role("checkbox", name="导演演绎设计").uncheck()
     button(page, "生成剧情").click()
     page.locator(".writing-synopsis").get_by_text("试稿晒太阳？").wait_for()
     page.reload(wait_until="networkidle")
     page.locator(".writing-synopsis").get_by_text("试稿晒太阳？").wait_for()
     button(page, "第 1 条 · 剧情").click()
     page.locator(".writing-synopsis").get_by_text("试稿夜店？酒店？").wait_for()
-    assert [u["performance"] for u in calls] == [{"mode":"duo", "note":""}, {"mode":"custom", "note":"站在窗前"}]
+    assert [u["performance"] for u in calls] == [{"mode":"duo", "note":"", "direct":True},
+                                                  {"mode":"custom", "note":"站在窗前", "direct":False}]
     button(page, "新对话").click()
     composer.fill("“你充多少？”“两百。”“我没听清。”")
     assert page.get_by_role("radio", name="对话喜剧").is_checked()
@@ -4298,6 +4301,47 @@ def test_review_speech_turns_are_editable_before_storyboard(page):
     page.get_by_label('第 2 句发言人').fill('店长')
     button(page,'写入修改意见').click()
     assert '店长' in box.input_value() and '早！' in box.input_value()
+    assert not errors
+
+
+def test_directed_image_correction_and_undo(page):
+    errors = []
+    page.on("pageerror",lambda e: errors.append(str(e)))
+    old, new = "拿蓝杯。", "拿绿杯。"
+    def reply(route):
+        data = route.request.post_data_json
+        changed = len(data["messages"]) > 1
+        line = new if changed else old
+        reading = dict(lines=[dict(id="l1",speaker="甲",text=line)])
+        if not changed and data.get("phase"):
+            return route.fulfill(json=dict(material=reading, image_text=line))
+        outline = dict(roles=[dict(name="甲")], intent=reading, language="zh",
+                       events=[dict(actor="甲",type="dialogue",text=line)])
+        if changed:
+            assert data["messages"][0]["image_text"] == old
+        else:
+            outline["direction"] = dict(acting="先抬眼", atmosphere="窗边光", focus="看向说话人")
+        route.fulfill(json=dict(reply=line,outline=outline,image_text=line,image_correction=changed))
+    page.route("**/api/scripts/chat",reply)
+    page.route("**/api/scripts/review",lambda r:r.fulfill(json=dict(stage="story",checks=[],speech=[])))
+    page.goto(BASE+"/scripts?chat=1",wait_until="networkidle")
+    page.get_by_label("添加素材图片").set_input_files(
+        {"name":"story.png","mimeType":"image/png","buffer":png_bytes()})
+    button(page,"生成剧情").click()
+    page.get_by_text("导演演绎建议",exact=True).click()
+    page.get_by_text("先抬眼",exact=False).first.wait_for()
+    box = page.get_by_label("给剧本助手留言")
+    box.fill("第一句看错了，是绿杯")
+    button(page,"修改剧情").click()
+    page.get_by_text("图片文字 · 已更正",exact=True).click()
+    assert new in page.locator(".writer-original").inner_text()
+    button(page,"撤回上次修改").click()
+    assert box.input_value()=="第一句看错了，是绿杯"
+    original = page.get_by_text("图片识读原文",exact=True)
+    original.wait_for()
+    if not original.evaluate("el => el.parentElement.open"):
+        original.click()
+    playwright_api.expect(page.locator(".writer-original")).to_contain_text(old)
     assert not errors
 
 

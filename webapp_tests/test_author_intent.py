@@ -247,6 +247,37 @@ def test_instruction_only_cannot_discard_image_or_replace_initial_analysis():
             material.merge(raw, sources, old)
 
 
+def test_image_correction_preserves_actor_and_updates_followup_context():
+    from webapp.services import story_outline
+    raw = "我拿了蓝杯。\n好。"
+    lines = [dict(speaker=n, text=t, locked=True) for n,t in zip(("小林","小川"),raw.splitlines())]
+    old = material.merge(dict(lines=lines), [raw])
+    o = dict(roles=[dict(name=r["speaker"]) for r in lines], intent=old, events=[
+        dict(actor=r["speaker"], type="dialogue", text=r["text"]) for r in lines])
+    history = [dict(role="user",content="照图写",image_text=raw),dict(role="assistant",outline=o)]
+    edit = dict(role="user",content="你看错了，第一句话写的是绿杯，不是蓝杯")
+    delta = dict(correction=dict(line="l1",old="蓝杯",new="绿杯"))
+    corrected = story_outline.understand(Model(delta),history+[edit])
+    assert corrected["image_correction"] and corrected["image_text"] == raw.replace("蓝","绿")
+    assert corrected["material"]["lines"][0] == dict(old["lines"][0],text="我拿了绿杯。")
+    assert corrected["outline"]["events"][0] == dict(o["events"][0],text="我拿了绿杯。")
+    assert o["events"][0]["text"] == "我拿了蓝杯。"
+    followup = history+[dict(edit,image_correction=True,image_text=corrected["image_text"]),
+                        dict(role="assistant",outline=corrected["outline"])]
+    model = Model(dict(instruction_only="action"))
+    story_outline.understand(model,followup+[dict(role="user",content="让小林点头")])
+    assert model.calls[0][0]["图片识读原文"] == corrected["image_text"]
+    with pytest.raises(ValueError,match="指出图片"):
+        story_outline.understand(Model(dict(correction=None)),history+[dict(edit,content="你看错了")])
+    with pytest.raises(ValueError,match="正确原文"):
+        story_outline.understand(Model(delta,delta),history+[dict(edit,content="你看错了，是红杯")])
+
+
+@pytest.mark.parametrize("name", ["我（顾客）","顾客（我）","本人(顾客)","顾客"])
+def test_reader_and_cast_use_the_same_role_label(name):
+    assert material.role_name(name) == "顾客"
+
+
 def test_mark_candidate_is_context_only_and_requires_one_action_between_quotes():
     lines = material.merge(dict(lines=[dict(speaker="甲", text=t)
                                        for t in ("喂", "？？？", "在吗")]), ["喂？？？在吗"])["lines"]
