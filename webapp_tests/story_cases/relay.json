@@ -1,0 +1,42 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {"event_001": "b1", "event_002": "b1", "event_003": "b3", "event_004": "b4"},
+  "event_locations": {},
+  "execution": {
+    "directions": {"event_001": "<Character 1> raises the parcel into <Character 2>'s clear view while keeping it in his own hands."},
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": ""}
+  },
+  "language": "zh",
+  "look": "",
+  "name": "relay",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "快递员", "position": "left", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "店主", "position": "right", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 8.0,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "把手中的包裹举到店主看得见的位置", "type": "action"},
+        {"character": "character_1", "id": "event_002", "language": "zh", "text": "楼上的王师傅让我告诉你，包裹到了。", "type": "dialogue"},
+        {"character": "character_2", "id": "event_003", "language": "zh", "text": "王师傅人呢？", "type": "dialogue"},
+        {"character": "character_1", "id": "event_004", "language": "zh", "text": "在楼上等你送上去。", "type": "dialogue"}
+      ],
+      "id": "scene_01"
+    }
+  ],
+  "source_script": "character_1 action：把手中的包裹举到店主看得见的位置\ncharacter_1 dialogue：楼上的王师傅让我告诉你，包裹到了。\ncharacter_2 dialogue：王师傅人呢？\ncharacter_1 dialogue：在楼上等你送上去。",
+  "sustained_actions": {},
+  "target_duration_seconds": 8.2,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

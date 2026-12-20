@@ -1,0 +1,107 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {
+    "event_001": "b1",
+    "event_002": "b2",
+    "event_003": "b3",
+    "event_004": "b4",
+    "event_005": "b5",
+    "event_006": "b6",
+    "event_007": "b7",
+    "event_008": "b8",
+    "event_009": "b9"
+  },
+  "event_locations": {},
+  "execution": {
+    "directions": {
+      "event_001": "<Character 1> leans forward and squeezes ahead of <Character 3>, pointing one index finger rapidly toward the service window while the other hand rests at the side.",
+      "event_004": "<Character 1> lets the shoulders slump, shifts the gaze away, and drags the steps backward to join the queue behind <Character 3>.",
+      "event_008": "<Character 3> pauses for half a beat after hearing the answer, shifts weight, then sharply turns the head to look directly at <Character 1>."
+    },
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": "", "character_3": ""}
+  },
+  "language": "zh",
+  "look": "",
+  "name": "红豆派",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "插队大姐", "position": "none", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "服务员", "position": "none", "presence": "on_screen", "voice": ""},
+    {"id": "character_3", "initially_visible": true, "name": "点餐顾客", "position": "none", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "camera_cuts": [
+        {"before_event": "event_008", "framing": "medium_close_up"}
+      ],
+      "duration_seconds": 15.083333333333334,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "探身挤到点餐顾客前面，手指急促地点向柜台窗口", "type": "action"},
+        {
+          "character": "character_1",
+          "delivery": {"en": "urgently urging", "text": "急切地催促"},
+          "during": {"en": "pointing repeatedly at the counter window", "text": "手指急促地点向柜台窗口"},
+          "id": "event_002",
+          "language": "zh",
+          "text": "两个红豆派 快点我赶时间",
+          "type": "dialogue"
+        },
+        {
+          "character": "character_2",
+          "delivery": {"en": "politely but firmly reminding", "text": "礼貌但明确地提醒"},
+          "id": "event_003",
+          "language": "zh",
+          "text": "不好意思 是这位女士先来的 请您排队",
+          "type": "dialogue"
+        },
+        {"character": "character_1", "id": "event_004", "language": "zh", "text": "肩膀一垮，移开视线，拖着步子排到点餐顾客后面", "type": "action"},
+        {"character": "character_3", "id": "event_005", "language": "zh", "text": "直接全买走", "type": "dialogue"},
+        {
+          "character": "character_3",
+          "delivery": {"en": "asking loudly", "text": "大声询问"},
+          "during": {"en": "facing the counter and service clerk", "text": "面向柜台和服务员"},
+          "id": "event_006",
+          "language": "zh",
+          "text": "红豆派还有几个",
+          "type": "dialogue"
+        },
+        {"character": "character_2", "delivery": {"en": "answering directly", "text": "直接回答"}, "id": "event_007", "language": "zh", "text": "九十五个", "type": "dialogue"},
+        {"character": "character_3", "id": "event_008", "language": "zh", "text": "听到回答后停半拍，重心一移，猛地转头直视插队大姐", "type": "action"},
+        {
+          "character": "character_3",
+          "delivery": {"en": "turning to question with displeasure", "text": "转过头质问，带着不满"},
+          "during": {"en": "looking directly at the queue-jumping woman", "text": "直视插队大姐"},
+          "id": "event_009",
+          "language": "zh",
+          "text": "听见没有还有这么多急什么",
+          "type": "dialogue"
+        }
+      ],
+      "id": "scene_01"
+    }
+  ],
+  "source_script": "character_1 action：探身挤到点餐顾客前面，手指急促地点向柜台窗口\ncharacter_1 dialogue：两个红豆派 快点我赶时间\ncharacter_2 dialogue：不好意思 是这位女士先来的 请您排队\ncharacter_1 action：肩膀一垮，移开视线，拖着步子排到点餐顾客后面\ncharacter_3 dialogue：直接全买走\ncharacter_3 dialogue：红豆派还有几个\ncharacter_2 dialogue：九十五个\ncharacter_3 action：听到回答后停半拍，重心一移，猛地转头直视插队大姐\ncharacter_3 dialogue：听见没有还有这么多急什么",
+  "sustained_actions": {},
+  "target_duration_seconds": 15.083333333333334,
+  "thought_staging": {
+    "event_005": {
+      "character": "character_3",
+      "mode": "voiceover",
+      "performance": "点餐顾客目光扫向柜台内，嘴角微微抬起，眉间透出拿定主意的神情。",
+      "performance_en": "<Character 3> scans toward the inside of the counter, corners of the mouth lifting slightly, with a decisive look in the eyes.",
+      "resume": "点餐顾客仍站在柜台前，目光停在窗口内；插队大姐留在后方，服务员仍在柜台内侧。",
+      "resume_en": "<Character 3> remains in front of the counter, gaze held on the service window; <Character 1> stays behind, and <Character 2> remains behind the counter.",
+      "scene": "暖黄灯光落在玻璃柜台与窄窄的窗口上，顾客身前的柜台边缘切出一道明亮横线，后方队列隐在稍暗的暖色光影中。",
+      "scene_en": "Warm yellow light falls across the glass counter and narrow service window, with a bright horizontal edge cutting across the foreground and the queue receding into dimmer warm shadows."
+    }
+  },
+  "timing_mode": "net_v1",
+  "version": 2
+}

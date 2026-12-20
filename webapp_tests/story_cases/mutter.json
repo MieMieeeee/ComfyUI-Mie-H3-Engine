@@ -1,0 +1,63 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {"event_001": "b1", "event_002": "b2", "event_003": "b3", "event_004": "b4"},
+  "event_locations": {},
+  "execution": {
+    "directions": {"event_001": "<Character 1> lowers their gaze to the open empty wallet held in one hand while keeping the other hand resting quietly at their side."},
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": ""}
+  },
+  "language": "zh",
+  "look": "",
+  "name": "mutter",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "小夏", "position": "left", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "店员", "position": "right", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 7.291666666666667,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "低头看着手里的空钱包", "type": "action"},
+        {
+          "character": "character_1",
+          "delivery": {"en": "muttering to himself", "text": "自言自语"},
+          "id": "event_002",
+          "language": "zh",
+          "text": "今天一定省钱。",
+          "type": "dialogue"
+        },
+        {
+          "character": "character_2",
+          "delivery": {"en": "suddenly interjecting", "text": "突然插话"},
+          "id": "event_003",
+          "language": "zh",
+          "text": "第二杯半价。",
+          "type": "dialogue"
+        },
+        {
+          "character": "character_1",
+          "delivery": {"en": "replying immediately", "text": "立刻回答"},
+          "id": "event_004",
+          "language": "zh",
+          "text": "来两杯。",
+          "type": "dialogue"
+        }
+      ],
+      "id": "scene_01"
+    }
+  ],
+  "source_script": "character_1 action：低头看着手里的空钱包\ncharacter_1 dialogue：今天一定省钱。\ncharacter_2 dialogue：第二杯半价。\ncharacter_1 dialogue：来两杯。",
+  "sustained_actions": {"event_001": "event_002"},
+  "target_duration_seconds": 7.0,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

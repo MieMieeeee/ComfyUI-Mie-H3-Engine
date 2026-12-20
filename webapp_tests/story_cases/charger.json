@@ -1,0 +1,158 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {
+    "event_001": "b1",
+    "event_002": "b2",
+    "event_003": "b3",
+    "event_004": "b4",
+    "event_005": "b5",
+    "event_006": "b6",
+    "event_007": "b7",
+    "event_008": "b8",
+    "event_009": "b9",
+    "event_010": "b10",
+    "event_011": "b11"
+  },
+  "event_locations": {
+    "event_001": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_002": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_003": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_004": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_005": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_006": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_007": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_008": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_009": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_010": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    },
+    "event_011": {
+      "blocking": {"女儿": "左侧床沿坐着"},
+      "blocking_en": {"女儿": "sitting on the left edge of the bed"},
+      "en": "A sunlit bedroom with a blue bed on the left and an open doorway on the right.",
+      "name": "卧室"
+    }
+  },
+  "execution": {
+    "directions": {
+      "event_001": "<Character 1> frowns at a single upright smartphone held close to the chest in both hands. Its plain black back faces the camera. Both hands keep holding the phone steadily against the chest throughout the shot.",
+      "event_003": "<Character 1> faces left beside a wide open window on the left of the frame. The white curtain is pulled aside, revealing blue sky and distant trees. <Character 1> holds up a small coil of white charging cable and examines it closely.",
+      "event_006": "<Character 1> watches the coil disappear outside and dusts off both empty hands.",
+      "event_007": "<Character 1> sits on the left edge of the bed with a smug smile, empty hands resting on the lap. The open window with its white curtain pulled aside is at the far left of the frame, with blue sky and green trees outside.",
+      "event_008": "<Character 2> steps in through the open doorway on the right and turns toward <Character 1>.",
+      "event_010": "<Character 1> freezes in dismay. The smile disappears instantly and the eyes widen.",
+      "event_011": "<Character 1> snaps the head away from <Character 2> to the left, towards the open window. <Character 1> stares out of the window in stunned silence, motionless."
+    },
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": ""}
+  },
+  "language": "zh",
+  "light": "daylight",
+  "look": "",
+  "name": "充电线",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "女儿", "position": "left", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": false, "name": "父亲", "position": "right", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 3.75,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "小猫双手捧着一部手机，低头皱眉，手掌挡住手机底边", "type": "action"},
+        {"character": "character_1", "delivery": {"en": "questioningly", "text": "疑惑地"}, "id": "event_002", "language": "zh", "text": "怎么充不进去电啊？", "type": "dialogue"}
+      ],
+      "id": "scene_01"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "切到窗边扔线动作"},
+      "duration_seconds": 5.875,
+      "events": [
+        {"character": "character_1", "id": "event_003", "language": "zh", "text": "小猫站在敞开的窗前，手里举着一卷白色充电线，低头仔细端详", "type": "action"},
+        {"character": "character_1", "delivery": {"en": "decisively", "text": "斩钉截铁地"}, "id": "event_004", "language": "zh", "text": "肯定是这根线坏了！", "type": "dialogue"},
+        {
+          "character": "character_1",
+          "during": {"en": "tossing the entire coil of white charging cable out through the open window on the left with one sweep of the arm", "text": "扬手把整卷白色充电线抛出左侧敞开的窗户"},
+          "id": "event_005",
+          "language": "zh",
+          "text": "扔了扔了！",
+          "type": "dialogue"
+        },
+        {"character": "character_1", "id": "event_006", "language": "zh", "text": "线圈飞出窗外后，小猫拍拍空手", "type": "action"}
+      ],
+      "id": "scene_02"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "回到卧室双人中景，两手空空看向窗外"},
+      "duration_seconds": 7.291666666666667,
+      "events": [
+        {"character": "character_1", "id": "event_007", "language": "zh", "text": "小猫坐在床沿，双手空空，得意地微笑，画面左侧是敞开的窗户", "type": "action"},
+        {"character": "character_2", "id": "event_008", "language": "zh", "text": "爸爸从门口走进来", "type": "enter"},
+        {"character": "character_2", "id": "event_009", "language": "zh", "text": "怎么还不来电，不会晚上也不来了吧。", "type": "dialogue"},
+        {"character": "character_1", "id": "event_010", "language": "zh", "text": "笑容瞬间消失，睁大眼睛", "type": "action"},
+        {"character": "character_1", "id": "event_011", "language": "zh", "text": "猛地扭头望向刚才扔线的窗外，呆住了", "type": "action"}
+      ],
+      "id": "scene_03"
+    }
+  ],
+  "source_script": "character_1 action：小猫双手捧着一部手机，低头皱眉，手掌挡住手机底边\ncharacter_1 dialogue：怎么充不进去电啊？\ncharacter_1 action：小猫站在敞开的窗前，手里举着一卷白色充电线，低头仔细端详\ncharacter_1 dialogue：肯定是这根线坏了！\ncharacter_1 dialogue：扔了扔了！\ncharacter_1 action：线圈飞出窗外后，小猫拍拍空手\ncharacter_1 action：小猫坐在床沿，双手空空，得意地微笑，画面左侧是敞开的窗户\ncharacter_2 enter：爸爸从门口走进来\ncharacter_2 dialogue：怎么还不来电，不会晚上也不来了吧。\ncharacter_1 action：笑容瞬间消失，睁大眼睛\ncharacter_1 action：猛地扭头望向刚才扔线的窗外，呆住了",
+  "sustained_actions": {},
+  "target_duration_seconds": 16.916666666666668,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

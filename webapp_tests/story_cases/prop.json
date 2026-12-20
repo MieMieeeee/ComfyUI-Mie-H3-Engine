@@ -1,0 +1,72 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {"event_001": "b1", "event_002": "b2", "event_003": "b3"},
+  "event_locations": {
+    "event_001": {
+      "blocking": {"徒弟": "工作区中央，面向师傅所在方向，双手拿着空画框"},
+      "blocking_en": {"徒弟": "At the center of the work area, facing toward <Character 2>, holding the empty frame with both hands"},
+      "en": "Daylight art studio with wall-mounted easels, blank canvases, and a clear central work area.",
+      "name": "画室工作区"
+    },
+    "event_002": {
+      "blocking": {"师傅": "工作台内侧，面向徒弟，举着画布", "徒弟": "工作台外侧，面向师傅"},
+      "blocking_en": {"师傅": "Inside the workbench, facing <Character 1>, holding the canvas", "徒弟": "Outside the workbench, facing <Character 2>"},
+      "en": "Daylight doorway area with a bare wall, a reachable workbench, and enough space to display a canvas.",
+      "name": "画室门口区域"
+    },
+    "event_003": {
+      "blocking": {"师傅": "工作台内侧，面向徒弟，举着画布", "徒弟": "工作台外侧，面向师傅"},
+      "blocking_en": {"师傅": "Inside the workbench, facing <Character 1>, holding the canvas", "徒弟": "Outside the workbench, facing <Character 2>"},
+      "en": "Daylight doorway area with a bare wall, a reachable workbench, and enough space to display a canvas.",
+      "name": "画室门口区域"
+    }
+  },
+  "execution": {
+    "directions": {
+      "event_001": "<Character 1> stands at the center of the studio work area, facing <Character 2>, and holds the empty picture frame with both hands.",
+      "event_002": "<Character 2> raises the canvas so that it is clearly visible to the viewer."
+    },
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": ""}
+  },
+  "language": "zh",
+  "light": "follow_image",
+  "light_text": "",
+  "look": "",
+  "name": "prop",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "徒弟", "position": "left", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": false, "name": "师傅", "position": "right", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 1.625,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "双手拿着空画框，站在画室工作区中央", "type": "action"}
+      ],
+      "id": "scene_01"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "按作者确认的分幕直接切换。"},
+      "duration_seconds": 3.75,
+      "events": [
+        {"character": "character_2", "id": "event_002", "language": "zh", "text": "举起画布，让观众看清", "type": "action"},
+        {"character": "character_2", "id": "event_003", "language": "zh", "text": "你忘拿这个了。", "type": "dialogue"}
+      ],
+      "id": "scene_02"
+    }
+  ],
+  "source_script": "character_1 action：双手拿着空画框，站在画室工作区中央\ncharacter_2 action：举起画布，让观众看清\ncharacter_2 dialogue：你忘拿这个了。",
+  "sustained_actions": {},
+  "target_duration_seconds": 5.2,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

@@ -1,0 +1,176 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {
+    "event_001": "b1",
+    "event_002": "b1",
+    "event_003": "b3",
+    "event_004": "b4",
+    "event_005": "b5",
+    "event_006": "b6",
+    "event_007": "b7",
+    "event_008": "b8",
+    "event_009": "b9",
+    "event_010": "b10",
+    "event_011": "b11",
+    "event_012": "b12",
+    "event_013": "b13"
+  },
+  "event_locations": {
+    "event_001": {
+      "blocking": {"小兔子": "画面左前的草丛里，面向狮子", "狮子": "画面右后方的土坡上，面向小兔子"},
+      "blocking_en": {"小兔子": "in left foreground grass, facing <Character 2>", "狮子": "on the mound at right rear, facing <Character 1>"},
+      "en": "Static wide shot of open savanna; warm late-afternoon sun, dry grass, lone acacia, low rocky mound.",
+      "name": "草原土坡"
+    },
+    "event_002": {
+      "blocking": {"小兔子": "画面左前的草丛里，面向狮子", "狮子": "画面右后方的土坡上，面向小兔子"},
+      "blocking_en": {"小兔子": "in left foreground grass, facing <Character 2>", "狮子": "on the mound at right rear, facing <Character 1>"},
+      "en": "Static wide shot of open savanna; warm late-afternoon sun, dry grass, lone acacia, low rocky mound.",
+      "name": "草原土坡"
+    },
+    "event_003": {
+      "blocking": {"小兔子": "画面左前的草丛里，面向狮子", "狮子": "画面右后方的土坡上，面向小兔子"},
+      "blocking_en": {"小兔子": "in left foreground grass, facing <Character 2>", "狮子": "on the mound at right rear, facing <Character 1>"},
+      "en": "Static wide shot of open savanna; warm late-afternoon sun, dry grass, lone acacia, low rocky mound.",
+      "name": "草原土坡"
+    },
+    "event_004": {
+      "blocking": {"狼": "空地中央的岩石旁，面向画面左侧"},
+      "blocking_en": {"狼": "center clearing by a rock, facing left"},
+      "en": "Fixed medium-wide shot of shaded woodland clearing; dappled cool light, dusty ground, rocks and stumps.",
+      "name": "林间空地"
+    },
+    "event_005": {
+      "blocking": {"狼": "空地中央的岩石旁，面向画面左侧"},
+      "blocking_en": {"狼": "center clearing by a rock, facing left"},
+      "en": "Fixed medium-wide shot of shaded woodland clearing; dappled cool light, dusty ground, rocks and stumps.",
+      "name": "林间空地"
+    },
+    "event_006": {
+      "blocking": {"狼": "空地中央的岩石旁，面向画面左侧"},
+      "blocking_en": {"狼": "center clearing by a rock, facing left"},
+      "en": "Fixed medium-wide shot of shaded woodland clearing; dappled cool light, dusty ground, rocks and stumps.",
+      "name": "林间空地"
+    },
+    "event_007": {
+      "blocking": {"猎豹": "画面右侧的地面上，面向左侧"},
+      "blocking_en": {"猎豹": "on the ground at right, facing left"},
+      "en": "Fixed wide shot of bare dusty plain; harsh midday overhead sun, pale earth, flat horizon, few stones.",
+      "name": "旷野沙地"
+    },
+    "event_008": {
+      "blocking": {"猎豹": "画面右侧的地面上，面向左侧"},
+      "blocking_en": {"猎豹": "on the ground at right, facing left"},
+      "en": "Fixed wide shot of bare dusty plain; harsh midday overhead sun, pale earth, flat horizon, few stones.",
+      "name": "旷野沙地"
+    },
+    "event_009": {
+      "blocking": {"猎豹": "画面右侧的地面上，面向左侧"},
+      "blocking_en": {"猎豹": "on the ground at right, facing left"},
+      "en": "Fixed wide shot of bare dusty plain; harsh midday overhead sun, pale earth, flat horizon, few stones.",
+      "name": "旷野沙地"
+    },
+    "event_010": {
+      "blocking": {"妈妈": "屋内木桌旁，面向左侧门口"},
+      "blocking_en": {"妈妈": "beside the low table, facing the left doorway"},
+      "en": "Fixed interior shot of a burrow room; warm lamp light, low wooden table, round window, doorway at left.",
+      "name": "兔子家"
+    },
+    "event_011": {
+      "blocking": {"妈妈": "屋内木桌旁，面向左侧门口"},
+      "blocking_en": {"妈妈": "beside the low table, facing the left doorway"},
+      "en": "Fixed interior shot of a burrow room; warm lamp light, low wooden table, round window, doorway at left.",
+      "name": "兔子家"
+    },
+    "event_012": {
+      "blocking": {"妈妈": "屋内木桌旁，面向左侧门口"},
+      "blocking_en": {"妈妈": "beside the low table, facing the left doorway"},
+      "en": "Fixed interior shot of a burrow room; warm lamp light, low wooden table, round window, doorway at left.",
+      "name": "兔子家"
+    },
+    "event_013": {
+      "blocking": {"妈妈": "屋内木桌旁，面向左侧门口"},
+      "blocking_en": {"妈妈": "beside the low table, facing the left doorway"},
+      "en": "Fixed interior shot of a burrow room; warm lamp light, low wooden table, round window, doorway at left.",
+      "name": "兔子家"
+    }
+  },
+  "execution": {
+    "directions": {
+      "event_001": "<Character 1> tilts their head upward toward <Character 2>.",
+      "event_004": "<Character 1> walks over to <Character 3> and stops directly in front of them.",
+      "event_007": "<Character 1> runs over to <Character 4> and stops directly in front of them.",
+      "event_010": "<Character 1> walks through the doorway into the burrow home and stops facing <Character 5>."
+    },
+    "light": "Warm late-afternoon sunlight at the savanna mound; cool dappled light beneath the woodland trees; harsh overhead midday light over the sandy plain; warm lamp light inside the burrow room.",
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": "", "character_3": "", "character_4": "", "character_5": ""}
+  },
+  "language": "zh",
+  "light": "custom",
+  "light_text": "草原土坡为暖色午后阳光；林间空地为树荫中的冷色斑驳光；旷野沙地为正午顶光；兔子家为暖色灯光。",
+  "look": "",
+  "name": "rabbit",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "小兔子", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "狮子", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_3", "initially_visible": false, "name": "狼", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_4", "initially_visible": false, "name": "猎豹", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_5", "initially_visible": false, "name": "妈妈", "position": "center", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 5.166666666666667,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "仰头看向狮子", "type": "action"},
+        {"character": "character_1", "id": "event_002", "language": "zh", "text": "什么是幸福啊？", "type": "dialogue"},
+        {"character": "character_2", "id": "event_003", "language": "zh", "text": "大家都怕你就是幸福", "type": "dialogue"}
+      ],
+      "id": "scene_01"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "小兔子离开草原土坡，与狼的问答切换到林间空地。"},
+      "duration_seconds": 6.583333333333333,
+      "events": [
+        {"character": "character_1", "id": "event_004", "language": "zh", "text": "走到狼面前", "type": "enter"},
+        {"character": "character_1", "id": "event_005", "language": "zh", "text": "什么是幸福啊？", "type": "dialogue"},
+        {"character": "character_3", "id": "event_006", "language": "zh", "text": "幸福就是天天和同伴在一起捕猎", "type": "dialogue"}
+      ],
+      "id": "scene_02"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "小兔子离开林间空地，与猎豹的问答切换到旷野沙地。"},
+      "duration_seconds": 7.291666666666667,
+      "events": [
+        {"character": "character_1", "id": "event_007", "language": "zh", "text": "跑到猎豹面前", "type": "enter"},
+        {"character": "character_1", "id": "event_008", "language": "zh", "text": "什么是幸福啊？", "type": "dialogue"},
+        {"character": "character_4", "id": "event_009", "language": "zh", "text": "你速度够快，孤独就追不上 你，那就够幸福了。", "type": "dialogue"}
+      ],
+      "id": "scene_03"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "小兔子从旷野回到兔子家，空间与时间发生切换。"},
+      "duration_seconds": 19.333333333333332,
+      "events": [
+        {"character": "character_1", "id": "event_010", "language": "zh", "text": "走进家门", "type": "enter"},
+        {"character": "character_1", "id": "event_011", "language": "zh", "text": "妈妈，我今天问了狮子、狼和猎豹，可它们说的都不是我想要的幸福。", "type": "dialogue"},
+        {"character": "character_1", "id": "event_012", "language": "zh", "text": "什么是幸福啊？", "type": "dialogue"},
+        {"character": "character_5", "id": "event_013", "language": "zh", "text": "我日你个憨批孩子你他妈今天能活着 回来就够幸福了你瞧瞧你问的都他妈是什么人", "type": "dialogue"}
+      ],
+      "id": "scene_04"
+    }
+  ],
+  "source_script": "character_1 action：仰头看向狮子\ncharacter_1 dialogue：什么是幸福啊？\ncharacter_2 dialogue：大家都怕你就是幸福\ncharacter_1 enter：走到狼面前\ncharacter_1 dialogue：什么是幸福啊？\ncharacter_3 dialogue：幸福就是天天和同伴在一起捕猎\ncharacter_1 enter：跑到猎豹面前\ncharacter_1 dialogue：什么是幸福啊？\ncharacter_4 dialogue：你速度够快，孤独就追不上 你，那就够幸福了。\ncharacter_1 enter：走进家门\ncharacter_1 dialogue：妈妈，我今天问了狮子、狼和猎豹，可它们说的都不是我想要的幸福。\ncharacter_1 dialogue：什么是幸福啊？\ncharacter_5 dialogue：我日你个憨批孩子你他妈今天能活着 回来就够幸福了你瞧瞧你问的都他妈是什么人",
+  "sustained_actions": {},
+  "target_duration_seconds": 38.375,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

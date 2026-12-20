@@ -6,8 +6,15 @@ from contextlib import closing
 import pytest
 
 from webapp.services import autodraft
+from tools import story_replay as playback
 
 SESSION = "ab12"*8
+
+
+@pytest.mark.parametrize("case", sorted(p.name for p in playback.CASE_DIR.glob("*.json")))
+def test_private_regression(plugin_root, case):
+    """Only explicitly captured cases on this machine. No live database or network."""
+    playback.check_case(playback.CASE_DIR / case)
 
 
 def test_local_and_shared_recording_paths_are_read_only():
@@ -52,8 +59,48 @@ def test_replay_does_not_require_a_live_model(client, monkeypatch, tmp_path, cap
     assert text not in caplog.text
     monkeypatch.setattr(autodraft, "_connector", lambda: pytest.fail("real connector"))
     assert replay.verify(entry)
+    monkeypatch.setattr(replay, "CASE_DIR", tmp_path / "private")
+    path = replay.freeze("draft-01", [entry])
+    assert path.is_file()
+    case = path.read_text(encoding="utf-8")
+    assert SESSION not in case and "private-api-key" not in case
+    assert entry["trace"] not in case and "steps" not in json.loads(case)["cases"][0]
+    replay.check_case(path)
+    with pytest.raises(FileExistsError):
+        replay.freeze("draft-01", [entry])
+    with pytest.raises(ValueError):
+        replay.freeze("../other", [entry])
     entry["result"]["outline"]["events"][0]["text"] = "错稿"
     assert not replay.verify(entry)
+    with pytest.raises(ValueError, match="第 1 步"):
+        replay.freeze("incorrect", [entry])
+    assert not (path.parent / "incorrect.json").exists()
+
+
+def test_case_only_pairs_rejected_review_with_same_request(tmp_path, monkeypatch):
+    from tools import story_replay as replay
+    monkeypatch.setattr(replay, "CASE_DIR", tmp_path)
+    old = dict(kind="story", request=dict(has_image=False, stage="story", outline={"events":[]}),
+               status=200, answers=[dict(data={"checks":[]})], result={"checks":[]})
+    new = dict(old, answers=[dict(data={"checks":[{"status":"ok"}]})], result={"checks":[{"status":"ok"}]})
+    def verify(entry):
+        if entry["answers"] == old["answers"]:
+            raise replay.MissingAnswer("需要复核")
+        return entry["answers"] in (old["answers"] + new["answers"], new["answers"]) and entry["result"] == new["result"]
+    monkeypatch.setattr(replay, "verify", verify)
+    with pytest.raises(ValueError):
+        replay.freeze("not-reviewed", [old, new])
+    with pytest.raises(ValueError):
+        replay.freeze("unrelated", [old, dict(new, request=dict(new["request"], outline={}))], retry_at=1)
+    with pytest.raises(ValueError):
+        replay.freeze("not-rejected", [new, new], retry_at=1)
+    path = replay.freeze("fixed", [old, new], retry_at=1)
+    replay.check_case(path)
+    paired, clean = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    assert paired["answers"] == old["answers"] + new["answers"]
+    assert clean["answers"] == new["answers"]
+    assert paired["result"] == clean["result"] == new["result"]
+    assert not (tmp_path / "unrelated.json").exists()
 
 
 def test_redaction_failure_and_disable(client, monkeypatch, tmp_path, caplog):

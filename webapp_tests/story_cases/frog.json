@@ -1,0 +1,61 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "two_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {
+    "event_001": "b1",
+    "event_002": "b2",
+    "event_003": "b3",
+    "event_004": "b4",
+    "event_005": "b5",
+    "event_006": "b6",
+    "event_007": "b7",
+    "event_008": "b7",
+    "event_009": "b9"
+  },
+  "event_locations": {},
+  "execution": {
+    "directions": {
+      "event_003": "<Character 1> pauses briefly, fixes their gaze on <Character 2>'s face, and lets the corners of their mouth fall.",
+      "event_007": "<Character 1>'s eyes shift slightly and their shoulders relax before they lean toward <Character 2> to confirm the order.",
+      "event_009": "<Character 1> withdraws from the forward lean and hesitates."
+    },
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": ""}
+  },
+  "language": "zh",
+  "look": "",
+  "name": "毛血旺",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "顾客", "position": "none", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "服务员", "position": "none", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 13.666666666666666,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "服务员，我的干锅牛蛙不要了。", "type": "dialogue"},
+        {"character": "character_2", "id": "event_002", "language": "zh", "text": "已经在做了", "type": "dialogue"},
+        {"character": "character_1", "id": "event_003", "language": "zh", "text": "短暂停顿，眼神定在服务员脸上，嘴角落下", "type": "action"},
+        {"character": "character_1", "delivery": {"en": "softly", "text": "轻声"}, "id": "event_004", "language": "zh", "text": "好吧", "type": "dialogue"},
+        {"character": "character_1", "id": "event_005", "language": "zh", "text": "服务员，把我的干锅牛蛙换成毛血旺吧。", "type": "dialogue"},
+        {"character": "character_2", "id": "event_006", "language": "zh", "text": "好。", "type": "dialogue"},
+        {"character": "character_1", "id": "event_007", "language": "zh", "text": "眼神微动，肩头略松，随即探身向服务员确认", "type": "action"},
+        {"character": "character_1", "id": "event_008", "language": "zh", "text": "毛血旺还没做吧，那我不要了。", "type": "dialogue"},
+        {"character": "character_1", "id": "event_009", "language": "zh", "text": "收回探身的手势，迟疑一下", "type": "action"}
+      ],
+      "id": "scene_01"
+    }
+  ],
+  "source_script": "character_1 dialogue：服务员，我的干锅牛蛙不要了。\ncharacter_2 dialogue：已经在做了\ncharacter_1 action：短暂停顿，眼神定在服务员脸上，嘴角落下\ncharacter_1 dialogue：好吧\ncharacter_1 dialogue：服务员，把我的干锅牛蛙换成毛血旺吧。\ncharacter_2 dialogue：好。\ncharacter_1 action：眼神微动，肩头略松，随即探身向服务员确认\ncharacter_1 dialogue：毛血旺还没做吧，那我不要了。\ncharacter_1 action：收回探身的手势，迟疑一下",
+  "sustained_actions": {"event_007": "event_009"},
+  "target_duration_seconds": 13.666666666666666,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

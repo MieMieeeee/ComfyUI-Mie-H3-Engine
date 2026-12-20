@@ -1,0 +1,95 @@
+{
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {
+    "event_001": "b1",
+    "event_002": "b2",
+    "event_003": "b3",
+    "event_004": "b4",
+    "event_005": "b5",
+    "event_006": "b6",
+    "event_007": "b7",
+    "event_008": "b7",
+    "event_009": "b9",
+    "event_010": "b10",
+    "event_011": "b10"
+  },
+  "event_locations": {},
+  "execution": {
+    "directions": {
+      "event_001": "<Character 1> stands at the ordering counter and begins ordering.",
+      "event_002": "<Character 2> moves quickly into the space in front of <Character 1> and takes the place at the counter.",
+      "event_005": "<Character 2> moves behind <Character 1> with a reluctant expression and waits in line.",
+      "event_007": "<Character 1> turns their gaze toward the red bean pies inside the display case.",
+      "event_010": "<Character 1> turns their body and looks toward <Character 2>."
+    },
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": "", "character_3": ""}
+  },
+  "language": "zh",
+  "look": "",
+  "name": "红豆派幻想",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "叙述者", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": false, "name": "大姐", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_3", "initially_visible": true, "name": "服务员", "position": "center", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 10.125,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "站在柜台前点餐", "type": "action"},
+        {"character": "character_2", "id": "event_002", "language": "zh", "text": "窜到叙述者前面插队", "type": "enter"},
+        {"character": "character_2", "id": "event_003", "language": "zh", "text": "两个红豆派 快点我赶时间", "type": "dialogue"},
+        {"character": "character_3", "id": "event_004", "language": "zh", "text": "不好意思 是这位女士先来的 请您排队", "type": "dialogue"},
+        {"character": "character_2", "id": "event_005", "language": "zh", "text": "不情愿地排到叙述者后面", "type": "action"}
+      ],
+      "id": "scene_01"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "切入主观幻想，现场声画在此停下。"},
+      "duration_seconds": 1.625,
+      "events": [
+        {"character": "character_1", "id": "event_006", "language": "zh", "text": "直接全买走", "type": "dialogue"}
+      ],
+      "id": "scene_02"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "The image cuts from the red bean pie dome back to the fast-food ordering counter; the sound and space restart together."},
+      "duration_seconds": 10.833333333333334,
+      "events": [
+        {"character": "character_1", "id": "event_007", "language": "zh", "text": "看向展示柜里的红豆派", "type": "action"},
+        {"character": "character_1", "delivery": {"en": "loudly", "text": "大声"}, "id": "event_008", "language": "zh", "text": "红豆派还有几个", "type": "dialogue"},
+        {"character": "character_3", "id": "event_009", "language": "zh", "text": "九十五个", "type": "dialogue"},
+        {"character": "character_1", "id": "event_010", "language": "zh", "text": "转过身看向大姐", "type": "action"},
+        {"character": "character_1", "id": "event_011", "language": "zh", "text": "听见没有还有这么多急什么", "type": "dialogue"}
+      ],
+      "id": "scene_03"
+    }
+  ],
+  "source_script": "character_1 action：站在柜台前点餐\ncharacter_2 enter：窜到叙述者前面插队\ncharacter_2 dialogue：两个红豆派 快点我赶时间\ncharacter_3 dialogue：不好意思 是这位女士先来的 请您排队\ncharacter_2 action：不情愿地排到叙述者后面\ncharacter_1 dialogue：直接全买走\ncharacter_1 action：看向展示柜里的红豆派\ncharacter_1 dialogue：红豆派还有几个\ncharacter_3 dialogue：九十五个\ncharacter_1 action：转过身看向大姐\ncharacter_1 dialogue：听见没有还有这么多急什么",
+  "sustained_actions": {},
+  "target_duration_seconds": 22.583333333333332,
+  "thought_staging": {
+    "event_006": {
+      "blocking": {"叙述者": "独自正面居中，面向前方"},
+      "blocking_en": {"叙述者": "alone, front center, facing forward"},
+      "character": "character_1",
+      "mode": "fantasy",
+      "performance": "睁大眼睛，嘴角抑制不住地上扬。",
+      "performance_en": "<Character 1> opens their eyes wide and lets an excited smile rise at the corners of their mouth.",
+      "place": "红豆派穹顶",
+      "resume": "回到快餐店点餐柜台前，独自站在柜台外侧，身体朝向展示柜。",
+      "resume_en": "Back at the fast-food ordering counter, <Character 1> stands alone outside the counter, facing the display case.",
+      "scene": "暗红色圆形穹顶向四面延伸，九十五个红豆派整齐铺成环形阵列，暖金色顶光从中央垂直落下。",
+      "scene_en": "A dark red circular dome extends in every direction, with ninety-five red bean pies arranged in a ring beneath a warm golden shaft of light from above."
+    }
+  },
+  "timing_mode": "net_v1",
+  "version": 2
+}

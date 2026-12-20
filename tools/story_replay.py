@@ -1,6 +1,7 @@
 """List private local recordings, show edits, or replay parsed replies without calling a model."""
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from contextlib import closing
@@ -9,6 +10,9 @@ from unittest.mock import patch
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+CASE_DIR = Path.home() / ".mie-h3" / "story-regressions"
 
 
 class MissingAnswer(Exception):
@@ -64,6 +68,64 @@ def verify(entry):
     from webapp.services.story_replay import _RESULT
     actual = json.loads(json.dumps({k: v for k, v in result.items() if k in _RESULT}))
     return next(answers, None) is None and actual == entry["result"]
+
+
+def _check_steps(cases):
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("没有可回归的创作步骤")
+    for number, entry in enumerate(cases, 1):
+        # Do not print private input, provider replies or exception text in test logs.
+        try:
+            if verify(entry):
+                continue
+            error = "与预期结果不一致"
+        except Exception as exc:
+            error = type(exc).__name__
+        raise ValueError(f"第 {number} 步（{entry['kind']}）{error}")
+
+
+def check_case(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("format") != "story-regression-v1":
+        raise ValueError("无法识别的剧情回归文件")
+    _check_steps(data.get("cases"))
+
+
+def freeze(name, entries, *, retry_at=None):
+    """Pin a reviewed session locally. Do not copy the database or its diagnostics."""
+    from webapp.services.story_replay import _clean
+
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name):
+        raise ValueError("用例名称请使用英文字母或数字开头，仅含字母、数字、短横线和下划线")
+    cases = []
+    for item in entries:
+        if item["kind"] == "ui":
+            continue
+        if (item.get("partial") or item.get("status") != 200 or "result" not in item
+                or item["result"].get("incomplete")):
+            raise ValueError(f"第 {len(cases)+1} 步记录不完整，不能作为通过基线")
+        cases.append(_clean({k: item[k] for k in ("kind", "request", "answers", "result")}))
+    if retry_at is not None:
+        if not 1 <= retry_at < len(cases):
+            raise ValueError("复核步骤后必须有新答复")
+        old, new = cases[retry_at-1:retry_at+1]
+        if (old["kind"] != "story" or new["kind"] != "story" or old["request"] != new["request"]
+                or not old["answers"] or not new["answers"]):
+            raise ValueError("只能合并连续两次相同请求的剧情审稿")
+        try:
+            verify(old)
+        except MissingAnswer:
+            # Assert both the rejected reply followed by a correction AND a clean first attempt.
+            cases[retry_at-1] = dict(new, answers=old["answers"] + new["answers"])
+        else:
+            raise ValueError("旧答复没有触发复核，不能替换原预期")
+    _check_steps(cases)
+    CASE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = CASE_DIR / (name + ".json")
+    content = json.dumps(dict(format="story-regression-v1", cases=cases), ensure_ascii=False)
+    with path.open("x", encoding="utf-8") as output:
+        output.write(content)
+    return path
 
 
 def rows(db, prefix):
@@ -140,7 +202,13 @@ def main():
     parser.add_argument("prefix", nargs="?", help="对话号或排查编号前缀")
     parser.add_argument("--verify", action="store_true", help="离线重算，逐项核对结果")
     parser.add_argument("--json", action="store_true", help="输出完整记录，含敏感正文")
+    parser.add_argument("--freeze", metavar="NAME", help="将已人工核对的会话留作本机回归，含明文，长期保存")
+    parser.add_argument("--retry-at", type=int, metavar="N", help="第 N 步被拒的审稿答复用下一次同请求的结果复核，跳过 UI 记录计数")
     args = parser.parse_args()
+    if args.retry_at is not None and not args.freeze:
+        parser.error("--retry-at 需配合 --freeze 使用")
+    if args.freeze is not None and (not args.prefix or args.history or args.json or args.verify):
+        parser.error("--freeze 需要指定一个会话，请与其他查看模式分开运行")
     if args.history:
         if args.db or args.verify or args.json or args.prefix:
             parser.error("浏览器导出只含版本快照，请单独使用 --history。")
@@ -172,6 +240,13 @@ def main():
             entries = list(rows(db, args.prefix.lower()))
     except (sqlite3.Error, ValueError) as exc:
         parser.error(str(exc))
+    if args.freeze is not None:
+        try:
+            path = freeze(args.freeze, [entry for _, entry in entries], retry_at=args.retry_at)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(f"本机私有回归文件已验证并保存至 {path}。含明文，请勿提交或上传。")
+        return 0
     if args.json:
         print(json.dumps([dict(created=dt, **entry) for dt, entry in entries], ensure_ascii=False, indent=2))
         return 0

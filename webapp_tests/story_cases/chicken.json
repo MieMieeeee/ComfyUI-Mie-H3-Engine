@@ -1,0 +1,65 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {"event_001": "b1", "event_002": "b2", "event_003": "b3", "event_004": "b4"},
+  "event_locations": {},
+  "execution": {
+    "directions": {"event_004": "<Character 2>'s smile freezes as he holds still with his lips closed."},
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": ""}
+  },
+  "language": "zh",
+  "look": "",
+  "name": "走地鸡",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "妻子", "position": "left", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "丈夫", "position": "right", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 15.083333333333334,
+      "events": [
+        {
+          "character": "character_1",
+          "delivery": {"en": "in a serious tone", "text": "认真地说"},
+          "during": {"en": "looking seriously at <Character 2>", "text": "认真看着丈夫"},
+          "id": "event_001",
+          "language": "zh",
+          "text": "你姐从老家带来的走地鸡好生猛，会飞。",
+          "type": "dialogue"
+        },
+        {
+          "character": "character_2",
+          "during": {"en": "smiling toward <Character 1>", "text": "笑着看向妻子"},
+          "id": "event_002",
+          "language": "zh",
+          "text": "这种鸡的肉比较结实，焖着好吃。",
+          "type": "dialogue"
+        },
+        {
+          "character": "character_1",
+          "delivery": {"en": "questioning, then emphasizing the last three words", "text": "反问后加重最后三个字"},
+          "during": {"en": "looking at <Character 2> with a speechless expression", "text": "一脸无语地看着丈夫"},
+          "id": "event_003",
+          "language": "zh",
+          "text": "什么焖？说了会飞的，飞走了。",
+          "type": "dialogue"
+        },
+        {"character": "character_2", "id": "event_004", "language": "zh", "text": "笑容僵住，沉默不语", "type": "action"}
+      ],
+      "id": "scene_01"
+    }
+  ],
+  "source_script": "character_1 dialogue：你姐从老家带来的走地鸡好生猛，会飞。\ncharacter_2 dialogue：这种鸡的肉比较结实，焖着好吃。\ncharacter_1 dialogue：什么焖？说了会飞的，飞走了。\ncharacter_2 action：笑容僵住，沉默不语",
+  "sustained_actions": {},
+  "target_duration_seconds": 15.083333333333334,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

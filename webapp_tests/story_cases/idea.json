@@ -1,0 +1,49 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {"event_001": "b1", "event_002": "b1", "event_003": "b3", "event_004": "b4", "event_005": "b4"},
+  "event_locations": {},
+  "execution": {
+    "directions": {
+      "event_001": "<Character 1> gazes quietly at the birthday cake on the table.",
+      "event_002": "<Character 2> turns toward <Character 1> and remains beside him in quiet companionship.",
+      "event_003": "<Character 1> gently blows out the candles on the cake.",
+      "event_004": "<Character 2> silently and gently applauds.",
+      "event_005": "<Character 1> looks toward <Character 2> and smiles."
+    },
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": ""}
+  },
+  "language": "zh",
+  "look": "",
+  "name": "idea",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "寿星", "position": "left", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "朋友", "position": "right", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 8.708333333333334,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "静静凝视桌上的生日蛋糕", "type": "action"},
+        {"character": "character_2", "id": "event_002", "language": "zh", "text": "转头看向寿星，安静地陪伴", "type": "action"},
+        {"character": "character_1", "id": "event_003", "language": "zh", "text": "轻轻吹灭蛋糕上的蜡烛", "type": "action"},
+        {"character": "character_2", "id": "event_004", "language": "zh", "text": "无声地轻轻鼓掌", "type": "action"},
+        {"character": "character_1", "id": "event_005", "language": "zh", "text": "望向朋友，露出微笑", "type": "action"}
+      ],
+      "id": "scene_01"
+    }
+  ],
+  "source_script": "character_1 action：静静凝视桌上的生日蛋糕\ncharacter_2 action：转头看向寿星，安静地陪伴\ncharacter_1 action：轻轻吹灭蛋糕上的蜡烛\ncharacter_2 action：无声地轻轻鼓掌\ncharacter_1 action：望向朋友，露出微笑",
+  "sustained_actions": {"event_002": "event_003"},
+  "target_duration_seconds": 8.8,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

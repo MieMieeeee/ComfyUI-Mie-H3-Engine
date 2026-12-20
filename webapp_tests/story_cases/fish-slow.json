@@ -1,0 +1,65 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {"event_001": "b1", "event_002": "b2", "event_003": "b3", "event_004": "b4", "event_005": "b5"},
+  "event_locations": {},
+  "execution": {
+    "directions": {
+      "event_002": "<Character 2> keeps the body calm and still, then pauses briefly.",
+      "event_004": "<Character 1> first freezes in surprise, blinks once, and shifts the center of gravity slightly backward."
+    },
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": ""}
+  },
+  "language": "zh",
+  "look": "",
+  "name": "大鱼慢速",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "小鱼", "position": "none", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "大鱼", "position": "none", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "camera_cuts": [
+        {"before_event": "event_003", "framing": "medium_close_up"}
+      ],
+      "duration_seconds": 10.833333333333334,
+      "events": [
+        {
+          "character": "character_1",
+          "delivery": {"en": "tentatively and slowly", "text": "试探地拖慢语速"},
+          "during": {"en": "keeping gaze on <Character 2>", "text": "目光在大鱼身上停住"},
+          "id": "event_001",
+          "language": "zh",
+          "text": "大……鱼……大……鱼……你……平……时……都……喜……欢……吃……什……么……呀？",
+          "type": "dialogue"
+        },
+        {"character": "character_2", "id": "event_002", "language": "zh", "text": "身体保持平静，停顿片刻", "type": "action"},
+        {
+          "character": "character_2",
+          "delivery": {"en": "answering calmly at the same slow pace", "text": "以同样慢节奏平静回答"},
+          "during": {"en": "keeping gaze on <Character 1>", "text": "视线稳稳落在小鱼身上"},
+          "id": "event_003",
+          "language": "zh",
+          "text": "我……平……时……都……喜……欢……吃……说……话……慢……的……小……鱼。",
+          "type": "dialogue"
+        },
+        {"character": "character_1", "id": "event_004", "language": "zh", "text": "先怔住，眼睛一眨，身体重心微微后移", "type": "action"},
+        {"character": "character_1", "delivery": {"en": "blurtting out", "text": "脱口而出"}, "id": "event_005", "language": "zh", "text": "哦，酱，我造了！", "type": "dialogue"}
+      ],
+      "id": "scene_01"
+    }
+  ],
+  "source_script": "character_1 dialogue：大……鱼……大……鱼……你……平……时……都……喜……欢……吃……什……么……呀？\ncharacter_2 action：身体保持平静，停顿片刻\ncharacter_2 dialogue：我……平……时……都……喜……欢……吃……说……话……慢……的……小……鱼。\ncharacter_1 action：先怔住，眼睛一眨，身体重心微微后移\ncharacter_1 dialogue：哦，酱，我造了！",
+  "sustained_actions": {},
+  "target_duration_seconds": 10.833333333333334,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

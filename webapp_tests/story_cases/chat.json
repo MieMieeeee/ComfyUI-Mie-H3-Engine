@@ -1,0 +1,56 @@
+{
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "two_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {"event_001": "b1", "event_002": "b2", "event_003": "b3", "event_004": "b4"},
+  "event_locations": {},
+  "execution": {"directions": {}, "look": "", "setting": "", "visible_state": "Character 1 is in view.", "voices": {"character_1": "", "character_2": ""}},
+  "language": "zh",
+  "light": "follow_image",
+  "light_text": "",
+  "look": "",
+  "name": "聊天截图",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "提问者", "position": "none", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "回应者", "position": "none", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "camera_cuts": [
+        {"before_event": "event_003", "framing": "medium_close_up"}
+      ],
+      "duration_seconds": 8.708333333333334,
+      "events": [
+        {
+          "character": "character_1",
+          "during": {"en": "leaning forward and looking at <Character 2>", "text": "身体前倾，直视回应者"},
+          "id": "event_001",
+          "language": "zh",
+          "text": "你每次骂我的时候你考虑过我的感受吗？",
+          "type": "dialogue"
+        },
+        {"character": "character_2", "id": "event_002", "language": "zh", "text": "我考虑你了呀", "type": "dialogue"},
+        {
+          "character": "character_2",
+          "delivery": {"en": "assertively", "text": "笃定地"},
+          "during": {"en": "raising chin slightly", "text": "略抬下巴"},
+          "id": "event_003",
+          "language": "zh",
+          "text": "我都不用方言，怕你听不懂",
+          "type": "dialogue"
+        },
+        {"character": "character_1", "id": "event_004", "language": "zh", "text": "哈？", "type": "dialogue"}
+      ],
+      "id": "scene_01"
+    }
+  ],
+  "source_script": "character_1 dialogue：你每次骂我的时候你考虑过我的感受吗？\ncharacter_2 dialogue：我考虑你了呀\ncharacter_2 dialogue：我都不用方言，怕你听不懂\ncharacter_1 dialogue：哈？",
+  "sustained_actions": {},
+  "target_duration_seconds": 8.708333333333334,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

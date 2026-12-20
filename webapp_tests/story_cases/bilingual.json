@@ -1,0 +1,58 @@
+{
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {"event_001": "b1", "event_002": "b2", "event_003": "b3", "event_004": "b4", "event_005": "b5", "event_006": "b6", "event_007": "b7"},
+  "event_locations": {},
+  "execution": {
+    "directions": {"event_006": "<Character 2> pauses facing the direction of the off-screen <Character 1>, then hums twice as an opening breath before speaking."},
+    "look": "",
+    "setting": "",
+    "visible_state": "Character 1 is in view.",
+    "voices": {"character_1": "", "character_2": ""}
+  },
+  "language": "zh",
+  "look": "",
+  "name": "bilingual",
+  "roles": [
+    {"id": "character_1", "initially_visible": false, "name": "用户", "position": "none", "presence": "off_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "助手", "position": "right", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 12.25,
+      "events": [
+        {"character": "character_1", "delivery": {"en": "off-screen", "text": "画外音"}, "id": "event_001", "language": "en", "text": "Hello!", "type": "dialogue"},
+        {"character": "character_2", "id": "event_002", "language": "zh", "text": "你好！", "type": "dialogue"},
+        {
+          "character": "character_1",
+          "delivery": {"en": "off-screen", "text": "画外音"},
+          "id": "event_003",
+          "language": "en",
+          "text": "Can you speak English?",
+          "type": "dialogue"
+        },
+        {"character": "character_2", "id": "event_004", "language": "zh", "text": "当然可以。", "type": "dialogue"},
+        {
+          "character": "character_1",
+          "delivery": {"en": "off-screen", "text": "画外音"},
+          "id": "event_005",
+          "language": "en",
+          "text": "Then speak English.",
+          "type": "dialogue"
+        },
+        {"character": "character_2", "id": "event_006", "language": "zh", "text": "面向用户方向停顿片刻，轻哼两声作为起势", "type": "action"},
+        {"character": "character_2", "id": "event_007", "language": "zh", "text": "哼哼，你的账号已被封禁。", "type": "dialogue"}
+      ],
+      "id": "scene_01"
+    }
+  ],
+  "source_script": "character_1 dialogue [en]：Hello!\ncharacter_2 dialogue：你好！\ncharacter_1 dialogue [en]：Can you speak English?\ncharacter_2 dialogue：当然可以。\ncharacter_1 dialogue [en]：Then speak English.\ncharacter_2 action：面向用户方向停顿片刻，轻哼两声作为起势\ncharacter_2 dialogue：哼哼，你的账号已被封禁。",
+  "sustained_actions": {},
+  "target_duration_seconds": 12.5,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}

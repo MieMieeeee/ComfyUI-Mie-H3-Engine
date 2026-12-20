@@ -1,0 +1,59 @@
+{
+  "action_participants": {"event_002": ["character_1", "character_2"], "event_003": ["character_1", "character_2"], "event_006": ["character_1", "character_2"]},
+  "audio_mode": "generated",
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {"event_001": "b1", "event_002": "b1", "event_003": "b3", "event_004": "b3", "event_005": "b5", "event_006": "b5"},
+  "event_locations": {},
+  "execution": {
+    "directions": {
+      "event_002": "<Character 1> and <Character 2> drink and eat together, with <Character 1> handling the drinking and eating actions and <Character 2> joining the same table activity while both keep their lips closed.",
+      "event_003": "<Character 1> and <Character 2> set up the breakfast stall together, with <Character 1> working at the stove and <Character 2> working at the preparation counter while both perform their respective tasks simultaneously.",
+      "event_006": "<Character 1> and <Character 2> sell breakfast together, with <Character 1> handling the cooking and serving area and <Character 2> preparing and serving food from the counter while both remain focused on the work."
+    },
+    "look": "",
+    "setting": "",
+    "visible_state": "Two people sit at a small table.",
+    "voices": {"character_1": "", "character_2": "", "character_3": ""}
+  },
+  "language": "zh",
+  "light": "follow_image",
+  "light_text": "",
+  "look": "",
+  "name": "breakfast",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "张某", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "刘某", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_3", "initially_visible": false, "name": "旁白", "position": "none", "presence": "off_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 11.541666666666666,
+      "events": [
+        {"character": "character_3", "id": "event_001", "language": "zh", "text": "三月十八日晚，张某约刘某到出租屋喝酒。刘某感慨有钱人太多，张某随即提出：“不如出去弄点钱”，刘某马上响应这句提议。", "type": "dialogue"},
+        {"character": "character_1", "id": "event_002", "language": "zh", "text": "喝酒吃菜", "type": "action"}
+      ],
+      "id": "scene_01"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "地点从出租屋切换到解放路早餐摊，旁白转入监控画面叙述。"},
+      "duration_seconds": 11.541666666666666,
+      "events": [
+        {"character": "character_1", "id": "event_003", "language": "zh", "text": "支起早餐摊", "type": "action"},
+        {"character": "character_3", "id": "event_004", "language": "zh", "text": "解放路监控显示，三月十九日凌晨五点十六分，张某和刘某的早餐摊支起来了。", "type": "dialogue"},
+        {"character": "character_3", "id": "event_005", "language": "zh", "text": "两个人在监控画面里卖早饭。", "type": "dialogue"},
+        {"character": "character_1", "id": "event_006", "language": "zh", "text": "一起卖早饭", "type": "action"}
+      ],
+      "id": "scene_02"
+    }
+  ],
+  "source_script": "character_3 dialogue：三月十八日晚，张某约刘某到出租屋喝酒。刘某感慨有钱人太多，张某随即提出：“不如出去弄点钱”，刘某马上响应这句提议。\ncharacter_1 action：喝酒吃菜\ncharacter_1 action：支起早餐摊\ncharacter_3 dialogue：解放路监控显示，三月十九日凌晨五点十六分，张某和刘某的早餐摊支起来了。\ncharacter_3 dialogue：两个人在监控画面里卖早饭。\ncharacter_1 action：一起卖早饭",
+  "sustained_actions": {},
+  "target_duration_seconds": 22.8,
+  "thought_staging": {},
+  "timing_mode": "net_v1",
+  "version": 2
+}
