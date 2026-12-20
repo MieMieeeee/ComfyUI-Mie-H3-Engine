@@ -1253,6 +1253,42 @@ def test_cached_first_person_synopsis_is_reviewed_before_confirming_board(page):
     assert cleaned in generations[0]["concept"] and old not in generations[0]["concept"]
 
 
+def test_scene_cards_group_positions_and_events_with_aligned_role_labels(page):
+    page.set_viewport_size({"width":1280, "height":900})
+    counter = dict(name="餐饮店点餐柜台", blocking={
+        "插队大姐":"从点餐顾客后方窜到柜台前，挡在点餐顾客与柜台之间，面向服务员。",
+        "服务员":"站在柜台内侧，面向顾客。",
+        "点餐顾客":"站在柜台前排队处，面向柜台和服务员。"})
+    pickup = dict(name="取餐区", blocking={"点餐顾客":"在取餐台前等候。", "取餐区值班经理":"站在取餐台后。"})
+    outline = dict(roles=[dict(name=name) for name in counter["blocking"] | pickup["blocking"]], events=[
+        dict(actor="点餐顾客",type="action",text="安静站在柜台前等候，视线落在柜台内。",location=counter),
+        dict(actor="插队大姐",type="dialogue",text="两个红豆派，快点我赶时间。"),
+        dict(actor="取餐区值班经理",type="dialogue",text="请到这边取餐。",location=pickup)])
+    turns = [dict(role="user",content="点餐的故事"),dict(role="assistant",content="点餐",outline=outline)]
+    page.goto(BASE + "/scripts?chat=1")
+    page.evaluate("(s) => localStorage.setItem('mie-script-chat:v1', JSON.stringify(s))", dict(synopsis="点餐",turns=turns))
+    page.reload(wait_until="networkidle")
+    cards = page.locator(".writing-synopsis .scene-visit")
+    cards.last.wait_for()
+    assert cards.count() == 2
+    for i, location in enumerate([counter,pickup]):
+        card = cards.nth(i)
+        assert location["name"] in card.locator(".scene-heading").inner_text()
+        assert card.locator(".scene-blocking li b").all_inner_texts() == list(location["blocking"])
+        assert card.locator(".reading-text").count() == (2 if i == 0 else 1)
+        assert card.evaluate("""el => {
+            const css = getComputedStyle(el);
+            return [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth]
+                .every(w => parseFloat(w)>0) && el.scrollWidth <= el.clientWidth;
+        }""")
+        columns = card.locator(".scene-blocking li span").evaluate_all("els=>els.map(el=>el.getBoundingClientRect().left)")
+        assert len(set(columns)) == 1
+    assert cards.first.locator(".scene-blocking li b").first.evaluate(
+        "el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'")
+    assert cards.last.locator(".scene-blocking li b").last.evaluate(
+        "el => el.offsetHeight < 2 * parseFloat(getComputedStyle(el).lineHeight)")
+
+
 def test_cached_thought_displays_the_line_only_once(page):
     line = "我要直接全买走"
     stage = {"mode": "fantasy", "scene": f"她把点心揽进袋里，豪迈地说道：“{line}”。", "resume": "柜台边，她两手空空。"}

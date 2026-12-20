@@ -1,17 +1,30 @@
-{% macro scene_heading() %}
-<h5 class="scene-title"><span :class="{'scene-transition':block.transition}" x-text="block.transition || ('场景 ' + block.number)"></span><span x-text="block.title"></span><small class="muted" x-text="block.kind==='现实'?'故事现场':block.kind"></small></h5>
-<p class="scene-act" x-text="'第 ' + block.act + ' 幕'"></p>
-<p class="scene-description" x-show="block.composition" x-text="block.composition"></p>
-<p class="scene-description" x-show="block.description" x-text="block.description"></p>
-<template x-if="block.positions !== null">
-  <div class="scene-blocking">
-    <strong>在场与站位</strong>
-    <span x-show="!Object.keys(block.positions).length">空场</span>
-    <ul><template x-for="[who, position] in Object.entries(block.positions)" :key="who">
-      <li><b x-text="who"></b><span x-text="position"></span></li>
-    </template></ul>
+{% macro scene_card(saved=false) %}
+<section class="scene-visit">
+  <header class="scene-heading">
+    <h5 class="scene-title">
+      <span :class="{'scene-transition':block.transition}" x-text="block.transition || ('场景 ' + block.number)"></span>
+      <span x-text="block.title"></span>
+    </h5>
+    <div class="scene-meta">
+      <span x-text="block.kind==='现实'?'故事现场':block.kind"></span>
+      <span class="scene-act" x-text="'第 ' + block.act + ' 幕'"></span>
+    </div>
+  </header>
+  <div class="scene-body">
+    <p class="scene-description" x-show="block.composition" x-text="block.composition"></p>
+    <p class="scene-description" x-show="block.description" x-text="block.description"></p>
+    <template x-if="block.positions !== null">
+      <div class="scene-blocking">
+        <strong>在场与站位</strong>
+        <span x-show="!Object.keys(block.positions).length">空场</span>
+        <ul><template x-for="[who, position] in Object.entries(block.positions)" :key="who">
+          <li><b x-text="who"></b><span x-text="position"></span></li>
+        </template></ul>
+      </div>
+    </template>
+    {{ scene_events(saved) }}
   </div>
-</template>
+</section>
 {% endmacro %}
 {% macro scene_events(saved=false) %}
 <table class="outline-reading{% if saved %} shot-events{% endif %}" x-show="block.events.length" :aria-label="'场景 ' + block.number + ' 的动作与对白'">
@@ -76,10 +89,7 @@
       {% endif %}
     </div>
     <template x-for="(block, bi) in shot.scenes" :key="bi">
-    <section class="scene-visit">
-      {{ scene_heading() }}
-      {{ scene_events(true) }}
-    </section>
+      {{ scene_card(true) }}
     </template>
     <details class="preview-block" x-show="shot.cameraCuts.length">
       <summary>镜头调度</summary>

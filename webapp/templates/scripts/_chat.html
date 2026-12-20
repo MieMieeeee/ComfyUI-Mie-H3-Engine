@@ -1,4 +1,4 @@
-{% from "scripts/_storyboard_cards.html" import storyboard_cards, scene_heading, scene_events %}
+{% from "scripts/_storyboard_cards.html" import storyboard_cards, scene_card %}
 {% macro look_picker() %}
 <label class="writer-look">全片画风
   <select class="input" :value="visualStyle" :disabled="!!busy || !!proposal || !!storyProposal"
@@ -11,10 +11,7 @@
 {% macro outline_reading(plan) %}
 <div class="scene-timeline" aria-label="按剧情顺序阅读剧本">
 <template x-for="(block, bi) in sceneTimeline({{ plan }}.events, {{ plan }}.setting, {{ plan }}.scenes, {{ plan }}.roles, {{ plan }})" :key="bi">
-<section class="scene-visit">
-{{ scene_heading() }}
-{{ scene_events() }}
-</section>
+  {{ scene_card() }}
 </template>
 </div>
 {% endmacro %}
