@@ -2317,6 +2317,59 @@ def test_writer_reviews_a_targeted_change_and_saves_accepted_board(page):
     assert not browser_errors, browser_errors
 
 
+def test_comfy_status_recovers_and_idle_stream_is_not_a_failure(page):
+    page.set_default_timeout(4000)
+    page.clock.install()
+    online, active = True, 0
+    page.route("**/api/comfy_status", lambda r: r.fulfill(json={
+        "online": online, "url": "http://localhost:8188"}))
+    page.route("**/api/render/active", lambda r: r.fulfill(json={"active": active}))
+    page.route("**/api/render/progress", lambda r: r.fulfill(status=503, body="offline"))
+    page.goto(BASE + "/scripts", wait_until="networkidle")
+    status = page.locator(".main-tabs-status .status-text")
+    warning = page.locator("#top-progress-offline")
+    assert status.inner_text() == "已连接"
+    assert not warning.is_visible()
+    online = False
+    with page.expect_response("**/api/comfy_status"):
+        page.clock.fast_forward(5100)
+    page.locator(".main-tabs-status .status-text", has_text="未连接").wait_for()
+    assert page.locator(".status-open").get_attribute("href") == "#"
+    online, active = True, 1
+    page.clock.fast_forward(5100)
+    page.locator(".main-tabs-status .status-text", has_text="已连接").wait_for()
+    warning.wait_for()
+    active = 0
+    page.clock.fast_forward(5100)
+    warning.wait_for(state="hidden")
+
+
+def test_status_poll_pauses_when_hidden_and_does_not_overlap(page):
+    page.set_default_timeout(4000)
+    page.clock.install()
+    requests = []
+    def hold_first(route):
+        requests.append(route)
+        if len(requests) > 1:
+            route.abort()
+    page.route("**/api/comfy_status", hold_first)
+    page.route("**/api/render/active", lambda route: route.fulfill(json={"active": 0}))
+    with page.expect_request("**/api/comfy_status"):
+        page.goto(BASE + "/scripts", wait_until="load")
+    with page.expect_response("**/api/render/active"):
+        page.clock.fast_forward(5100)
+    assert len(requests) == 1
+    requests[0].fulfill(json={"online": True, "url": "http://localhost:8188"})
+    page.locator(".main-tabs-status .status-text", has_text="已连接").wait_for()
+    page.evaluate("Object.defineProperty(document, 'hidden', {value:true, configurable:true})")
+    page.clock.fast_forward(11000)
+    with page.expect_request("**/api/comfy_status"):
+        page.evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
+    page.locator(".main-tabs-status .status-text", has_text="未连接").wait_for()
+    assert len(requests) == 2
+    assert page.locator(".status-open").get_attribute("href") == "#"
+
+
 def test_confirmed_shot_images_reload_and_reach_the_submission(page):
     asset = _stub_asset("三种图片用途")
     asset["target_duration_seconds"] = 2

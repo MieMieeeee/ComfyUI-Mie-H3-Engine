@@ -85,32 +85,51 @@ function appShell() {
     progressLine: "",      /* 顶栏的实时进度 */
     progressOffline: false,
     activeTimer: null,
+    statusBusy: false,
+    activityBusy: false,
+    onVisible: null,
+    stopProgress: null,
 
-    async init() {
-      renderProgress.listen((state, one) => {
-        this.progressOffline = !state.connected;
-        this.progressLine = progressText(one);
+    init() {
+      this.stopProgress = renderProgress.listen((state, one) => {
+        this.progressOffline = !!state.disconnected;
+        this.progressLine = this.progressOffline ? "" : progressText(one);
       });
-      await this.refreshStatus();
       this.startActivityWatch();
+    },
+
+    destroy() {
+      clearInterval(this.activeTimer);
+      document.removeEventListener("visibilitychange", this.onVisible);
+      this.stopProgress?.();
     },
 
     /* 有没有任务在跑：一次便宜的问话。别的标签页发起的任务也靠它
      * 发现——所以哪怕这一页什么都没做，也知道该不该开着进度流。 */
     startActivityWatch() {
       if (this.activeTimer) return;
-      this.activeTimer = setInterval(() => this.checkActivity(), 5000);
-      this.checkActivity();
+      this.onVisible = () => {
+        if (document.hidden) return;
+        this.checkActivity();
+        this.refreshStatus();
+      };
+      document.addEventListener("visibilitychange", this.onVisible);
+      this.activeTimer = setInterval(this.onVisible, 5000);
+      this.onVisible();
     },
 
     async checkActivity() {
+      if (this.activityBusy) return;
+      this.activityBusy = true;
       try {
-        const data = await api.get("/api/render/active");
+        const data = await api.get("/api/render/active", {signal: AbortSignal.timeout(10000)});
         // 活动查询也带着上一次跑完的那一次：迟到的页面靠它知道
         // 渲染是怎么结束的，而不是什么都看不到。
         renderProgress.sync(data.active || 0, data.last || null);
       } catch (error) {
         /* 问不到就不动：已经开着的进度流保持原样 */
+      } finally {
+        this.activityBusy = false;
       }
     },
 
@@ -136,8 +155,10 @@ function appShell() {
     },
 
     async refreshStatus() {
+      if (this.statusBusy) return;
+      this.statusBusy = true;
       try {
-        const data = await api.get("/api/comfy_status");
+        const data = await api.get("/api/comfy_status", {signal: AbortSignal.timeout(10000)});
         this.comfyOnline = !!data.online;
         this.comfyStatusUrl = data.online ? data.url : "";
         if (data.online) {
@@ -151,7 +172,10 @@ function appShell() {
         }
       } catch (error) {
         this.comfyOnline = false;
+        this.comfyStatusUrl = "";
         this.comfyText = "ComfyUI 未连接";
+      } finally {
+        this.statusBusy = false;
       }
     },
 

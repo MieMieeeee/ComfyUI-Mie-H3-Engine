@@ -117,8 +117,8 @@ function historyPage() {
     async init() {
       audioPreview.listen((state) => { this.audioPreviewState = state; });
       renderProgress.listen((state, one) => {
-        this.progressOffline = !state.connected;
-        this.progressLine = progressText(one);
+        this.progressOffline = !!state.disconnected;
+        this.progressLine = this.progressOffline ? "" : progressText(one);
       });
       await this.load();
       this.startPolling();

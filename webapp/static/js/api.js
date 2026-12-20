@@ -8,8 +8,8 @@
  */
 
 const api = {
-  async get(url) {
-    const response = await fetch(url, { headers: { "Accept": "application/json" } });
+  async get(url, {signal} = {}) {
+    const response = await fetch(url, { signal, headers: { "Accept": "application/json" } });
     if (!response.ok) {
       // The server says WHY in the body ("missing storyboard.json").
       // Throwing away that body leaves the page saying "404 Not Found",
@@ -109,8 +109,9 @@ const renderProgress = (() => {
 
   function open() {
     if (source) return;
-    source = new EventSource("/api/render/progress");
-    source.onmessage = (event) => {
+    const stream = source = new EventSource("/api/render/progress");
+    stream.onmessage = (event) => {
+      if (stream !== source) return;
       try {
         state = Object.assign({ connected: true }, JSON.parse(event.data));
       } catch (error) {
@@ -119,11 +120,12 @@ const renderProgress = (() => {
       }
       notify();
     };
-    source.onerror = () => {
+    stream.onerror = () => {
+      if (stream !== source) return;
       /* 断了：关掉，等下一次活动查询再连。EventSource 自己重连的话，
        * 一条断掉的流会一直重试下去。终态留着：断的是流，不是事实。 */
       close();
-      state = { prompts: [], active: "", connected: false };
+      state = { prompts: [], active: "", connected: false, disconnected: wanted };
       notify();
     };
   }
@@ -150,7 +152,11 @@ const renderProgress = (() => {
         return;
       }
       wanted = false;
-      if (closeTimer) clearTimeout(closeTimer);
+      if (state.disconnected) {
+        state = { prompts: [], active: "", connected: false };
+        notify();
+      }
+      if (!source || closeTimer) return;
       /* 收尾的宽限：任务刚结束的那一刻，最后那条「完成」还得送到
        * 页面上——关早了，页面就永远看不到结束。 */
       closeTimer = setTimeout(() => {
