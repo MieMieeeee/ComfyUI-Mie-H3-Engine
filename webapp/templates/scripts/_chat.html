@@ -331,7 +331,7 @@
         </div>
         <template x-if="proposal"><section x-ref="timingDiff" class="writing-review">
           <h3>拍法修改前后</h3>
-          <p class="warn-chip" x-show="target && changes.some(c => c.id !== target)">建议也改动了其他分镜，请一并核对。</p>
+          <p class="writing-notice warning" x-show="target && changes.some(c => c.id !== target)">建议也改动了其他分镜，请一并核对。</p>
           <template x-for="change in changes" :key="change.id"><div>
             <h4 x-text="change.label"></h4><div class="writing-diff">
               <div><strong>当前稿</strong><p x-text="change.before"></p></div>
@@ -343,7 +343,7 @@
               <div class="writing-diff"><pre x-text="JSON.stringify(draft?.json?.[field],null,2)"></pre><pre x-text="JSON.stringify(proposal?.json?.[field],null,2)"></pre></div>
             </details></template>
           </details>
-          <p class="warn-chip" x-show="proposalChangesStory">这份建议改动了剧情。请保留当前稿，返回剧情后修改。</p>
+          <p class="writing-notice warning" x-show="proposalChangesStory">这份建议改动了剧情。请保留当前稿，返回剧情后修改。</p>
           <div class="panel-head-actions"><button class="btn primary" :disabled="!!busy || proposalChangesStory" @click="decideRevision(true)">采纳修改</button><button class="btn" :disabled="!!busy" @click="decideRevision(false)">保留当前稿</button></div>
         </section></template>
         {{ storyboard_cards('reviewShots', 'conversation-shot-', false, true) }}
@@ -371,7 +371,7 @@
         <template x-if="(authorReview && reviewPending !== reviewItem) || reviewIssues.some(c => c.marks)">
           <div>
             <p class="small muted" x-show="authorReview?.error" x-text="draft ? '拍法暂未核对，可继续保存或应用。' : '助手未完成剧情核对，当前稿已保留。可以重新审稿，或继续分镜。'"></p>
-            <p class="small" :class="authorReview?.incomplete ? 'warn-chip' : 'muted'" x-show="authorReview?.warning" x-text="authorReview?.warning"></p>
+            <p class="writing-notice" :class="{warning:authorReview?.incomplete}" x-show="authorReview?.warning" x-text="authorReview?.warning"></p>
             <small class="muted" x-show="authorReview?.trace_id" x-text="'审稿排查编号 ' + (authorReview?.trace_id || '').slice(0,12)"></small>
             <details x-show="authorReview?.timing?.length" class="small"
                      :open="authorReview?.timing?.length === 1 || authorReview?.timing?.some(t=>t.estimated_seconds > t.seconds)">
@@ -448,6 +448,12 @@
             <button class="btn" x-show="canPreviewReview && (draft || storyProposal)" :disabled="!!busy || !!message.trim() || !!attachment"
                     type="button" @click="previewReview()" x-text="draft ? '预览拍法建议' : '继续修订建议稿'"></button>
           <p class="small muted" x-show="storyProposal">先采纳建议稿或保留原剧情，再继续留言。</p>
+          </div>
+        </template>
+        <template x-if="!draft && reviewItem?.draftNote">
+          <div class="writing-notice">
+            <strong>起草说明</strong>
+            <p x-text="reviewItem?.draftNote"></p>
           </div>
         </template>
       </section>
@@ -595,7 +601,6 @@
         </ol>
       </div>
     </form>
-    <p class="warn-chip" x-show="storyNotice && !draft" x-text="storyNotice"></p>
     <p class="err small" role="alert" x-show="chatError" x-text="chatError"></p>
     <details class="writing-options"><summary>更多创作选项</summary>
       <p class="small muted" x-show="storyTrace" x-text="'本次剧情排查编号 ' + storyTrace.slice(0,12)"></p>

@@ -113,7 +113,6 @@ function scriptConversation(looks = {}, allowReplay = false) {
     storyStage: "",
     storySeconds: 0,
     storyAttempt: 1,
-    storyNotice: "",
     get stageIndex() { return STORY_STEPS[this.storyStage]?.[0] ?? 0; },
     get stageText() {
       const label = STORY_STEPS[this.storyStage]?.[1];
@@ -437,7 +436,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
     reviewHistory(limit = 40) {
       const turns = this.storyProposal?.user ? [...this.turns, this.storyProposal.user, this.storyProposal.assistant] : this.turns;
       const history = turns.length > limit ? [...turns.slice(0, 2), ...turns.slice(2 - limit)] : turns;
-      return history.map(({authorReview, material, ...turn}) => turn);
+      return history.map(({authorReview, material, draftNote, ...turn}) => turn);
     },
     async reviewStoryOrBoard() {
       const item = this.reviewItem;
@@ -675,7 +674,6 @@ function scriptConversation(looks = {}, allowReplay = false) {
       this.speechNotice = "";
       this.clearPhoto();
       this.removeAttachment();
-      this.storyNotice = saved.storyNotice || "";
       this.storyTrace = saved.storyTrace || "";
         this.reviewPending = null;
         this.storyProposal = saved.storyProposal || null;
@@ -706,7 +704,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
           styleId: this.styleId, styleNote: this.styleNote, directStory:this.directStory, lookChoice:this.lookChoice,
           seed: this.chatSeed, target: this.target, proposal: this.proposal, parked: this.parked,
           storyProposal: this.storyProposal,
-          replayId:this.replayId, storyNotice: this.storyNotice, storyTrace: this.storyTrace,
+          replayId:this.replayId, storyTrace: this.storyTrace,
           previous: this.previous, draftName: this.draftName,
           synopsis: this.synopsis, discussionStart: this.discussionStart,
           turns: this.turns, message: this.message, draft: this.draft, draftAt: this.draftAt,
@@ -749,7 +747,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
       this.styleId = this.styleNote = "";
       this.directStory = true;
       this.lookChoice = null;
-      this.storyNotice = this.storyTrace = "";
+      this.storyTrace = "";
       this.replayId = newId();
       this.series = null;
       this.reviewPending = this.storyProposal = null;
@@ -934,7 +932,6 @@ function scriptConversation(looks = {}, allowReplay = false) {
       this.message = "";
       this.pendingTurn = user.content;
       this.speechNotice = "";
-      this.storyNotice = "";
       const stopProgress = this.draft ? null : this.watchStory(!!attachment);
       this.scrollChat(true);
       try {
@@ -981,15 +978,17 @@ function scriptConversation(looks = {}, allowReplay = false) {
         if (!this.draft) { this.storyStage = "cast"; this.storyAttempt = 1; }
         result ??= await api.post("/api/scripts/chat", request);
         if (!result.reply) throw new Error("没有收到助手回复。");
+        const assistant = {role:"assistant", content:result.reply, namedRoles:!this.draft,
+          ...(this.draft ? {discussion:true, storyRequest:result.story_request} : {}),
+          ...(result.material ? {material:result.material} : {}),
+          ...(result.outline ? {outline:result.outline, draftNote:result.review_warning} : {})};
         if (previewInstruction) {
           if (!result.outline) throw new Error("未能生成预览，原稿已保留。");
-          this.storyProposal = {user, assistant:{role:"assistant", content:result.reply,
-            namedRoles:true, outline:result.outline, material:result.material}};
+          this.storyProposal = {user, assistant};
           this.stashChat();
           this.reviewStoryOrBoard();
           return;
         }
-        this.storyNotice = result.review_warning || "";
         this.beatIndex = this.beatEnd = 1;
         if (!this.draft) {
           if(result.outline?.intent?.style_evidence && result.outline.intent.style_evidence !== this.outline?.intent?.style_evidence)
@@ -999,10 +998,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
         if (result.image_text) user.image_text = result.image_text;
         if (result.image_correction) user.image_correction = true;
         this.pendingTurn = "";
-        this.turns = [...this.turns, user, { role: "assistant", content: result.reply, namedRoles: !this.draft,
-          ...(this.draft ? {discussion:true, storyRequest:result.story_request} : {}),
-          ...(result.material ? {material: result.material} : {}),
-          ...(result.outline ? {outline: result.outline} : {}) }];
+        this.turns = [...this.turns, user, assistant];
         this.message = "";
         if (!history.length && !this.draft && this.pendingPhoto) {
           this.clearPhoto();

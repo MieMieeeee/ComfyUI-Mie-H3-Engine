@@ -809,6 +809,16 @@ textarea.input.code {
   padding: 0 16px 14px; background: var(--bg-card); border-top: 1px solid var(--border-default);
 }
 .writing-dialog .author-review { font-size: var(--text-base); line-height: 1.55; border-bottom: 0; padding: 12px 0; }
+.writing-desk .writing-notice {
+  margin-block: 12px 0; padding: 10px 14px; border-radius: 8px;
+  background: var(--bg-card); border: 1px solid var(--border-default);
+  color: var(--text-secondary); font-size: var(--text-base); line-height: 1.6;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.writing-desk .writing-notice.warning {
+  color: var(--color-warning); background: var(--color-warning-bg); border-color: currentColor;
+}
+.writing-desk .writing-notice p { margin: 4px 0 0; }
 .author-issue .input { display: block; width: 100%; margin: 6px 0; }
 .writing-dialog .author-issue.wrong { border-color: #ee897f; }
 .review-result { display:flex; align-items:center; gap:9px; font-weight: 650; margin: 10px 0; }

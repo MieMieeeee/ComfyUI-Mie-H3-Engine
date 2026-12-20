@@ -1152,7 +1152,7 @@ def write(connector, turns, image=None):
                           acting.checked_design, stage="direction", attempts=1, temperature=.35)
         except Exception as exc:
             story_trace.record("direction", "ignored", exc=exc)
-            design_notice = "导演设计未完成，已沿用原素材起草。"
+            design_notice = "导演设计未完成，已按原素材起草。"
     if previous:
         context.pop("此前作者要求", None)
         context["有效要求说明"] = "旧稿只用于定位，已撤销要求不再执行。directives 是有效作者要求，conditions 仅为推断。"
@@ -1353,7 +1353,7 @@ def write(connector, turns, image=None):
                 nonlocal position_notice
                 if source and "issue" not in answer and (answer.get("positions") or answer.get("scenes")):
                     story_trace.record("audit", "ignored", reason="missing_issue_with_positions")
-                    position_notice = "助手只返回了站位建议，未完成剧情核对。已保留原稿，请在剧情核对中复查。"
+                    position_notice = "已沿用原来的开场站位。可以在「在场与站位」里查看人物位置。"
                     return "", (scenes, staged)
                 issue = _read_audit(answer)
                 if source and (answer.get("positions") or answer.get("scenes")):
@@ -1364,7 +1364,7 @@ def write(connector, turns, image=None):
                         # has already passed _stage. Do not reroll the entire story.
                         story_trace.record("audit", "ignored", exc=exc, reason="invalid_position_patch",
                                            expected_places=len(scenes))
-                        position_notice = "助手建议的站位未通过核对，已保留原场景。请核对开场人物和位置。"
+                        position_notice = "未采用新的站位建议。可以在「在场与站位」里查看保留的人物位置。"
                 return issue, (scenes, staged)
             review, (scenes, staged) = _ask(connector,
                           "你是独立场记。硬切由起点序号表达，无须写成事件。只要起点的内容即指定开场动作就是正确，检查后续台词与该新幕的关系。不要采信上游对发言人的猜测。独立阅读原文后逐句核对谁对谁说、说话时对象是否已露面、是否真的有特殊演法，检查台词指代现场物品时能否在该幕认清对象，指认早于对象出现算明确问题。核对原文和有效 directives，核对每个 cut_before 对应新幕事件、道具揭示与处置先后、说话人及同一角色的情绪延续。conditions 仅是推断。只在明确违背要求时返回 JSON 字段 issue，至多两条简短意见合为字符串。合格或存在歧义填空字符串。"
@@ -1543,7 +1543,7 @@ def write(connector, turns, image=None):
         except (ValueError, RuntimeError, TimeoutError) as exc:
             story_trace.record("revise", "ignored", exc=exc)
             scenes, position_notice = original_scenes, original_notice
-    roles, events, redraw, notes, fantasy_inserts, inline, points, concern = draft
+    roles, events, redraw, notes, fantasy_inserts, inline, points, _ = draft
     events = write_scenes(events, redraw, notes, fantasy_inserts, inline)
     _check_split(reading, scenes)
     outline = dict(roles=roles, events=events, scenes=scenes, setting=opening_setting(), language=language,
@@ -1552,8 +1552,10 @@ def write(connector, turns, image=None):
         outline["direction"] = design
     _prune_reviews(outline)
     result = {"reply": paragraph(outline), "outline": outline, "image_text": source, "material":reading}
-    if concern or position_notice or design_notice:
-        result["review_warning"] = " ".join(filter(None, [concern, position_notice, design_notice]))
+    # The audit critiques an intermediate draft using internal event numbers.
+    # Keep it in replay and the repair request. Only author review evaluates the displayed version.
+    if position_notice or design_notice:
+        result["review_warning"] = "".join(filter(None, [position_notice, design_notice]))
     return result
 
 

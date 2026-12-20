@@ -77,6 +77,34 @@ def test_replay_does_not_require_a_live_model(client, monkeypatch, tmp_path, cap
     assert not (path.parent / "incorrect.json").exists()
 
 
+def test_counter_audit_repair_instructions_stay_in_replay(client, monkeypatch, tmp_path):
+    from webapp.services import material
+
+    issue = ("事件8已写“转头直视大姐”，事件9又写“回头质问”，形成重复回头且朝向不一致；"
+             "可将事件8改为转身后停住，事件9直接对大姐说。事件10、11补演了原文未明确发生的心理结论和“得逞”。")
+    cue = dict(speaker="顾客", text="听见没有还有这么多急什么")
+    text = "顾客：" + cue["text"]
+    turn = dict(role="user", content=text, reading=material.merge(dict(lines=[cue], directives=[], question=""), [text]))
+    place = dict(name="餐厅点餐区", en="Restaurant counter", blocking={"顾客":"柜台前"})
+    draft = dict(events=[dict(actor="顾客", type="action", text="转头直视大姐"),
+                         dict(actor="顾客", type="dialogue", text=cue["text"])])
+    replies = iter([dict(roles=[dict(name="顾客")], setting=place["name"], scenes=[place]),
+                    draft, dict(issue=issue), draft, dict(issue=issue)])
+
+    class Model:
+        def invoke(self, *args, **kwargs):
+            return json.dumps(next(replies))
+
+    monkeypatch.setattr(autodraft, "_connector", Model)
+    result = client.post("/api/scripts/chat", json=dict(replay_id=SESSION, mode="synopsis", messages=[turn]))
+    assert result.status_code == 200, result.json
+    assert result.json["outline"]["events"] == draft["events"]
+    entry, = records(tmp_path)
+    assert [a["data"]["issue"] for a in entry["answers"] if a["stage"] == "audit"] == [issue, issue]
+    assert playback.verify(entry)
+    assert "事件8" not in str(result.json)
+
+
 def test_case_only_pairs_rejected_review_with_same_request(tmp_path, monkeypatch):
     from tools import story_replay as replay
     monkeypatch.setattr(replay, "CASE_DIR", tmp_path)

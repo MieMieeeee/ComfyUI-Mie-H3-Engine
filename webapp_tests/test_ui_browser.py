@@ -1449,6 +1449,48 @@ def test_incomplete_review_keeps_story_and_allows_retry(page):
     assert "你好" in page.locator(".writing-synopsis").inner_text()
 
 
+def test_draft_notice_belongs_to_its_review_and_not_the_composer(page):
+    from test_author_review import counter_story
+    page.set_viewport_size({"width":1280, "height":900})
+    notice = "已沿用原来的开场站位。可以在「在场与站位」里查看人物位置。导演设计未完成，已按原素材起草。"
+    raw = "事件8已写“转头直视大姐”，事件9又写“回头质问”，形成重复回头且朝向不一致。"
+    requests = []
+
+    def reply(route):
+        requests.append(route.request.post_data_json)
+        data = dict(outline=counter_story(), reply="柜台前的对话" if len(requests) == 1 else "顾客问价")
+        if len(requests) == 1:
+            data["review_warning"] = notice
+        route.fulfill(json=data)
+
+    page.route("**/api/scripts/chat", reply)
+    page.route("**/api/scripts/review", lambda r: r.fulfill(json=dict(stage="story", checks=[])))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_label("给剧本助手留言").fill("在点餐柜台买红豆派。")
+    button(page, "生成剧情").click()
+    review = page.locator(".assistant-body .author-review")
+    review.get_by_text("剧情核对通过。").wait_for()
+    assert notice in review.inner_text()
+    assert not page.locator(".writing-dialog .warn-chip:visible").count()
+    assert review.get_by_text(notice).evaluate("el => el.scrollWidth <= el.clientWidth && el.clientHeight > 40")
+    assert button(page, "先看分镜，调整拍法").is_enabled()
+    page.evaluate("""raw => {
+        const key = 'mie-script-chat:v1';
+        const saved = JSON.parse(localStorage.getItem(key));
+        localStorage.setItem(key, JSON.stringify({...saved, storyNotice:raw}));
+    }""", raw)
+    page.reload(wait_until="networkidle")
+    review.get_by_text(notice).wait_for()
+    assert raw not in page.locator(".writing-dialog").inner_text()
+    page.get_by_label("给剧本助手留言").fill("让顾客问价。")
+    button(page, "修改剧情").click()
+    button(page, "撤回上次修改").wait_for()
+    assert notice not in page.locator(".writing-dialog").inner_text()
+    assert notice not in str(requests[-1])
+    button(page, "撤回上次修改").click()
+    review.get_by_text(notice).wait_for()
+
+
 def test_author_choice_keeps_one_counter_finding_without_rewriting_or_losing_input(page):
     from test_author_review import counter_story
     logs, errors = [], []
