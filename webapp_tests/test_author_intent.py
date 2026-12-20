@@ -831,7 +831,7 @@ def test_direction_repair_is_scoped_to_invalid_execution_fields(monkeypatch):
             ],
         ),
     )
-    monkeypatch.setattr(script_application, "_split_visits", lambda b: ())
+    monkeypatch.setattr(script_application, "_split_visits", lambda b: (b, ()))
 
     def translate(system, data, parse):
         assert set(data) == {"event_001"}

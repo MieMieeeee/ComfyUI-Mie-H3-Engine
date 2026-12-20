@@ -1,4 +1,4 @@
-"""Local, bounded diagnostics for the two synchronous story requests."""
+"""Local, bounded diagnostics for authoring, review and storyboard requests."""
 import json
 import logging
 import re
@@ -37,13 +37,21 @@ def _initialize(db):
 def _failure(exc):
     # Use a source location instead of arbitrary model output, dialogue or URLs.
     tb = exc.__traceback__
-    while tb and tb.tb_next:
-        tb = tb.tb_next
-    where = ""
-    if tb:
+    stack = []
+    while tb:
         code = tb.tb_frame.f_code
-        where = f"{Path(code.co_filename).name}:{tb.tb_lineno}:{code.co_name}"
-    facts = {"error": type(exc).__name__, "site": where}
+        stack.append(f"{Path(code.co_filename).name}:{tb.tb_lineno}:{code.co_name}")
+        if not tb.tb_next:
+            break
+        tb = tb.tb_next
+    facts = {"error": type(exc).__name__, "site": stack[-1] if stack else ""}
+    if isinstance(exc, TypeError):
+        # Only Python's operator and built-in type names, never arbitrary exception text.
+        operand = r"'(?:NoneType|int|float|bool|str|list|dict|tuple)'"
+        if re.fullmatch(r"unsupported operand type\(s\) for [-+*/%]{1,2}: " + operand + " and " + operand, str(exc)):
+            facts["reason"] = str(exc)
+    if stack:
+        facts["stack"] = stack[-6:]
     cause = exc.__cause__
     if isinstance(cause, json.JSONDecodeError):
         facts.update(json_line=cause.lineno, json_column=cause.colno, json_offset=cause.pos)
@@ -89,6 +97,11 @@ def record(stage, event="start", *, attempt=1, exc=None, **facts):
                                       g.story_trace, stage, event, attempt, elapsed, detail)
 
 
+def handled_failure(exc):
+    """Keep safe details when a route converts an exception to an HTTP response."""
+    g.story_failure = _failure(exc)
+
+
 def track(func):
     @wraps(func)
     def traced():
@@ -116,7 +129,7 @@ def track(func):
         failed = response.status_code >= 400
         incomplete = review and response.is_json and response.get_json().get("incomplete")
         record(g.story_stage, "failed" if failed else "incomplete" if incomplete else "complete", attempt=g.story_attempt,
-               http=response.status_code)
+               http=response.status_code, **(getattr(g, "story_failure", {}) if failed else {}))
         story_replay.finish(response)
         response.headers["X-Story-Trace"] = g.story_trace
         if response.is_json and (incomplete or (failed and (review or board or valid(token)))):

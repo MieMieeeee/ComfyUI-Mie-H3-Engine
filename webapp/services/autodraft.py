@@ -737,6 +737,12 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
     if not cut_before and not shot_count and action_participants and event_locations:
         asset = _group_narrated_actions(asset)
     complete_connections(asset)
+    # The planner can group the same outline differently on every run. Keep
+    # the actual boundaries and timing for diagnosis, without recording text.
+    from . import story_trace
+    story_trace.record("storyboard", "planned", attempt=writer.board_attempt,
+                       events_per_shot=[len(s["events"]) for s in asset["shots"]],
+                       duration_seconds=[s["duration_seconds"] for s in asset["shots"]])
     from webapp.services.production_review import storyboard_warnings, draft_notes
     if author_intent:
         from mie_craft.script.contract import validate_v2

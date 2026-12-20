@@ -275,7 +275,8 @@ def repair_directions(board):
     ids = {r["id"]: i for i, r in enumerate(board["roles"], 1)}
     events = {e["id"]:e for s in board["shots"] for e in s["events"]}
     pending = {}
-    _, acts = breakdown(board, _split_visits(board))
+    visits, split = _split_visits(board)
+    _, acts = breakdown(visits, split)
     for act in acts:
         allowed = sorted(ids[r] for r in act["present"] + act["offscreen_speakers"])
         for key in act["event_ids"]:

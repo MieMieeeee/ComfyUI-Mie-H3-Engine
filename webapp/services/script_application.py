@@ -34,7 +34,8 @@ def _locations(board):
 def _split_visits(board):
     """One authored shot can contain a cut into fantasy and back.
 
-    Partition only the application copy so a shot never belongs to two acts.
+    Return a separate shot list for act analysis. Never reset the original
+    shot durations while validating the cast or assigning production acts.
     Net scripts get automatic estimates. Legacy drafts keep manual overrides.
     """
     visits = {}
@@ -45,7 +46,7 @@ def _split_visits(board):
             parts.append((key, []))
         parts[-1][1].append(event)
     if all(len(parts) == 1 for parts in visits.values()):
-        return set()
+        return board, set()
     split, shots = set(), []
     for shot in board["shots"]:
         parts = visits[shot["id"]]
@@ -62,8 +63,7 @@ def _split_visits(board):
             shots.append(segment)
     if len(shots) > 20:
         raise ValueError("拆分跨场镜头后超过 20 镜，请回到创作页分段确认")
-    board["shots"] = shots
-    return split
+    return dict(board, shots=shots), split
 
 
 def _sample_boundaries(board, locations, split):
@@ -253,7 +253,7 @@ def _overrides(draft):
 def describe(script, *, legacy_groups=False):
     board = validate_v2(script)
     version = shot_visuals.board_hash(board)
-    split = _split_visits(board)
+    board, split = _split_visits(board)
     scenes, acts = breakdown(board, split, legacy_groups=legacy_groups)
     if split and board.get("timing_mode") == "net_v1":
         # A place change inside a planned shot needs a fresh net budget.

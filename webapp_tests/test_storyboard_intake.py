@@ -18,6 +18,8 @@ from __future__ import annotations
 import base64
 import json
 
+import pytest
+
 
 # --------------------------------------------------------------------------- #
 # the echoing stub
@@ -908,6 +910,61 @@ def test_character_descriptions_are_scoped_to_the_shot():
     assert "Character 2" not in first["prompt"]
     assert "Character 2 appearance" in second["prompt"]
     assert "Not visible at the opening: Character 2" in second["prompt"]
+
+
+@pytest.mark.parametrize("group", [5, 8, 10])
+def test_directions_check_preserves_timing_when_revisiting_the_same_fantasy(client, monkeypatch, group):
+    from contextlib import closing
+    from webapp.services import autodraft, script_application, story_trace
+    from test_author_review import counter_story
+
+    story = counter_story()
+    stage = dict(story["events"][6]["staging"], place="暗潮柜台")
+    story["events"] = [dict(actor=actor, type=kind, text=text) for actor, kind, text in [
+        ("插队大姐", "action", "身体前探，越过顾客插到柜台前"),
+        ("插队大姐", "dialogue", "两个红豆派 快点我赶时间"),
+        ("服务员", "dialogue", "不好意思 是这位女士先来的 请您排队"),
+        ("插队大姐", "action", "肩膀一沉，不情愿地拖着步子退到顾客后面"),
+        ("顾客", "action", "握紧拳头，又缓缓松开"),
+        ("顾客", "thought", "哼，敢插我的队，我要全买走，让他哭去吧"),
+        ("顾客", "dialogue", "红豆派还有几个"),
+        ("服务员", "dialogue", "九十五个"),
+        ("顾客", "thought", "啊，这么多啊，怎么办？哈~！有了"),
+        ("顾客", "dialogue", "听见没有还有这么多急什么"),
+    ]]
+    for i in (5, 8):
+        story["events"][i]["staging"] = stage
+    story["intent"] = dict(lines=[], directives=[
+        dict(id="d1", kind="cut", evidence="在第3幕第3条前面加一个场景，切回场景2"),
+        dict(id="d2", kind="order", evidence="第四幕的场景与第2幕的要一致")])
+    story["cut_before"] = {"d1":9}
+    story["event_beats"] = {f"event_{i:03d}":f"b{i}" for i in range(1, 11)}
+
+    class Planner:
+        def invoke(self, messages, **kwargs):
+            request = json.loads(messages[1]["content"])
+            if request.get("mode") != "script":
+                return '{"findings":[]}'
+            return json.dumps(_echo_asset(request["asset_header"], request["locked_events"], group))
+
+    monkeypatch.setattr(autodraft, "_connector", Planner)
+    response = client.post("/api/scripts/auto", json=dict(mode="outline", outline=story))
+    assert response.status_code == 200, response.json.get("error")
+    board = response.json["json"]
+    shots = board["shots"]
+    assert [len(s["events"]) for s in shots] == ([5, 3, 2] if group == 5 else [8, 2])
+    assert all(s["duration_seconds"] > 0 for s in shots)
+    assert shots[-1]["connection"]["mode"] == "hard_cut"
+    assert [e["text"] for s in shots for e in s["events"]] == [e["text"] for e in story["events"]]
+    acts = script_application.describe(board)["acts"]
+    assert len(acts) == 5 and acts[1]["scene_id"] == acts[3]["scene_id"]
+    assert all(a["duration_seconds"] > 0 for a in acts)
+    with closing(story_trace._db()) as db:
+        raw, = db.execute("SELECT detail FROM story_steps WHERE trace=? AND event='planned'",
+                          (response.headers["X-Story-Trace"],)).fetchone()
+    assert json.loads(raw)["events_per_shot"] == [len(s["events"]) for s in shots]
+    assert all(d > 0 for d in json.loads(raw)["duration_seconds"])
+    assert "红豆派" not in raw and "九十五个" not in raw
 
 
 def test_board_extra_data_recovers_only_an_unambiguous_response(client,monkeypatch):

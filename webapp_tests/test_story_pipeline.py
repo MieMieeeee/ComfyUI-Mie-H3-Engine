@@ -682,6 +682,41 @@ def test_invalid_speech_cue_reports_event_number_and_field():
         story_outline._events(events, roles)
 
 
+@pytest.mark.parametrize("private", [False, True])
+def test_board_failure_keeps_error_location_and_attempt_without_leaking_text(client, tmp_path, monkeypatch, caplog, private):
+    import sqlite3
+    from webapp import config
+    from webapp.services import autodraft, story_trace
+
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    trace = "81bef126a5f6" + "a"*20
+
+    def budget(seconds):
+        if private:
+            raise TypeError("私人模型回复" + trace)
+        return seconds * 24
+
+    def plan(*args, **kwargs):
+        story_trace.record("storyboard", attempt=3)
+        return budget(None)
+
+    monkeypatch.setattr(autodraft, "storyboard_script", plan)
+    response = client.post("/api/scripts/auto", json=dict(mode="script", trace_id=trace))
+    assert response.status_code == 400 and response.json["trace_id"] == trace
+    with sqlite3.connect(tmp_path / "story-diagnostics.sqlite3") as db:
+        stage, attempt, raw = db.execute(
+            "SELECT stage,attempt,detail FROM story_steps WHERE trace=? AND event='failed'", (trace,)).fetchone()
+    detail = json.loads(raw)
+    assert (stage, attempt, detail["http"]) == ("storyboard", 3, 400)
+    assert detail["error"] == "TypeError" and detail["site"].endswith(":budget")
+    assert any(frame.endswith(":plan") for frame in detail["stack"])
+    assert trace in caplog.text and detail["site"] in caplog.text
+    if not private:
+        assert "unsupported operand type(s) for *: 'NoneType' and 'int'" in raw
+    assert "私人模型回复" not in raw + caplog.text + str(response.json)
+    assert "分镜" in response.json["error"] and "TypeError" not in response.json["error"]
+
+
 def test_story_trace_on_error_keeps_raw_message_out_of_logs(client, tmp_path, monkeypatch):
     import sqlite3
     from webapp import config

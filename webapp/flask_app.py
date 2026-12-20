@@ -870,11 +870,14 @@ def create_app() -> Flask:
                 audio_mode=str(data.get("audio_mode") or "generated"),
                 character_settings=str(data.get("character_settings") or ""),
                 critic=str(data.get("critic") or "on")))
-        except (ValueError, FileNotFoundError) as exc:
-            return jsonify({"error": str(exc)}), 400
-        except Exception as exc:  # noqa: BLE001 - the provider's error is the answer
+        except Exception as exc:
+            story_trace.handled_failure(exc)
+            if isinstance(exc, (ValueError, FileNotFoundError)):
+                return jsonify({"error": str(exc)}), 400
             if isinstance(exc, RuntimeError) and str(exc).startswith("storyboard asset validation failed after 3 attempts: Extra data"):
                 return jsonify(error="分镜回复中有多余内容，重试后仍无法确认唯一版本。原稿已保留，请重新生成分镜。"), 400
+            if isinstance(exc, (TypeError, LookupError, AttributeError, ArithmeticError)):
+                return jsonify(error="这次没能完成分镜，当前稿已保留。请重试，无需重新起草剧情。"), 400
             return jsonify({"error": "%s: %s" % (type(exc).__name__, exc)}), 400
 
     # ------------------------------------------------------------------ #
