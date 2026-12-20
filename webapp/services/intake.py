@@ -581,8 +581,8 @@ def _synopsis_reply(reply: str, has_image: bool) -> dict:
     return {"reply": " ".join(paragraph.splitlines()), "image_text": source.strip()[:6000]}
 
 
-def storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis=False) -> dict:
-    result = _storyboard_chat(turns, image_data_url, board_context, synopsis=synopsis)
+def storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis=False, arrange_beats=False) -> dict:
+    result = _storyboard_chat(turns, image_data_url, board_context, synopsis=synopsis, arrange_beats=arrange_beats)
     if synopsis and "outline" not in result:
         result["reply"] = named_synopsis(result["reply"])
     return result
@@ -621,7 +621,7 @@ def named_synopsis(text):
     raise ValueError("未能明确动作的人物归属。原梗概和修改意见已保留。")
 
 
-def _storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis=False) -> dict:
+def _storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis=False, arrange_beats=False) -> dict:
     if not isinstance(turns, list) or not turns or len(turns) > 41 or len(turns) % 2 == 0:
         raise ValueError("请发送一条消息。单次对话最多支持 21 条用户消息。")
     system = _CHAT_SYSTEM
@@ -657,7 +657,7 @@ def _storyboard_chat(turns, image_data_url=None, board_context=None, *, synopsis
         messages.append({"role": role, "content": content})
     if synopsis and (len(turns) == 1 or turns[-2].get("outline") is not None):
         from webapp.services import story_outline
-        return story_outline.write(_connector(), turns, image_data_url)
+        return story_outline.write(_connector(), turns, image_data_url, arrange_beats=arrange_beats)
     parts = []
     anchors = {}
     spans = []

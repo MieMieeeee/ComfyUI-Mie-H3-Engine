@@ -948,7 +948,8 @@ def test_directions_check_preserves_timing_when_revisiting_the_same_fantasy(clie
             return json.dumps(_echo_asset(request["asset_header"], request["locked_events"], group))
 
     monkeypatch.setattr(autodraft, "_connector", Planner)
-    response = client.post("/api/scripts/auto", json=dict(mode="outline", outline=story))
+    response = client.post("/api/scripts/auto", json=dict(mode="outline", outline=story,
+                           connection_notes="保留导演指定的镜头连接"))
     assert response.status_code == 200, response.json.get("error")
     board = response.json["json"]
     shots = board["shots"]

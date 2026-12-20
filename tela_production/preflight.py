@@ -1,7 +1,7 @@
 """Assess the exact application and compiled sampling plan, without a web server."""
 import re
 
-from .reference_prompt import frame_advice
+from .reference_prompt import MIN_SAMPLE_FRAMES, frame_advice
 from .takes import digest
 
 WEB_SEED = 192614
@@ -231,7 +231,8 @@ def assess(document, plan):
     report = dict(plan_sha256=digest(plan), delivered_frames=sum(r["frames"] for r in rows),
                   target_seconds=board.get("target_duration_seconds"), acts=rows, checks=checks, visuals=visuals)
     report["review_id"] = digest([report, document.get("bindings", [])])
-    # Display-only capacity information must not invalidate approved takes.
+    # Display-only grouping and capacity must not invalidate approved takes.
+    report["short_visits"] = [i for i, row in enumerate(rows, 1) if row["raw_frames"] < MIN_SAMPLE_FRAMES]
     from .timeline import decode_budget
     report["decode"] = decode_budget(plan["shots"])
     return report

@@ -63,6 +63,12 @@ def _failure(exc):
     return facts
 
 
+def current_attempt(stage):
+    if has_request_context() and getattr(g, "story_stage", None) == stage:
+        return g.story_attempt
+    return 1
+
+
 def record(stage, event="start", *, attempt=1, exc=None, **facts):
     if not has_request_context() or not getattr(g, "story_trace", None):
         return

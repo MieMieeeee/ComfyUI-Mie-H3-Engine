@@ -19,6 +19,25 @@ class MissingAnswer(Exception):
     pass
 
 
+def _draft_answers(answers):
+    """Adapt recordings made before direction and timing moved into cast/events."""
+    from copy import deepcopy
+    items = deepcopy(answers)
+    for old, stage, field in (("direction", "cast", "direction"), ("beats", "events", "timing")):
+        extra = [item for item in items if item["stage"] == old]
+        target = next((item["data"] for item in reversed(items) if item["stage"] == stage), None)
+        if extra and isinstance(target, dict) and field not in target:
+            target[field] = extra[-1]["data"]
+            # The former beats request returned a complete schedule, never a delta.
+            if old == "beats" and isinstance(target[field], dict):
+                target[field]["retime"] = True
+            items = [item for item in items if item["stage"] != old]
+    # An old critique that caused a rewrite is not equivalent to the first draft.
+    if not any(item["stage"] == "revise" for item in items):
+        items = [item for item in items if item["stage"] != "audit"]
+    return items
+
+
 def verify(entry):
     """Re-run application logic only. No provider, web server, credentials or media required."""
     from webapp.services import author_review, autodraft, beat_edit, intake, story_outline
@@ -27,7 +46,7 @@ def verify(entry):
         raise MissingAnswer("记录不完整")
     from copy import deepcopy
     inputs = deepcopy(entry["request"])
-    answers = iter(entry["answers"])
+    answers = iter(_draft_answers(entry["answers"]) if entry["kind"] == "synopsis" else entry["answers"])
 
     class Tape:
         def invoke(self, *args, **kwargs):
@@ -50,9 +69,7 @@ def verify(entry):
         elif kind == "understand":
             result = story_outline.understand(tape, messages, image)
         elif kind == "synopsis":
-            result = intake.storyboard_chat(messages, image, synopsis=True)
-            if inputs.get("arrange_beats") and result.get("outline") and not result.get("line_edit"):
-                result["outline"] = beat_edit.arrange(result["outline"], messages)
+            result = intake.storyboard_chat(messages, image, synopsis=True, arrange_beats=bool(inputs.get("arrange_beats")))
         elif kind == "story":
             result = author_review.story(current, messages)
         elif kind == "keep_review":

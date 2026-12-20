@@ -1795,6 +1795,23 @@ def test_application_composition_shows_required_images_and_configuration(page):
     assert mode.input_value()=="interactive" and not errors
 
 
+def test_short_visits_group_into_one_optional_preview_tip(page):
+    from test_story_cases import load_board
+    board = load_board("counter")
+    board["name"] = "短幕预览核对"
+    response = page.request.post(BASE + "/api/scripts", data={"json":board})
+    assert response.ok, response.text()
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(board["name"]),wait_until="networkidle")
+    page.set_default_timeout(5000)
+    tip = page.locator(".ap-check details").filter(has_text="短幕预览提示")
+    tip.locator("summary").wait_for()
+    assert tip.count() == 1 and not tip.get_attribute("open")
+    assert "第 2、3、4、5、6 幕" in tip.inner_text()
+    assert "训练范围下限" not in page.locator(".ap-check").inner_text()
+    tip.locator("summary").click()
+    assert "训练范围下限" in tip.inner_text()
+
+
 def test_script_application_from_saved_pie(page):
     page.route("**/api/application-presets",lambda r:r.fulfill(json={
         "presets":["portrait","voice","scene","composition"],"connected":True,"frames":True}))

@@ -970,7 +970,8 @@ function scriptConversation(looks = {}, allowReplay = false) {
           if (first.reply) result = first;
           else {
             if (!first.material) throw new Error("未能核对素材，请重试。");
-            request.messages = [...history, {...user,reading:first.material,image_text:first.image_text}];
+            request.messages = [...history, {...user,reading:first.material,image_text:first.image_text,
+              ...(first.reuse_cast ? {reuse_cast:true} : {})}];
             delete request.image;
           }
         }

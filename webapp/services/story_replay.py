@@ -13,8 +13,8 @@ from webapp import config
 KEEP = 200
 MAX_BYTES = 1024 * 1024
 _FIELDS = ("mode", "phase", "arrange_beats", "stage", "outline", "choice", "instruction", "change")
-_TURN = ("role", "content", "image_text", "image_correction", "reading", "performance", "outline", "actionRepair")
-_RESULT = ("reply", "image_text", "image_correction", "line_edit", "material", "outline", "stage", "incomplete",
+_TURN = ("role", "content", "image_text", "image_correction", "reading", "performance", "outline", "actionRepair", "reuse_cast")
+_RESULT = ("reply", "image_text", "image_correction", "line_edit", "material", "outline", "stage", "incomplete", "reuse_cast",
            "review_warning", "checks", "speech", "evidence", "warning", "decision")
 _PRIVATE = {"image", "image_url", "base64", "authorization", "password", "secret", "token",
             "api_key", "apikey", "access_token", "headers", "api_base", "endpoint"}

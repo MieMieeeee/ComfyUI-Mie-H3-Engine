@@ -34,6 +34,7 @@ def _reader_prompt(payload):
     prior = payload.get("当前有效清单")
     if prior:
         parts.append(_DELTA)
+        parts.append("普通增量仅涉及既有人物的事件，且人物表、现实地点、开场站位和发声方式都不变时，可附 reuse_cast:true。单字段快捷操作仍只交该字段。")
         if payload.get("当前剧情条目") and not payload.get("图片原文"):
             parts.append('若只替换已有一句台词，且作者已给出完整新原话，只交 {"line_edit":{"event":旧事件号,"old":"原台词","new":"新原话"}}。'
                          '包括幻想内对白、画外心声。纠正识图、另加台词、换人、改变演法或场景均不走此项。')
@@ -564,7 +565,10 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
                 result = _correct_quote(data, payload["图片识读原文"], payload["当前有效清单"], sources[0], entries)
                 story_trace.record("understand", "corrected", attempt=attempt+1, item=result["correction"]["event"])
                 return result
-            merged = merge(data, sources, prior)
+            reuse = bool(prior and not image_text and data.get("reuse_cast") is True)
+            merged = merge({k:v for k,v in data.items() if k != "reuse_cast"}, sources, prior)
+            if reuse:
+                merged["reuse_cast"] = True
             if (prior and not image_text and data.get("style_only") is True
                     and merged.get("visual_style") and merged["visual_style"] == data.get("visual_style")
                     and data.get("style_evidence") == sources[0]
@@ -608,7 +612,7 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
             )
 
 
-def check_replies(lines, events):
+def check_replies(lines, events, *, resolved=False):
     """A pending reaction belongs to the sender even before its delivery is chosen."""
     # Check authorship independently of verbatim text locks. A punctuation
     # cue has no lexical content, so it must survive until the user decides.
@@ -620,7 +624,7 @@ def check_replies(lines, events):
         story_trace.record("events", "missing_reaction")
         raise ValueError(f"请保留{who}的「{text}」为本人独立的待确认 dialogue，不要改成动作或交给其他人物。")
     # Substrings and repeated lines are ambiguous. Leave those to review.
-    owners = {r["text"]: r["speaker"] for r in lines if r.get("sender")}
+    owners = {r["text"]: r["speaker"] for r in lines if resolved or r.get("sender")}
     if not owners:
         return
     source_count = Counter(r["text"] for r in lines)

@@ -490,11 +490,18 @@
             </template>
           <small class="muted" x-show="preflight.target_seconds && Math.abs(preflight.target_seconds*24-preflight.delivered_frames)>=0.5"
                  x-text="'剧本目标 '+Number(preflight.target_seconds).toFixed(2)+' 秒，制作时长按本次各幕交付帧数计算。'"></small>
-          <template x-for="(risk,j) in preflight.checks.filter(r=>r.code!=='entry')" :key="j">
+          <template x-for="(risk,j) in productionRisks" :key="j">
             <p><button type="button" class="ap-link" :aria-label="'定位制作提醒 '+risk.act" @click="chooseAct(risk.act-1);timelineOpen=true" x-text="'第 '+risk.act+' 幕'"></button>
               <span x-text="risk.message"></span></p>
           </template>
-          <small class="muted" x-show="preflight.checks.some(r=>r.code!=='entry')">可按原方案继续。确认后将记录本版的提醒及选择。</small>
+          <small class="muted" x-show="productionRisks.length">可按原方案继续。确认后将记录本版的提醒及选择。</small>
+          <details x-show="shortVisits.length">
+            <summary x-text="'短幕预览提示 · 第 '+shortVisits.map(r=>r.act).join('、')+' 幕'"></summary>
+            <p>可直接制作，预览时留意台词和动作是否完整。</p>
+            <template x-for="tip in shortVisits" :key="tip.act">
+              <p x-text="'第 '+tip.act+' 幕 · '+tip.message"></p>
+            </template>
+          </details>
           <details x-show="preflight.checks.some(r=>r.code==='entry')">
             <summary>需要拍清入场过程时（可选）</summary>
             <template x-for="(tip,k) in preflight.checks.filter(r=>r.code==='entry')" :key="k">

@@ -228,7 +228,7 @@ def test_read_before_cast_preserves_source_and_checks_speaker():
     assert calls[0]["作者输入"] == SOURCE
     assert calls[1]["素材理解"]["mentioned"] == ["姐姐", "鸡"]
     assert calls[2]["素材理解"] == calls[1]["素材理解"]
-    assert len(calls) == 6
+    assert len(calls) == 4  # one event retry, no separate audit or full rewrite
     assert [e["actor"] for e in result["outline"]["events"]] == roles + ["妻子"]
 
 
@@ -243,25 +243,18 @@ def test_direction_is_optional_and_separate_from_author_evidence(direct, failed)
             system = messages[0]["content"]
             data = json.loads(messages[1]["content"])
             calls.append(system)
-            if system == performance.DESIGN:
-                if failed:
-                    raise TimeoutError()
-                return json.dumps(design)
-            if "草拟事件" in data:
-                assert "导演建议" not in data
-                return '{"issue":""}'
             if "人物表" in data:
                 assert data.get("导演建议") == (design["acting"] if direct and not failed else None)
                 return json.dumps(dict(events=[line("甲","你好")]))
-            assert data.get("建议氛围") == (design["atmosphere"] if direct and not failed else None)
-            return json.dumps(dict(roles=[dict(name="甲")],setting="林中",
+            assert "建议氛围" not in data
+            return json.dumps(dict(roles=[dict(name="甲")],setting="林中",direction={} if failed else design,
                                    scenes=[dict(name="林中",en="In a forest",blocking={"甲":"左"})]))
     user = dict(content="你好",performance=dict(direct=direct),reading=reading)
     result = story_outline.write(Steps(),[user])
     o = result["outline"]
-    assert calls.count(performance.DESIGN) == int(direct)
+    assert len(calls) == 2 and (performance.DESIGN in calls[0]) == direct
     assert o["intent"] == reading and o["events"][0]["text"] == "你好"
-    assert bool(result.get("review_warning")) == failed
+    assert not result.get("review_warning")
     if direct and not failed:
         assert o["direction"] == design
         board = story_outline.board_inputs(o)
@@ -664,14 +657,14 @@ def test_image_audit_cannot_discard_valid_story(client, monkeypatch, tmp_path, e
     assert response.status_code == 200, response.json
     assert response.json["outline"]["scenes"] == [place]
     assert response.json["outline"]["events"] == events
-    assert "站位" in response.json["review_warning"]
+    assert not response.json.get("review_warning")
+    assert next(replies) == extra
     assert response.headers["X-Story-Trace"] == trace
-    assert client.get("/api/scripts/progress/" + trace).json == {"stage":"audit", "attempt":1}
+    assert client.get("/api/scripts/progress/" + trace).json == {"stage":"events", "attempt":1}
     assert client.get("/api/scripts/progress/" + "ab"*16).json == {}
     with sqlite3.connect(tmp_path / "story-diagnostics.sqlite3") as db:
         steps = db.execute("SELECT stage,event,detail FROM story_steps WHERE trace=?", (trace,)).fetchall()
-    assert [s for s,e,_ in steps if e == "start"] == ["request","cast","events","audit"]
-    assert any(e == "ignored" for _,e,_ in steps)
+    assert [s for s,e,_ in steps if e == "start"] == ["request","cast","events"]
     assert "走地鸡" not in str(steps) and "新家" not in str(steps)
 
 
@@ -870,38 +863,54 @@ def test_position_target_follows_global_cast_and_source(en):
     assert scene_row["blocking_en"]["小兔子"] == en
 
 
-def test_beat_retry_does_not_become_review(client, monkeypatch, tmp_path):
-    import sqlite3
-    from webapp.services import intake, autodraft
-    outline = dict(roles=[dict(name="船长")], events=[dict(type="dialogue",actor="船长",text="靠岸。")])
-    monkeypatch.setattr(intake,"storyboard_chat",lambda *a,**kw:dict(outline=outline))
+def inline_model(monkeypatch, plan, timing):
+    from webapp.services import intake
+    place = dict(name="船舱", en="Cabin", blocking={r["name"]:"在场" for r in plan["roles"]})
+    replies = iter([dict(roles=plan["roles"],setting="船舱",scenes=[place]),
+                    dict(events=plan["events"], timing=timing)])
+
     class Provider:
-        def __init__(self): self.responses = iter(['{}','{"join_previous":[]}'])
-        def invoke(self,*args,**kwargs): return next(self.responses)
-    monkeypatch.setattr(autodraft,"_connector", Provider)
+        def invoke(self, *args, **kwargs):
+            return json.dumps(next(replies))
+    monkeypatch.setattr(intake,"_connector", Provider)
+    return dict(role="user", content="按原话演", reading=material.merge(dict(lines=[]), ["按原话演"]))
+
+
+def test_invalid_beat_does_not_start_another_pass(client, monkeypatch, tmp_path):
+    import sqlite3
+    outline = dict(roles=[dict(name="船长")], events=[dict(type="dialogue",actor="船长",text="靠岸。")])
+    user = inline_model(monkeypatch, outline, dict(join_previous=[3]))
     trace = "cd"*16
-    r = client.post("/api/scripts/chat",json=dict(mode="synopsis",messages=[dict(role="user",content="靠岸")],
+    r = client.post("/api/scripts/chat",json=dict(mode="synopsis",messages=[user],
                      trace_id=trace,arrange_beats=True))
     assert r.status_code == 200 and not r.json.get("beat_warning")
-    assert client.get("/api/scripts/progress/"+trace).json == dict(stage="beats",attempt=2)
+    assert r.json["outline"]["event_beats"] == {"event_001":"b1"}
     with sqlite3.connect(tmp_path/"story-diagnostics.sqlite3") as db:
         starts = db.execute("select stage,attempt from story_steps where event='start' and trace=?", (trace,)).fetchall()
-    assert starts == [("request",1),("beats",1),("beats",2)]
+    assert starts == [("request",1),("cast",1),("events",1)]
+
+
+@pytest.mark.parametrize("timing", [None, {"join_previous":[1, 8]}, {"join_previous":[], "slow":[2]}])
+def test_delivery_speed_survives_unusable_beat_proposals(client, monkeypatch, timing):
+    events = [dict(type="dialogue", actor="小鱼", text="大……鱼……", slow=True),
+              dict(type="dialogue", actor="大鱼", text="我……平……时……", slow=True),
+              dict(type="dialogue", actor="小鱼", text="哦，酱，我造了！")]
+    user = inline_model(monkeypatch, dict(roles=[dict(name="小鱼"), dict(name="大鱼")], events=events), timing)
+    response = client.post("/api/scripts/chat", json=dict(mode="synopsis", arrange_beats=True, messages=[user]))
+    assert response.status_code == 200
+    plan = response.json["outline"]
+    assert plan["slow_events"] == ["event_001", "event_002"]
+    assert all("slow" not in e for e in plan["events"])
+    assert len(set(plan["event_beats"].values())) == 3
 
 
 def test_beat_conflict_keeps_independent_work_without_manual_repair(client, monkeypatch):
-    from webapp.services import intake, autodraft
     events = [dict(type="action",actor="甲",text="挥手招呼"),
               dict(type="dialogue",actor="甲",text="等等！",during=dict(text="挥手",en="waving")),
               dict(type="action",actor="乙",text="停下脚步")]
-    monkeypatch.setattr(intake,"storyboard_chat",lambda *a,**kw:dict(outline=dict(
-        roles=[dict(name="甲"),dict(name="乙")],events=events)))
-    class Provider:
-        def invoke(self,*a,**kw):
-            return json.dumps(dict(join_previous=[2,3],slow=[2],pauses=[[3,1]]))
-    monkeypatch.setattr(autodraft,"_connector",Provider)
-    r=client.post("/api/scripts/chat",json=dict(mode="synopsis",arrange_beats=True,
-                  messages=[dict(role="user",content="按原话演")]))
+    user = inline_model(monkeypatch, dict(roles=[dict(name="甲"),dict(name="乙")],events=events),
+                        dict(join_previous=[2,3],slow=[2],pauses=[[3,1]]))
+    r=client.post("/api/scripts/chat",json=dict(mode="synopsis",arrange_beats=True,messages=[user]))
     assert r.status_code==200 and "beat_warning" not in r.json
     result=r.json["outline"]
     assert result["events"]==events and result["slow_events"]==["event_002"]
@@ -909,27 +918,17 @@ def test_beat_conflict_keeps_independent_work_without_manual_repair(client, monk
     assert result["beat_pauses"]=={"b2":1}
 
 
-def test_beats_outage_preserves_prior_and_returns_usable_story(client,monkeypatch,tmp_path):
-    import sqlite3
-    from webapp.services import intake,autodraft
+def test_malformed_beats_preserve_prior_and_return_usable_story():
+    from webapp.services import beat_edit
     plan=dict(roles=[dict(name="甲"),dict(name="乙")],events=[
         dict(type="dialogue",actor="甲",text="走吗？"),dict(type="action",actor="乙",text="点头")])
-    monkeypatch.setattr(intake,"storyboard_chat",lambda *a,**kw:dict(outline=plan))
-    class Offline:
-        def invoke(self,*a,**kw): raise RuntimeError("private model response")
-    monkeypatch.setattr(autodraft,"_connector",Offline)
     def run(messages):
-        r=client.post("/api/scripts/chat",json=dict(mode="synopsis",messages=messages,arrange_beats=True))
-        assert r.status_code==200 and "beat_warning" not in r.json
-        return r.json["outline"]
+        return beat_edit.arrange(plan, messages, proposal={"join_previous":-1})
     one=run([dict(role="user",content="出门")])
     assert list(one["event_beats"].values())==["b1","b2"]
     prior=dict(plan,event_beats={"event_001":"a","event_002":"a"},beat_pauses={"a":1.5})
     two=run([dict(role="assistant",outline=prior),dict(role="user",content="再看看停顿")])
     assert two["event_beats"]==prior["event_beats"] and two["beat_pauses"]==prior["beat_pauses"]
-    with sqlite3.connect(tmp_path/"story-diagnostics.sqlite3") as db:
-        details=db.execute("SELECT detail FROM story_steps WHERE stage='beats' AND event='fallback'").fetchall()
-        assert len(details)==2 and "private model response" not in str(details)
 
 
 def test_diagnostics_initializes_once_and_trims_in_batches(client, tmp_path):
@@ -996,7 +995,7 @@ def test_chat_image_to_confirmed_reaction_with_camera_request(client, monkeypatc
     wrong = events[:-1] + [line("店主", "！")]
     replies = iter([dict(bubbles=bubbles), reading,
                     dict(roles=[dict(name=n) for n in pair], setting="书店", scenes=[place]),
-                    dict(events=wrong), dict(events=events), dict(issue=""), dict(join_previous=[])])
+                    dict(events=wrong), dict(events=events,timing=dict(join_previous=[]))])
     class Model:
         def invoke(self, *args, **kwargs):
             return json.dumps(next(replies))

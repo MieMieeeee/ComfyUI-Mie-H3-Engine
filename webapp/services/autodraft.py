@@ -602,6 +602,54 @@ def _round_trip(source: str, count: int, settings: str, events: list,
     return parsed
 
 
+def _recommended_board(board, author_intent, cut_before, slow_events):
+    """Only translate the confirmed story. The model cannot rewrite shots or timing."""
+    from mie_craft.script import contract
+    from mie_craft.script.review import check_execution_grounding
+    from . import beat_edit, director, story_outline, story_trace
+    from .production_review import storyboard_warnings
+
+    director.plan_visits(board, cut_before, slow_events)
+    board = contract.validate_v2(board, _check_execution=False)
+    beat_edit.fill_positions(board)
+    prompt = _EXECUTION_SYSTEM + _CAST_DEFAULTS
+    prompt += "\n只返回英文执行描述和同级 casting_defaults。只写开场的可见状态。无需回传分镜、事件或时长。"
+    payload = {"source": _mirror_prompt(board), "places": board.get("event_locations", {})}
+
+    def parse(data):
+        source = data.get("execution", data)
+        if not isinstance(source, dict):
+            raise ValueError("请返回英文执行描述。")
+        mirror = {key:source.get(key) for key in ("setting","visible_state","directions")}
+        mirror["look"] = ""
+        mirror["voices"] = {role["id"]:"" for role in board["roles"]}
+        if not board["setting"]:
+            mirror["setting"] = ""
+        actions = {e["id"] for s in board["shots"] for e in s["events"] if e["type"] != "dialogue"}
+        if not actions:
+            mirror["directions"] = {}
+        elif isinstance(mirror["directions"], dict):
+            mirror["directions"] = {k:v for k,v in mirror["directions"].items() if k in actions}
+        result = contract.validate_v2(dict(board, execution=mirror))
+        check_execution_grounding(result)
+        return _apply_cast_defaults(result, data.get("casting_defaults"))
+
+    connector = _connector()
+    if hasattr(connector, "timeout"):
+        connector.timeout = max(connector.timeout or 0, 90)
+    asset, notes = story_outline._ask(connector, prompt, json.dumps(payload, ensure_ascii=False),
+                                      parse, stage="storyboard", temperature=.15, attempts=2, max_tokens=8192)
+    attempt = story_trace.current_attempt("storyboard")
+    beat_edit.repair_directions(asset)
+    asset = contract.validate_v2(asset)
+    story_trace.record("storyboard", "planned", attempt=attempt,
+                       events_per_shot=[len(s["events"]) for s in asset["shots"]],
+                       duration_seconds=[s["duration_seconds"] for s in asset["shots"]])
+    return {"json":contract.tag_cast(asset), "notes":storyboard_warnings(asset) + notes,
+            "author_intent":author_intent, "cut_before":cut_before,
+            **({"slow_events":slow_events} if slow_events else {})}
+
+
 def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
                       language: str = "zh", shot_count: int = 0,
                       target_duration_seconds: float = 20,
@@ -643,6 +691,24 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
     confirmed = _round_trip(source, len(roles), settings, events, language)
 
     camera = dict(camera or {})
+    if (author_intent and not any((fixed_duration, shot_count, constraints, look, scene, light_text))
+            and light == "follow_image" and not any(r.get("voice") for r in roles)
+            and not material_context.startswith("只提取作者对镜头连接的要求")
+            and not any(d["kind"] in ("camera","split") for d in author_intent["directives"])):
+        from mie_craft.script.contract import parse_roles
+        from .performance import authoring_cues
+        rows = [dict(e, **authoring_cues(row)) for e,row in zip(confirmed, events, strict=True)]
+        board = dict(version=2, name=name, language=language, roles=parse_roles(len(roles), settings),
+                     camera=dict({"framing":"medium_shot","movement":"locked","perspective":"observer"}, **camera),
+                     look="", setting=setting, constraints="", source_script=source, execution={},
+                     audio_mode=audio_mode, timing_mode="net_v1", shots=[dict(id="scene_01", events=rows, duration_seconds=1)],
+                     event_beats=event_beats or {e["id"]:f"b{i}" for i,e in enumerate(rows,1)},
+                     sustained_actions=sustained_actions or {}, beat_pauses=beat_pauses or {})
+        for field, value in (("event_locations",event_locations), ("thought_staging",thought_staging),
+                             ("action_participants",action_participants)):
+            if value:
+                board[field] = deepcopy(value)
+        return dict(_recommended_board(board, author_intent, cut_before or {}, slow_events), events=confirmed)
     keys = [e["id"] for e in confirmed if e["type"] != "dialogue"]
     planner_rules = ("\n分镜 JSON 的 execution.directions 只包含以下动作、出入场事件编号，逐条写英文表演，"
                          "不能漏掉动作，也不能加入台词编号。无动作则使用空对象。编号列表 " + json.dumps(keys))
@@ -706,7 +772,7 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
         event_locations=event_locations,
         action_participants=action_participants,
         light=str(light or "follow_image"), light_text=str(light_text or ""),
-        critic="on" if critic != "off" else "off",
+        critic="off" if author_intent or critic == "off" else "on",
         seed=0)
     asset, profile_notes = writer.complete_cast(asset)
     from mie_craft.script.contract import tag_cast

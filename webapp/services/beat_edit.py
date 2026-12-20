@@ -15,6 +15,21 @@ sustain 的每项是 [动作编号,同幕结束事件编号]，持续动作只�
 pauses 只填写作者明确指定的拍后静默，每项为 [本拍最后一条事件编号,秒数]。不要自行补停顿。"""
 
 
+INLINE_TIMING = """逐句按演法判断语速。放慢、逐字拖长或逐字停顿的发言，在该 dialogue 或 thought 事件中标 slow:true，正常语速省略。
+顶层另附 timing 对象 {"join_previous":[],"sustain":[],"pauses":[]}，使用最终事件从1开始的序号。join_previous 只列和前一条同时发生的编号，不跨场、不合并两句台词或同人重复动作。sustain 用 [动作编号,结束编号]，pauses 用 [拍末编号,静默秒数]，只写指定的持续动作和停顿。"""
+
+
+def inline_timing(rows, events, timing):
+    """Bind speed to the actual lines, independently of optional grouping."""
+    result = dict(timing) if isinstance(timing, dict) else {}
+    legacy = result.get("slow")
+    slow = {i for i in legacy if type(i) is int} if isinstance(legacy, list) else set()
+    result["slow"] = [i for i, (row, event) in enumerate(zip(rows, events, strict=True), 1)
+                      if event["type"] in ("dialogue", "thought") and (row.get("slow") is True or i in slow)]
+    result.setdefault("join_previous", [])
+    return result
+
+
 def eid(i):
     return f"event_{i:03d}"
 
@@ -188,7 +203,7 @@ def _occupied(event):
     return set()
 
 
-def arrange(outline, messages):
+def arrange(outline, messages, *, proposal=None):
     from .story_outline import checked, _reading_refs
     from .author_review import _ask
     from . import story_trace
@@ -207,18 +222,20 @@ def arrange(outline, messages):
                 for j in range(n)}
         previous = dict(原稿事件=prior["events"], 未变事件映射=keys, **{k:prior.get(k,{}) for k in beats.FIELDS})
         # An unchanged script can be re-staged without losing a manual pause or join.
-        if old == new and not any(term in messages[-1].get("content","") for term in
-                                  ("拍", "同时", "停顿", "持续", "一起", "先", "再", "边", "时序", "之后", "之前")):
+        if old == new and isinstance(proposal,dict) and proposal.get("retime") is not True:
             remap(prior,o,keys)
             return validate(o)
     def parse(data):
         draft = deepcopy(o)
+        retain = previous and proposal is not None and data.get("retime") is not True
+        if retain:
+            remap(prior, draft, keys)
         m = complete(draft)
         slow = data.get("slow", [])
         if not isinstance(slow, list) or any(type(i) is not int or not 1 <= i <= len(m) for i in slow):
             raise ValueError("慢速发言编号超出范围。")
-        if slow or "slow_events" in draft:
-            draft["slow_events"] = [eid(i) for i in dict.fromkeys(slow)]
+        if slow:
+            draft["slow_events"] = list(dict.fromkeys([*draft.get("slow_events", []), *(eid(i) for i in slow)]))
         joins = data.get("join_previous")
         spans, pauses = data.get("sustain", []), data.get("pauses", [])
         if not all(isinstance(v,list) for v in (joins,spans,pauses)):
@@ -230,13 +247,16 @@ def arrange(outline, messages):
         if blocked := separate.intersection(joins):
             story_trace.record("beats", "separated", items=sorted(blocked))
         for i in sorted(set(joins) - separate):
+            if retain and eid(i) in keys.values():
+                continue
             m[eid(i)] = m[eid(i-1)]
         for field,rows in (("sustained_actions",spans),("beat_pauses",pauses)):
             if not all(isinstance(pair,list) and len(pair)==2 and type(pair[0]) is int and eid(pair[0]) in m
                        and (field=="beat_pauses" or type(pair[1]) is int) for pair in rows):
                 raise ValueError("请使用有效的起止条目和停顿格式。")
-            draft[field] = {(eid(i) if field=="sustained_actions" else m[eid(i)]):
-                            (eid(v) if field=="sustained_actions" else v) for i,v in rows}
+            additions = {(eid(i) if field=="sustained_actions" else m[eid(i)]):
+                         (eid(v) if field=="sustained_actions" else v) for i,v in rows}
+            draft[field] = {**additions, **draft[field]} if retain else additions
         validate(draft)
         return draft
     payload = dict(上一稿时间安排=previous,作者要求=[t.get("content","") for t in messages if t.get("role")=="user"],
@@ -244,6 +264,8 @@ def arrange(outline, messages):
     if separate:
         payload["同一人物已有动作_不可并入前条"] = sorted(separate)
     try:
+        if proposal is not None:
+            return parse(proposal)
         return _ask(RULES+"\n保留上一稿中未要求变动的同拍、持续和停顿，按新事件序号输出。",
                     payload, parse, stage="beats")
     except Exception as exc:
@@ -257,6 +279,11 @@ def arrange(outline, messages):
                 # Never silently erase a previously approved cut, pause or span.
                 story_trace.record("beats", "conflict", exc=exc)
                 raise ValueError("这次修改会打断原有的动作或停顿。已保留上一稿，请重试。") from None
+        if isinstance(proposal, dict) and isinstance(proposal.get("slow"), list):
+            spoken = [eid(i) for i in proposal["slow"] if type(i) is int and 1 <= i <= len(events)
+                      and events[i-1]["type"] in ("dialogue","thought")]
+            if spoken:
+                fallback["slow_events"] = list(dict.fromkeys([*fallback.get("slow_events", []), *spoken]))
         complete(fallback)
         validate(fallback)
         story_trace.record("beats", "fallback", exc=exc, prior=bool(previous), count=len(events))

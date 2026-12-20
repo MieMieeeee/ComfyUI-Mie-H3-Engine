@@ -79,7 +79,7 @@ def test_replay_does_not_require_a_live_model(client, monkeypatch, tmp_path, cap
     assert not (path.parent / "incorrect.json").exists()
 
 
-def test_counter_audit_repair_instructions_stay_in_replay(client, monkeypatch, tmp_path):
+def test_counter_does_not_start_hidden_audit_or_rewrite(client, monkeypatch, tmp_path):
     from webapp.services import material
 
     issue = ("事件8已写“转头直视大姐”，事件9又写“回头质问”，形成重复回头且朝向不一致；"
@@ -102,12 +102,13 @@ def test_counter_audit_repair_instructions_stay_in_replay(client, monkeypatch, t
     assert result.status_code == 200, result.json
     assert result.json["outline"]["events"] == draft["events"]
     entry, = records(tmp_path)
-    assert [a["data"]["issue"] for a in entry["answers"] if a["stage"] == "audit"] == [issue, issue]
+    assert [a["stage"] for a in entry["answers"]] == ["cast","events"]
+    assert next(replies) == dict(issue=issue)
     assert playback.verify(entry)
     assert "事件8" not in str(result.json)
 
 
-def test_revise_uses_the_validated_opening_instead_of_the_initial_cast(client, monkeypatch, tmp_path):
+def test_missing_counter_actor_gets_neutral_opening_without_reroll(client, monkeypatch, tmp_path):
     from webapp.services import material
     text = "大姐窜到我前面。服务员：九十五个。我转头对大姐说：听见没有还有这么多急什么"
     cues = [dict(speaker="服务员", text="九十五个"), dict(speaker="叙述者", text="听见没有还有这么多急什么")]
@@ -132,11 +133,11 @@ def test_revise_uses_the_validated_opening_instead_of_the_initial_cast(client, m
     result = client.post("/api/scripts/chat", json=dict(replay_id=SESSION, mode="synopsis", messages=[turn]))
     assert result.status_code == 200, result.json
     outline = result.json["outline"]
-    assert outline["scenes"][0]["blocking"] == opening
+    assert outline["scenes"][0]["blocking"] == {**place["blocking"],"服务员":"开场在场"}
     assert outline["events"][0]["type"] == "enter"
-    assert outline["events"][2] == fixed[2]
+    assert outline["events"][2] == events[2]
     entry, = records(tmp_path)
-    assert [a["stage"] for a in entry["answers"]].count("positions") == 1
+    assert [a["stage"] for a in entry["answers"]] == ["cast","events"]
     assert playback.verify(entry)
 
 
@@ -162,7 +163,7 @@ def test_optional_audit_cannot_discard_a_valid_draft_or_approve_an_unchecked_rew
 
     monkeypatch.setattr(autodraft, "_connector", Model)
     result = client.post("/api/scripts/chat", json=dict(mode="synopsis",messages=[turn]))
-    assert result.status_code == 200 and not replies
+    assert result.status_code == 200 and replies[0] is audit
     assert result.json["outline"]["events"] == [line]
     assert "review_warning" not in result.json
 

@@ -23,6 +23,14 @@ function scriptApplication() {
     },
     get planKey(){return JSON.stringify([this.identityKey,this.times,this.seeds,this.cuts,this.visualStyle,this.videoSize])},
     get preflight(){return this.checkedPlan?.key===this.planKey ? this.checkedPlan.report : null},
+    get shortVisits(){
+      const report = this.preflight;
+      return (report?.checks || []).filter(r=>r.code==="frame_range" && report.short_visits?.includes(r.act));
+    },
+    get productionRisks(){
+      const short = this.shortVisits;
+      return (this.preflight?.checks || []).filter(r=>r.code!=="entry" && !short.includes(r));
+    },
     scheduleCheck(key){
       clearTimeout(this.checkTimer);
       if(!this.data||this.preflight||this.unfinished.length)return;

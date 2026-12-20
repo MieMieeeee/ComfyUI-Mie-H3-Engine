@@ -750,10 +750,8 @@ def create_app() -> Flask:
             if data.get("mode") == "role_names":
                 return jsonify({"reply": intake.named_synopsis(data.get("synopsis"))})
             result = intake.storyboard_chat(data.get("messages"), data.get("image"), data.get("board_context"),
-                                            synopsis=data.get("mode") == "synopsis")
-            if data.get("arrange_beats") is True and result.get("outline") and not result.get("line_edit"):
-                from webapp.services import beat_edit
-                result["outline"] = beat_edit.arrange(result["outline"], data["messages"])
+                                            synopsis=data.get("mode") == "synopsis",
+                                            arrange_beats=data.get("arrange_beats") is True)
             return jsonify(result)
         except intake.IntakeError as exc:
             story_trace.record("chat", "error", exc=exc)

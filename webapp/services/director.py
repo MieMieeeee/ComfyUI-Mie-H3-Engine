@@ -243,6 +243,52 @@ def _budget(shot, board, history_frames, slow_events=()):
     return needed, max(needed, preferred)
 
 
+def _balanced_parts(board, events, slow_events):
+    """Fewest feasible samples first, then balance their lengths at whole beats."""
+    from tela_production.reference_prompt import MAX_SAMPLE_FRAMES
+    beats = board["event_beats"]
+    ids = [e["id"] for e in events]
+    spans = board.get("sustained_actions", {})
+    cuts = [0]
+    for i, key in enumerate(ids[1:], 1):
+        if beats[key] == beats[ids[i-1]] or any(a < key <= b for a,b in spans.items()):
+            continue
+        cuts.append(i)
+    cuts.append(len(events))
+    best = {0: (0, 0, [])}
+    for j, start in enumerate(cuts[:-1]):
+        count, cost, parts = best[start]
+        for end in cuts[j+1:]:
+            rows = events[start:end]
+            minimum, frames = _budget(dict(events=rows), board, 0, slow_events)
+            # Never break up a single long line or an indivisible performance.
+            if minimum > MAX_SAMPLE_FRAMES and end != cuts[j+1]:
+                break
+            option = (count+1, cost+frames**2)
+            if end not in best or option < best[end][:2]:
+                best[end] = (*option, [*parts, (rows, frames)])
+    return best[len(events)][2]
+
+
+def plan_visits(board, cut_before, slow_events):
+    """Build default shots from the same scene visits used by application."""
+    from .script_application import _split_visits
+    bind_cuts(board, cut_before)
+    visits, _ = _split_visits(board)
+    shots = []
+    for visit in visits["shots"]:
+        for i, (events, frames) in enumerate(_balanced_parts(board, visit["events"], slow_events)):
+            shot = dict(id=f"scene_{len(shots)+1:02d}", events=events, duration_seconds=frames/24)
+            if i:
+                shot["connection"] = dict(mode="hard_cut", reason="在完整节拍之间切镜，保留两段表演。")
+            elif "connection" in visit:
+                shot["connection"] = visit["connection"]
+            shots.append(shot)
+    board["shots"] = shots
+    complete_connections(board)
+    board["target_duration_seconds"] = sum(s["duration_seconds"] for s in shots)
+
+
 def initial_duration(confirmed):
     """Budget the confirmed outline before Craft assigns shots and event IDs."""
     events = [dict(e, id=f"event_{i:03d}") for i, e in enumerate(confirmed["events"], 1)]
