@@ -23,7 +23,7 @@ def _review_prompt(current, reading, retired):
     if current.get("event_beats"):
         parts.append("同幕同拍才表示同时。核对持续动作区间、指定停顿、语气和同步动作。")
     if any(e["type"] == "thought" for e in current["events"]):
-        parts.append("按心声的演法核对。幻想中的发言不能被现实人物听见。")
+        parts.append("心声可在幻想中开口，也可作画外心声。两种演法都不让现实人物听见，不能仅因在幻想中开口就判为现场对白。")
     return "\n".join(parts)
 
 
@@ -363,14 +363,12 @@ def story(outline, messages):
     from tela_production.speech import _NARRATOR
     offscreen = {r["name"] for r in current["roles"] if r.get("presence") == "off_screen"}
     for row in refs:
-        if row["类型"] != "对白":
+        if row["类型"] not in ("对白", "心声"):
             continue
         event = current["events"][row["事件"] - 1]
         if row["事件"] in by_event:
             row["台词依据"] = by_event[row["事件"]]
-        if event["type"] == "thought":
-            row["发声方式"] = "幻想内开口" if row.get("演法") == "fantasy" else "画外心声"
-        else:
+        if row["类型"] == "对白":
             actor = event["actor"]
             if actor in offscreen:
                 row["发声方式"] = "画外旁白" if _NARRATOR.search(actor) else "画外对白"

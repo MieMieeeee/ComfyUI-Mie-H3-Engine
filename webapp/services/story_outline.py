@@ -469,9 +469,13 @@ def _reading_refs(outline):
             entry += 1
             refs.append(dict(幕=act, 场景=number, 条=entry, 事件=i, 人物=event["actor"], 类型="动作", 内容=stage["performance"]))
         entry += 1
-        refs.append(dict(幕=act, 场景=number, 条=entry, 事件=i, 类型="对白" if event["type"] in ("dialogue", "thought") else "动作",
+        kind = "对白" if event["type"] == "dialogue" else "动作"
+        if stage or event["type"] == "thought":
+            kind = "心声"
+        refs.append(dict(幕=act, 场景=number, 条=entry, 事件=i, 类型=kind,
                          人物="、".join(_participants(event)), 内容=event["text"],
-                         **({"演法":stage["mode"], "布景":stage.get("scene",""), "站位":stage.get("blocking",{}),
+                         **({"演法":stage["mode"], "发声方式":"幻想内开口" if stage["mode"] == "fantasy" else "画外心声",
+                             "布景":stage.get("scene",""), "站位":stage.get("blocking",{}),
                              "切回":stage.get("resume","")} if stage else {}),
                          **({"环境变化":stage["scene_shift"]} if stage and stage.get("scene_shift") else {}),
                          **{k:event[k]["text"] for k in ("delivery","during") if k in event}))
@@ -514,7 +518,7 @@ def _revision_targets(text, refs, events):
             if events[r["事件"]-1]["type"] == "thought":
                 notes[r["事件"]] = scope
         match = re.search(r"(?:换成|改成|替换为|改为)\s*[：:]?\s*[“「\"]([^”」\"\n]+)[”」\"]", scope)
-        dialogue = {r["事件"] for r in matching if r["类型"] == "对白"}
+        dialogue = {r["事件"] for r in matching if r["类型"] in ("对白", "心声")}
         if match and len(dialogue) == 1:
             replacements[dialogue.pop()] = match[1]
     return replacements, notes
@@ -954,7 +958,7 @@ def understand(connector, turns, image=None):
     entries = None
     if prior:
         previous = checked(turns[-2]["outline"])
-        entries = [{k: row[k] for k in ("幕", "条", "事件", "人物", "类型", "内容")}
+        entries = [{k: row[k] for k in ("幕", "条", "事件", "人物", "类型", "内容", "演法", "发声方式") if k in row}
                    for row in _reading_refs(previous)]
         intent.annotate_cues(entries, previous["intent"]["lines"], previous["events"])
     reading = intent.interpret(connector, text, source, last.get("performance"), prior,

@@ -160,6 +160,93 @@ def test_revision_reader_sees_actual_action_and_retries_unsourced_line():
     assert result["material"]["lines"][0]["text"] == "什么？"
 
 
+@pytest.mark.parametrize("mode, delivery", [("fantasy", "幻想内开口"), ("voiceover", "画外心声")])
+def test_private_line_survives_review_and_performance_edit(client, monkeypatch, mode, delivery):
+    from webapp.services import author_review, intake, story_outline
+    quote = "不如明天再来"
+    source = "阿宁心想" + quote
+    old = material.merge({"lines": [dict(speaker="阿宁", text=quote)]}, [source])
+    stage = dict(mode=mode, place="雨中", scene="窗外细雨", scene_en="Rain on glass.",
+                 performance="垂下眼睛", performance_en="Character 1 looks down.",
+                 resume="站在门口", resume_en="At the door.")
+    current = dict(roles=[dict(name="阿宁")], intent=old, events=[
+        dict(actor="阿宁", type="action", text="停步"),
+        dict(actor="阿宁", type="thought", text=quote, staging=stage)])
+    messages = [dict(role="user", content=source), dict(role="assistant", outline=current)]
+    def ask(system, data, parse):
+        row = data["当前事件表"][-1]
+        assert row["类型"] == "心声" and row["发声方式"] == delivery
+        return parse(dict(checks=[dict(status="ok", event=2, evidence_id=row["台词依据"], note="心声保留")]))
+    monkeypatch.setattr(author_review, "_ask", ask)
+    result = author_review.story(current, messages)
+    assert [c["status"] for c in result["checks"]] == ["ok"]
+    edit = "保留这句心声，只改变表情，让她皱眉。"
+    model = Model(dict(directives=[dict(kind="action", evidence="让她难过")]),
+                  dict(instruction_only="action"))
+    monkeypatch.setattr(intake, "_connector", lambda: model)
+    response = client.post("/api/scripts/chat", json=dict(mode="synopsis", phase="understand",
+                           messages=messages + [dict(role="user", content=edit)]))
+    assert response.status_code == 200
+    updated = response.json["material"]
+    line = model.calls[0][0]["当前剧情条目"][-1]
+    assert line["类型"] == "心声" and line["发声方式"] == delivery
+    assert line["演法"] == mode and line["原文编号"] == "l1"
+    assert "原文编号" not in model.calls[0][0]["当前剧情条目"][-2]
+    address = f"第{line['幕']}幕第{line['条']}条改为“明天见”"
+    changes, _ = story_outline._revision_targets(address, story_outline._reading_refs(
+        story_outline.checked(current)), current["events"])
+    assert changes == {2: "明天见"}
+    assert updated["lines"] == old["lines"]
+    assert updated["directives"] == [dict(id="d1", kind="action", evidence=edit)]
+
+
+def test_revise_delivery_without_retyping_source_or_adding_dialogue():
+    quote = "已经来过了。"
+    prior = material.merge(dict(lines=[dict(speaker="甲", text=quote, locked=True)]), [quote])
+    edit = "保留原话，只把语气改成无奈。"
+    delta = dict(lines=[dict(replace="l1", delivery="无奈")])
+    result = material.interpret(Model(delta), edit, prior=prior)
+    assert result["lines"] == [dict(prior["lines"][0], delivery="无奈")]
+    for bad in (dict(instruction_only="speech", lines=[dict(speaker="甲", text="原文没有")]),
+                dict(instruction_only="unknown"), dict(lines=[dict(replace="l1", text="新编的")])):
+        with pytest.raises(ValueError):
+            material.merge(bad, [edit], prior)
+
+
+@pytest.mark.parametrize("field,key,reason", [("lines", "text", "新台词"), ("directives", "evidence", "修改依据")])
+def test_revision_quote_failure_records_field_without_saving_text(client, tmp_path, monkeypatch, field, key, reason):
+    import sqlite3
+    from webapp import config
+    from webapp.services import intake
+
+    prior = material.merge(dict(lines=[]), ["点子"])
+    bad = {field: [{key: "虚构的原文"}]}
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(intake, "_connector", lambda: Model(bad, bad))
+    old = dict(roles=[dict(name="甲")], intent=prior, events=[dict(actor="甲", type="dialogue", text="你好")])
+    messages = [dict(role="user", content="点子"), dict(role="assistant", outline=old),
+                dict(role="user", content="改成犹豫的语气")]
+    trace = "ac"*16
+    response = client.post("/api/scripts/chat", json=dict(mode="synopsis", phase="understand",
+                           messages=messages, trace_id=trace))
+    assert response.status_code == 400 and reason in response.json["error"]
+    with sqlite3.connect(tmp_path / "story-diagnostics.sqlite3") as db:
+        records = [(e, json.loads(d)) for e, d in db.execute(
+            "SELECT event,detail FROM story_steps WHERE trace=? ORDER BY id", (trace,))]
+    assert [(e, d["field"], d["item"]) for e, d in records if "field" in d] == [
+        ("retry", field, 1), ("error", field, 1)]
+    assert "虚构的原文" not in str(records) and "犹豫" not in str(records)
+
+
+def test_instruction_only_cannot_discard_image_or_replace_initial_analysis():
+    raw = dict(instruction_only="speech")
+    prior = material.merge(dict(lines=[]), ["点子"])
+    for sources, old in [(["新素材"], None), (["改语气", "图片文字"], prior),
+                         (["改语气", "", "补充要求"], prior), (["字"*501], prior)]:
+        with pytest.raises(ValueError, match="instruction_only"):
+            material.merge(raw, sources, old)
+
+
 def test_mark_candidate_is_context_only_and_requires_one_action_between_quotes():
     lines = material.merge(dict(lines=[dict(speaker="甲", text=t)
                                        for t in ("喂", "？？？", "在吗")]), ["喂？？？在吗"])["lines"]

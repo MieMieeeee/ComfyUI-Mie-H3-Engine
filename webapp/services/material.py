@@ -20,6 +20,13 @@ directives 只列作者明确要求 {kind,evidence}，evidence 逐字引用原�
 _DELTA = """只返回改稿增量，未变项省略。作者说的条目按当前幕和条定位，区分原位改动与另加一条。lines 或 directives 替换旧项时交完整新条目并填 replace 旧 id，删除用 remove 数组，新增不填 replace。拆分旧句时每段填同一 replace。依据只取本轮原文或对应旧条目的连续原文，不拼接。保留切点但改开场时替换原 cut。确认过的演法只在作者推翻时替换。mentioned、conditions、narrator_scenes 有变化才交完整新列表。"""
 
 
+def _single_instruction(sources):
+    return bool(sources and 0 < len(sources[0]) <= 500 and not any(sources[1:]))
+
+
+_INSTRUCTION = '若仅新增演法或动作要求，不改人、不改词、不撤销旧要求，只交 {"instruction_only":"speech"} 或 {"instruction_only":"action"}，系统直接引用本轮输入。'
+
+
 def _reader_prompt(payload):
     parts = [_READ]
     if payload.get("图片气泡"):
@@ -27,6 +34,9 @@ def _reader_prompt(payload):
     prior = payload.get("当前有效清单")
     if prior:
         parts.append(_DELTA)
+        parts.append('只调某句语气时可只交 replace 和 delivery，replace 用该句原文编号，无需抄旧台词。')
+        if _single_instruction([payload.get(k, "") for k in ("作者输入", "图片原文", "演法说明")]):
+            parts.append(_INSTRUCTION)
         if any(_punctuation_only(r["text"]) for r in prior["lines"]):
             parts.append("候选标点仅供定位。若给标点反应补台词，replace 原标点行，沿用原发送者，text 只填新台词。作者指定换人时以新要求为准。")
     return "\n".join(parts)
@@ -170,10 +180,23 @@ def _replacement_quote(original, value, sources):
     return None
 
 
+class _UnverifiedQuote(ValueError):
+    def __init__(self, field, item):
+        self.field, self.item = field, item
+        label = "台词" if field == "lines" else "修改依据"
+        super().__init__(f"第 {item} 条{label}必须逐字摘录本轮原文，不改标点。")
+
+
 def merge(raw, sources, prior=None):
     if not isinstance(raw, dict):
         raise ValueError("素材理解须返回 JSON 对象。")
     old = checked(prior) if prior else {"lines": [], "directives": []}
+    if "instruction_only" in raw:
+        kind = raw["instruction_only"]
+        if (not prior or not _single_instruction(sources) or len(raw) != 1
+                or kind not in ("speech", "action")):
+            raise ValueError("仅在单独补充一条演法或动作要求时使用 instruction_only。")
+        raw = {"directives": [{"kind": kind, "evidence": sources[0]}]}
     removed = _list(raw.get("remove", []), 160)
     if any(
         not isinstance(k, str)
@@ -226,7 +249,7 @@ def merge(raw, sources, prior=None):
         entries = raw.get(field, [] if prior or field == "directives" else None)
         if not isinstance(entries, list):
             raise ValueError(f"{field} 必须是数组，无内容请明确填 []。")
-        for entry in _list(entries):
+        for item, entry in enumerate(_list(entries), 1):
             if not isinstance(entry, dict):
                 raise ValueError("请分条返回数组。")
             row = dict(entry)
@@ -240,6 +263,8 @@ def merge(raw, sources, prior=None):
                 or (rid in replaced and not split)
             ):
                 raise ValueError("replace 只能指向一条尚未替换的同类条目。")
+            if field == "lines" and rid and not split and set(row) == {"delivery"}:
+                row[key] = originals[rid]
             value = _text(row.get(key), 1800)
             if (
                 not rid
@@ -268,9 +293,7 @@ def merge(raw, sources, prior=None):
                     if match:
                         story_trace.record("understand", "restored_quote")
                 if not match:
-                    raise ValueError(
-                        f"{key} 必须逐字摘录本轮原文，不改标点。请核对：{value[:60]}"
-                    )
+                    raise _UnverifiedQuote(field, item)
                 row[key] = match
             if field == "lines":
                 row[key] = " ".join(row[key].strip().splitlines())
@@ -426,8 +449,13 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
                                lines=len(merged["lines"]), directives=len(merged["directives"]))
             return merged
         except ValueError as exc:
-            story_trace.record("understand", "error" if attempt else "retry", attempt=attempt+1, exc=exc)
+            facts = dict(field=exc.field, item=exc.item) if isinstance(exc, _UnverifiedQuote) else {}
+            story_trace.record("understand", "error" if attempt else "retry", attempt=attempt+1, exc=exc, **facts)
             if attempt:
+                if prior and isinstance(exc, _UnverifiedQuote):
+                    reason = ("助手未能逐字核对新台词。改词请用引号标出新台词，只改演法请注明保留原话。"
+                              if exc.field == "lines" else "助手未能核对修改依据。请分开写明要改的条目和具体要求。")
+                    raise ValueError(reason + "当前稿和输入已保留。") from exc
                 raise ValueError(
                     "助手没能从修改意见中准确区分原文和新要求。当前稿和输入已保留，请重试。"
                     if prior else "助手没能准确核对素材原文。输入已保留，请重试。"
@@ -439,7 +467,8 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
                         "role": "user",
                         "content": str(exc) + " 请重新阅读，只返回完整的本轮增量。"
                         + ("新台词只取本轮连续原话。旧内容通过 replace 编号定位，禁止把旧内容和新台词拼成一句。"
-                           if prior else ""),
+                           if prior else "")
+                        + (_INSTRUCTION if prior and facts and _single_instruction(sources) else ""),
                     },
                 ]
             )
@@ -491,7 +520,7 @@ def key(text):
 
 def coverage(rows, events):
     """Map each source turn to one occurrence; flag gaps without changing the script."""
-    lines = [(i, e) for i, e in enumerate(events, 1) if e["type"] == "dialogue"]
+    lines = [(i, e) for i, e in enumerate(events, 1) if e["type"] in ("dialogue", "thought")]
     names = {e["actor"] for _, e in lines}
     expected = {i: r["speaker"] for i, r in enumerate(rows) if r.get("speaker")}
     def phrase_key(value):
@@ -565,7 +594,12 @@ def coverage(rows, events):
 def annotate_cues(entries, lines, events):
     """Offer a unique in-order cue to the reader, never infer the author's edit."""
     audit = coverage(lines, events)
+    speech = {e["事件"]: e for e in entries if e.get("类型") in ("对白", "心声")}
     for i, row in enumerate(audit):
+        entry = speech.get(row["event"])
+        if (entry and not row["note"] and entry["内容"] == row["text"]
+                and entry["人物"] == row["speaker"]):
+            entry["原文编号"] = row["id"]
         if row["event"] or not _punctuation_only(row["text"]):
             continue
         left = audit[i-1]["event"] if i else 0
