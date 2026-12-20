@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from copy import deepcopy
 
 from webapp.services.autodraft import _json_object
 from webapp.services import performance as acting
@@ -21,7 +22,7 @@ _IMAGE_TEXT = """只识读这张素材图，不写剧本。
 _CAST = """按素材理解和作者要求确定人物和现实场景，暂不写事件。只交 JSON
 {"roles":[{"name":"固定称呼","presence":"on_screen","initially_visible":true}],"setting":"开场现实地点","language":"zh","relationships":"谁回应谁、起因与结果","scenes":[{"name":"地点名","en":"English setting","blocking":{"固定称呼":"开场位置和朝向"},"blocking_en":{"固定称呼":"opening position"}}]}
 按出场顺序列出发声者和可见人物，包括沉默者。用素材理解 lines 的固定身份，代词改称呼。至少一名 on_screen。画外人或旁白为 off_screen。仅被提及的人物道具不出场，不能把回忆、打算或结局提前画进场景。语言随素材用 zh 或 en。
-每个现实地点按首次出现声明一次，回切复用。en 限120个 ASCII 字符，只写环境和作者指定的画面条件，不写人物职业、造型。各场时间、光照、必要道具分别交代。关键操作须有清晰可达的目标。
+只声明现实地点，按首次出现排序，回切复用。幻想布景属于心声，不列入现实地点。en 限120个 ASCII 字符，只写环境和作者指定的画面条件，不写人物职业、造型。各场时间、光照、必要道具分别交代。关键操作须有清晰可达的目标。
 blocking 与 blocking_en 键完全相同，按人物名列开场已在场者的位置、朝向和空间关系，晚到和画外者省略。首次站位不包含后续移动，英文引用他人用 Character N。initially_visible 与第一场名单一致。"""
 
 _CAST_EDIT = """沿用未变的人物顺序、地点名和站位。改名用 was。按改稿重核开场名单。speech_mode_changes 只列明确从现场对白改为心声的旧事件编号，否则为空数组。"""
@@ -299,7 +300,8 @@ class _SceneCastError(ValueError):
 
 def _stage(roles, events, scenes=None, *, encode_arrivals=False):
     if scenes:
-        _check_locations(events, scenes)
+        if _visited_scenes(events, scenes) != scenes:
+            raise ValueError("事件的地点须按场景首次出现的顺序引用全部场景声明。")
         if encode_arrivals:
             # A cast proposal can put someone in the opening tableau even
             # though their first explicit event is entering this location.
@@ -780,18 +782,66 @@ def _repair_scene_fields(connector, scenes, missing, roles, context):
                            ensure_ascii=False), apply_fields, stage="place_fields")
 
 
-def _check_locations(events, scenes):
-    names = {scene["name"] for scene in scenes}
+def _visited_scenes(events, scenes):
+    """Derive the real locations in playback order. A thought doesn't move its speaker."""
+    names = {scene["name"]:scene for scene in scenes}
     current = scenes[0]["name"]
-    visits = []
+    visits = {}
     for event in events:
         current = event.get("location", {}).get("name", current)
         if current not in names:
             raise ValueError(f"地点“{current}”须引用已声明的场景名。")
-        if current not in visits:
-            visits.append(current)
-    if visits != [scene["name"] for scene in scenes]:
-        raise ValueError("事件的地点须按场景首次出现的顺序引用全部场景声明。")
+        visits[current] = names[current]
+    return list(visits.values())
+
+
+def _fantasy_key(event, stage=None):
+    if stage is None:
+        stage = event.get("staging", {})
+    return event.get("actor"), stage.get("place"), stage.get("scene_en")
+
+
+def _draft_locations(rows, places, previous):
+    """Resolve real location references and set aside any existing fantasy set for validation."""
+    old_places = {s["name"] for s in previous.get("scenes", [])}
+    old_events = previous.get("events", [])
+    fantasies = {_fantasy_key(e) for e in old_events if e.get("staging", {}).get("mode") == "fantasy"}
+    returns = {}
+    current = next(iter(places))
+    for n, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            continue
+        stage = row.pop("staging", None)
+        if "keep" in row:
+            index = row["keep"]
+            if type(index) is int and 1 <= index <= len(old_events):
+                current = old_events[index-1].get("location", {}).get("name", current)
+            continue
+        if row.get("type") == "thought" and isinstance(stage, dict) and stage.get("mode") == "fantasy":
+            identity = _fantasy_key(row, stage)
+            if all(v is None or isinstance(v, str) for v in identity) and identity in fantasies:
+                returns[str(n)] = stage
+        value = row.pop("location", None)
+        if value in (None, "", []):
+            continue
+        names = set()
+        for item in value if isinstance(value, list) else [value]:
+            name = item.get("name") if isinstance(item, dict) else item
+            if not isinstance(name, str) or name.strip() not in places:
+                options = "、".join(places)
+                raise ValueError(f"第 {n} 条的地点不明确，请从「{options}」中指定一个现实地点。")
+            names.add(name.strip())
+        if len(names) > 1:
+            # A returning fantasy can be listed alongside the one established real location.
+            # Never choose between two real settings or infer a move for an ordinary action.
+            if str(n) in returns and len(names) == 2 and names & old_places == {current}:
+                story_trace.record("events", "inherited_location", item=n)
+                continue
+            options = "、".join(sorted(names))
+            raise ValueError(f"第 {n} 条同时指向「{options}」，请指定这一条发生在哪一处。")
+        current, = names
+        row["location"] = places[current]
+    return returns
 
 
 def _check_narration(events, scenes, roles, requested):
@@ -924,7 +974,6 @@ def checked(data):
     from . import beat_edit
     for field in (*beat_edit.beats.FIELDS, "slow_events"):
         if field in data:
-            from copy import deepcopy
             plan[field] = deepcopy(data[field])
     beat_edit.validate(plan)
     _prune_reviews(plan)
@@ -1135,7 +1184,8 @@ def write(connector, turns, image=None):
             "\n现实场景 en 可参考建议氛围，服从原文，不写景别或动作。" if design else ""
         ), json.dumps(dict(context, 建议氛围=design["atmosphere"]) if design else context,
                       ensure_ascii=False), read_cast, stage="cast")
-    scenes = _complete_declarations(connector, proposed, roles, context)
+    declarations = _complete_declarations(connector, proposed, roles, context)
+    scenes = declarations
     performance = _locked_performance(connector, turns[-1]["content"], scenes) if narrator_scenes and not previous else []
     context["人物编号"] = {f"<Character {i}>": r["name"] for i, r in enumerate(roles, 1)}
     context.update(本轮图片文字=source, 人物表=roles, 场景=setting, 语言=language,
@@ -1149,7 +1199,6 @@ def write(connector, turns, image=None):
     # Old stage prose and inline gaze targets refer to the previous cast order.
     # Update only kept fields. Dialogue and freshly drafted instructions are literal.
     if previous:
-        from copy import deepcopy
         old_events = deepcopy(old_events)
         slots = {origins[r["name"]]: i for i, r in enumerate(roles, 1)}
         def remap_ref(match):
@@ -1174,8 +1223,15 @@ def write(connector, turns, image=None):
 
     cue_repair_attempted = False
 
+    def opening_setting():
+        # Follow a reordered opening when the field just mirrors the proposed name.
+        # A free-form description may carry additional author instructions.
+        return scenes[0]["name"] if setting.strip() == declarations[0]["name"] else setting
+
     def read_events(data):
         nonlocal scenes, position_notice, cue_repair_attempted
+        # Each attempt starts from the cast proposal, including after a rejected audit edit.
+        scenes = deepcopy(declarations)
         position_notice = ""
         review = ""
         changes = data.get("changes")
@@ -1209,8 +1265,7 @@ def write(connector, turns, image=None):
                     raise ValueError(f"请在旧事件 {index} 的 after 中，依次逐字写出新增的幻想台词：{lines}")
                 cursor = pos + len(line)
         if isinstance(rows, list):
-            rows = [{k: v for k, v in row.items() if k != "staging"} if isinstance(row, dict) else row
-                    for row in rows]
+            rows = [dict(row) if isinstance(row, dict) else row for row in rows]
             places = {s["name"]: {"name":s["name"], "en":s["en"]} for s in scenes}
             refs = [row["action_id"] for row in rows if isinstance(row, dict) and "action_id" in row]
             if refs and not performance:
@@ -1226,11 +1281,7 @@ def write(connector, turns, image=None):
                 if isinstance(row, dict) and "action_id" in row:
                     beat = performance[row["action_id"]-1]
                     rows[i] = {**beat, "location": places[beat["scene"]]}
-            for row in rows:
-                if isinstance(row, dict) and isinstance(row.get("location"), dict):
-                    place = row["location"].get("name")
-                    if isinstance(place, str) and place.strip() in places:
-                        row["location"] = places[place.strip()]
+            inline = _draft_locations(rows, places, previous)
         points = data.get("cut_before", {})
         if isinstance(rows, list):
             points = intent.event_cuts(rows, points)
@@ -1262,6 +1313,13 @@ def write(connector, turns, image=None):
         points = intent.draft_cuts(reading, points, events)
         _check_narration(events, scenes, roles, narrator_scenes)
         _check_required_performance(events, scenes, performance, locked_sequence=bool(narrator_scenes))
+        used = _visited_scenes(events, scenes)
+        if used != scenes:
+            if any(i > len(used) or used[i-1]["name"] != scenes[i-1]["name"] for i in narrator_scenes):
+                raise ValueError("场景顺序变化，请保留指定旁白对应的地点。")
+            _check_split(reading, used)
+            story_trace.record("events", "normalized_locations", declared=len(scenes), used=len(used))
+            scenes = used
         spoken = {line_key(e["actor"], e["text"]) for e in events if e["type"] == "dialogue"}
         for e in events:
             if e["type"] == "thought":
@@ -1289,7 +1347,8 @@ def write(connector, turns, image=None):
         if not previous:
             # Check transcription against the original on intake. Once the author
             # adapts the story, the accepted event list is the basis for revisions.
-            audit = {**context, "场景声明": scenes, "草拟事件": dict(enumerate(events,1)), "硬切后新幕首条事件的全局序号":points}
+            audit = {**context, "场景": opening_setting(), "场景声明": scenes,
+                     "草拟事件": dict(enumerate(events,1)), "硬切后新幕首条事件的全局序号":points}
             def read_review(answer):
                 nonlocal position_notice
                 if source and "issue" not in answer and (answer.get("positions") or answer.get("scenes")):
@@ -1331,20 +1390,25 @@ def write(connector, turns, image=None):
                           "核对作者指定的切换是否直接发生；删掉为切换额外编写的离场和搭建等过渡。"
                           "有具体错误才简述原文依据、问题及如何修订对应事件。",
                           json.dumps(audit, ensure_ascii=False), read_review, stage="audit", temperature=.2, attempts=2)
-        requested = set(restage) | set(scene_notes)
+        # A newly staged return can cite a set without asking to change its earlier visits.
+        # Explicit restage instructions and edits to other sets still take precedence.
+        returning = {_fantasy_key(row, inline[str(i)]) for i, row in enumerate(rows, 1)
+                     if str(i) in inline and "_replaces" not in row}
+        requested = set(restage) | {i for i in scene_notes if _fantasy_key(old_events[i-1]) not in returning}
         redraw = {str(i) for i, (row, e) in enumerate(zip(rows, events), 1)
                   if e["type"] == "thought" and ("staging" not in e or row.get("keep") in requested)}
-        if previous and not _EDIT_ADDRESS.search(turns[-1]["content"]):
+        if previous and not returning and not _EDIT_ADDRESS.search(turns[-1]["content"]):
             # Older free-form requests may alter the reality blocking or change
             # the performance without naming an act.
             redraw = {str(i) for i, e in enumerate(events, 1) if e["type"] == "thought"}
         notes = {str(i): scene_notes[origin] for i, row in enumerate(rows, 1)
-                 if type(origin := row.get("keep", row.get("_replaces"))) is int and origin in scene_notes}
+                 if str(i) in redraw and type(origin := row.get("keep", row.get("_replaces"))) is int
+                 and origin in scene_notes}
         fantasy_inserts = {str(i) for i, (row, event) in enumerate(zip(rows, events), 1)
                            if event["type"] == "thought" and type(row.get("_after")) is int and row["_after"] in insertions}
-        return staged, events, redraw, notes, fantasy_inserts, points, review
+        return staged, events, redraw, notes, fantasy_inserts, inline, points, review
 
-    def write_scenes(events, redraw, notes, fantasy_inserts):
+    def write_scenes(events, redraw, notes, fantasy_inserts, inline):
         thought_ids = sorted(redraw, key=int)
         if not thought_ids:
             return events
@@ -1403,8 +1467,19 @@ def write(connector, turns, image=None):
                                      "不同布景请分别命名；同一布景复用原 scene 和 scene_en，转折写入对应表演。")
             return parsed
 
+        # A revision may already supply a complete return to an established fantasy.
+        # Validate it through the same path as a separate staging pass.
+        if not notes and redraw <= inline.keys():
+            try:
+                parsed = read_scenes({"stages":{i:dict(inline[i]) for i in thought_ids}})
+            except ValueError as exc:
+                story_trace.record("fantasy", "restage", exc=exc)
+            else:
+                story_trace.record("fantasy", "reused", count=len(thought_ids))
+                return parsed
+
         scene_input = {"人物编号": context["人物编号"],
-                       "现实场景": setting, "素材语言": language, "本轮要求": turns[-1]["content"],
+                       "现实场景": opening_setting(), "素材语言": language, "本轮要求": turns[-1]["content"],
                        "逐段画面修改": notes, "上一稿幕及条目": refs,
                        "此前作者要求": context.get("此前作者要求", []),
                        "必须切换到幻想场景的事件编号": sorted(fantasy_inserts, key=int),
@@ -1451,7 +1526,6 @@ def write(connector, turns, image=None):
     draft = _ask(connector, instructions, material, read_events, stage="events")
     if draft[-1] and not reading["question"]:
         # One content correction. Invalid or disputed rewrites never replace the readable draft.
-        from copy import deepcopy
         original_scenes, original_notice = deepcopy(scenes), position_notice
         try:
             revision = {"任务":"只修复场记发现的问题，保持其余事件和原话。", "原始资料":context,
@@ -1469,10 +1543,10 @@ def write(connector, turns, image=None):
         except (ValueError, RuntimeError, TimeoutError) as exc:
             story_trace.record("revise", "ignored", exc=exc)
             scenes, position_notice = original_scenes, original_notice
-    roles, events, redraw, notes, fantasy_inserts, points, concern = draft
-    events = write_scenes(events, redraw, notes, fantasy_inserts)
+    roles, events, redraw, notes, fantasy_inserts, inline, points, concern = draft
+    events = write_scenes(events, redraw, notes, fantasy_inserts, inline)
     _check_split(reading, scenes)
-    outline = dict(roles=roles, events=events, scenes=scenes, setting=setting, language=language,
+    outline = dict(roles=roles, events=events, scenes=scenes, setting=opening_setting(), language=language,
                    intent=reading, cut_before=points)
     if design:
         outline["direction"] = design

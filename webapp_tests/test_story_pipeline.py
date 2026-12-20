@@ -486,6 +486,101 @@ def test_direct_attribution_errors_still_rejected():
         )
 
 
+@pytest.mark.parametrize("place", ["implicit", "named", "extra", "invalid-stage", "unstaged", "restage"])
+def test_insert_return_to_fantasy_does_not_need_an_extra_real_visit(client, monkeypatch, place):
+    from test_author_review import counter_story
+    from webapp.services import intake
+    old = counter_story()
+    counter = dict(name="点餐柜台", en="Ordering counter", blocking={"顾客":"队首", "服务员":"台后", "插队大姐":"身后"})
+    cabinet = dict(name="红豆派展柜", en="Curved display case", blocking={"顾客":"正面居中"})
+    old["scenes"] = [counter]
+    old["events"].extend([dict(type="action", actor="顾客", text="转头直视插队大姐"),
+                          dict(type="dialogue", actor="顾客", text="听见没有还有这么多急什么")])
+    old["events"][6]["staging"]["blocking"] = {"顾客":"独自正面居中"}
+    line = "啊，还有这么多，怎么办？哈~！有了"
+    request = "在第3幕第3条之前加一个场景：切回到场景2，顾客内心独白：" + line
+    reading = dict(lines=[], directives=[dict(id="d1", kind="cut", evidence="切回到场景2")])
+    stage = dict(old["events"][6]["staging"], performance="扫视托盘", performance_en="Character 1 scans the trays.")
+    thought = dict(actor="顾客", type="thought", text=line, staging=stage)
+    if place == "named":
+        thought["location"] = "点餐柜台"
+    if place == "extra":
+        thought["location"] = [counter, cabinet]
+    if place == "invalid-stage":
+        thought["staging"] = dict(stage, performance_en="Character 8 scans the trays.")
+    cast = dict(roles=old["roles"], scenes=[counter, cabinet])
+    edit = dict(changes=[dict(event=10, before=[thought])], cut_before={"d1":10})
+    stages = {"10":stage}
+    if place == "unstaged":
+        thought.pop("staging")
+        stages["7"] = old["events"][6]["staging"]
+    if place == "restage":
+        edit["restage"] = [7]
+        stages["7"] = dict(stage, performance="握紧拳头", performance_en="<Character 1> clenches a fist.")
+    answers = iter([cast, edit, dict(stages=stages)])
+    calls = []
+
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            calls.append(messages[0]["content"])
+            return json.dumps(next(answers))
+
+    monkeypatch.setattr(intake, "_connector", Connector)
+    messages = [dict(role="user", content="正在点餐"), dict(role="assistant", content="排队", outline=old),
+                dict(role="user", content=request, reading=reading)]
+    response = client.post("/api/scripts/chat", json=dict(mode="synopsis", messages=messages))
+    assert response.status_code == 200, response.json
+    assert len(calls) == (3 if place in ("invalid-stage", "unstaged", "restage") else 2)
+    result = story_outline.checked(response.json["outline"])
+    assert result["scenes"] == [counter] and result["cut_before"] == {"d1":10}
+    assert result["events"][9]["text"] == line and result["events"][9]["staging"]["place"] == "红豆派穹顶"
+    expected = story_outline.checked(old)["events"]
+    if place == "restage":
+        expected[6]["staging"] = stages["7"]
+    assert result["events"][:9] + result["events"][10:] == expected
+    refs = story_outline._reading_refs(result)
+    assert list(dict.fromkeys((r["幕"], r["场景"]) for r in refs)) == [(1,1),(2,2),(3,1),(4,2),(5,1)]
+    board = story_outline.board_inputs(result)
+    assert set(board["thought_staging"]) == {"event_007","event_010"}
+    assert {p["name"] for p in board["event_locations"].values()} == {"点餐柜台"}
+
+
+def test_scene_visits_drive_order_and_reuse_without_rewriting_dialogue():
+    places = [dict(name="家", en="At home", blocking={"甲":"门口"}),
+              dict(name="办公室", en="An office", blocking={"乙":"书桌前"}),
+              dict(name="楼梯", en="Stairs", blocking={})]
+    cast = dict(roles=[dict(name="甲"), dict(name="乙")], scenes=places, setting="家")
+    events = [dict(actor="乙", type="dialogue", text="在哪？", location=["办公室", {"name":"办公室"}]),
+              dict(actor="甲", type="dialogue", text="家里。", location=dict(name="家", en="invalid mirror")),
+              dict(actor="乙", type="action", text="放下手机", location="办公室")]
+    answers = iter([cast, dict(events=events), dict(issue="")])
+
+    class Connector:
+        def invoke(self, *args, **kwargs):
+            return json.dumps(next(answers))
+
+    result = story_outline.write(Connector(), [dict(role="user", content="打电话",
+                                  reading=dict(lines=[], directives=[]))])
+    plan = story_outline.checked(result["outline"])
+    assert plan["scenes"] == [places[1], places[0]]
+    assert plan["setting"] == "办公室"
+    assert [e["location"]["en"] for e in plan["events"]] == ["An office", "At home", "An office"]
+    assert [e["text"] for e in plan["events"]] == [e["text"] for e in events]
+    with pytest.raises(ValueError, match="首次出现"):
+        story_outline.checked(dict(plan, scenes=places))
+
+
+def test_scene_locations_never_guess_between_real_places_or_drop_an_unknown_one():
+    places = {name:dict(name=name, en=en) for name, en in [("家", "Home"), ("车站", "Station")]}
+    stage = dict(mode="fantasy", place="雪地", scene_en="Snow")
+    old = dict(actor="甲", type="thought", staging=stage)
+    previous = dict(scenes=list(places.values()), events=[old])
+    for event in [dict(old, location=["家","车站"]), dict(type="action", location=["车站","家"]),
+                  dict(type="dialogue", location="学校")]:
+        with pytest.raises(ValueError, match="第 1 条"):
+            story_outline._draft_locations([event], places, previous)
+
+
 def test_position_repair_does_not_redraft_accepted_location():
     roles = [{"name": "店员", "presence": "on_screen"}]
     original = [
