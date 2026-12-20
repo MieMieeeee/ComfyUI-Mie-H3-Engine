@@ -75,7 +75,25 @@
             <button class="ap-link" x-show="row.choice.base_ref" :disabled="card.status==='generating'" @click="setReference(row,'',row.choice.prompt||'')">移除参考图</button>
           </div>
         </div></template>
-        <small class="muted" x-show="row.kind==='scene'">空景只写空间、陈设和光线。例如写“左侧留出空地”，人物请在构图中安排。</small>
+        <template x-if="row.kind==='scene' && !row.choice.base_ref && !data.presets.includes('scene')">
+          <div class="ap-set-design">
+            <div class="ap-line">
+              <button type="button" class="ap-link" @click="suggestSet(row)"
+                :disabled="row.status==='generating' || (setIdea?.key===designKey(row) && setIdea.pending)"
+                x-text="setIdea?.key===designKey(row) && setIdea.pending?'正在设计布景…':'AI 补全布景'"></button>
+              <small class="muted">将本场台词、动作和要求发给已配置的模型，先看建议。</small>
+            </div>
+            <template x-if="setIdea?.key===designKey(row) && !setIdea.pending && row.status!=='generating'">
+              <div class="ap-source" role="status">
+                <span x-text="setIdea?.description || setIdea?.error"></span>
+                <div class="ap-line">
+                  <button type="button" class="btn" x-show="setIdea?.description" @click="addSetIdea(row)">加入生成要求</button>
+                  <button type="button" class="ap-link" @click="setIdea=null">收起</button>
+                </div>
+              </div>
+            </template>
+          </div>
+        </template>
         <template x-if="row.kind==='composition'">
           <details class="ap-profile">
             <summary x-text="'开场站位与大小 · '+layoutUse(row)"></summary>
@@ -90,7 +108,7 @@
             </template>
           </details>
         </template>
-        <textarea class="input" rows="2" :placeholder="row.choice.base_ref?'写下要改的部分，例如把窗帘改为蓝色，保留其他细节':row.kind==='composition'?'补充场景关系和要保留的物件，例如柜台外两位顾客、柜台内一位店员，保留玻璃展柜和红豆派':row.role_id?partName(row)+'生成要求':'补充生成要求，如调整站位、表情或灯光…'"
+        <textarea class="input" rows="2" :placeholder="row.choice.base_ref?'写下要改的部分，例如把窗帘改为蓝色，保留其他细节':row.kind==='scene'?'写下空间、陈设和光线，例如木质展柜靠右，左侧留出空地。人物在构图时安排。':row.kind==='composition'?'补充场景关系和要保留的物件，例如柜台外两位顾客、柜台内一位店员，保留玻璃展柜和红豆派':row.role_id?partName(row)+'生成要求':'补充生成要求，如调整站位、表情或灯光…'"
           :aria-label="row.label+'的生成要求'" :value="row.choice.prompt||''" :disabled="card.status==='generating'" @input="row.kind==='composition'?layoutInput(row,{prompt:$event.target.value}):edit(row,{prompt:$event.target.value})"></textarea>
       </div></template>
       <template x-if="hasImageEditor(row) && preview(row)">

@@ -52,6 +52,9 @@
 .ap-name {flex:1;min-width:0;overflow-wrap:anywhere;margin-left:6px}
 .ap-name strong {display:block;font-size:var(--text-lg);margin-bottom:5px}
 .ap-controls {min-width:0}
+.ap-set-design {margin:10px 0}
+.ap-set-design .ap-line small {flex:1 1 14em;margin:0}
+.ap-set-design .ap-source {padding:12px;overflow-wrap:anywhere}
 .ap-actor .ap-controls,.ap-sub {margin-top:12px}
 .ap-controls select {flex:1}
 .ap-part {margin:7px 0}

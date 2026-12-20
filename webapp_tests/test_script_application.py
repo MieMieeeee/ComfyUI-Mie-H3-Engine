@@ -681,6 +681,61 @@ def test_composition_picture_positions_and_text_only_cast(client, application, t
         ([base] if edit else []) + [scene,portrait])
 
 
+def test_default_scene_uses_one_furnished_view_without_bilingual_slot_labels(client, application, tela_images, pie):
+    from webapp.services import application_media as media
+    d = app.describe(pie["script"])
+    slot = next(s for s in d["slots"] if s["slot_id"]=="scene:bakery")
+    scene = next(s for s in d["scenes"] if s["id"]=="bakery")
+    scene.update(name="室内点餐柜台前", description="Indoor ordering counter")
+    slot["label"] = scene["name"]+" · 环境"
+    d["script"]["look"] = ""
+
+    def prompt(**options):
+        graph,_ = media._prepare(slot, d, options, {})
+        return graph["1"]["inputs"]["prompt"]
+
+    p = prompt(prompt="3D卡通风格")
+    assert p.startswith("3D卡通风格")
+    assert p.count(scene["name"]) == 1 and slot["label"] not in p
+    assert "Indoor ordering counter" not in p and "全部空置" not in p
+    assert "无人" in p and "陈设" in p and "材质" in p and "留出" in p
+    assert "红豆派" not in p and "Character" not in p
+    scene.update(name="排练室", description="A worn oak floor with tall north windows.")
+    d["script"]["look"] = "水彩动画"
+    rich = prompt()
+    assert rich.count(scene["description"]) == 1 and "水彩动画" in rich
+    base = upload(client, "blue")
+    edit = prompt(base_ref=base, prompt="换成蓝色窗帘")
+    assert "<Picture 1>" in edit and "换成蓝色窗帘" in edit
+    assert "全部空置" not in edit and "平视广角" not in edit
+    scene.update(name="海底", description="Underwater", kind="fantasy")
+    ocean = prompt(prompt="顶拍特写，深海冷光")
+    assert "顶拍特写" in ocean and "平视" not in ocean and "全景" not in ocean
+    assert "地面" not in ocean and "通道" not in ocean
+
+
+def test_scene_design_uses_only_selected_scene_and_never_starts_generation(client, application, monkeypatch):
+    from webapp.services import autodraft
+    d = client.get(application).get_json()
+    context = []
+
+    class Model:
+        def invoke(self, messages, **kwargs):
+            context.append(json.loads(messages[-1]["content"]))
+            return "暖色木柜边缘嵌着玻璃展柜，里面的点心在灯下泛着光。"
+
+    monkeypatch.setattr(autodraft, "_connector", Model)
+    monkeypatch.setattr(comfy, "submit", lambda *_: pytest.fail("design may not queue an image"))
+    new = dict(action="scene_design", slot_id="scene:bakery", prompt="3D卡通风格")
+    result = save(client, application, d, **new)
+    assert result.status_code == 200, result.json
+    assert "玻璃展柜" in result.json["description"]
+    assert len(context) == 1 and "3D卡通风格" in str(context[0])
+    assert "红豆派" in str(context[0])
+    assert all(s["name"] not in str(context[0]) for s in d["scenes"] if s["id"]!="bakery")
+    assert client.get(application).json["revision"] == d["revision"]
+
+
 def test_counter_cast_combines_environment_and_three_portraits_with_edit_models(client, application, tela_images, pie):
     from webapp.services import application_media
     node = tela_images["MieTelaImage"]["input"]
@@ -701,6 +756,8 @@ def test_counter_cast_combines_environment_and_three_portraits_with_edit_models(
     assert scene["1"]["inputs"]["checkpoint"] == "draw.safetensors"
     assert layout["1"]["inputs"]["checkpoint"] == "edit.safetensors"
     assert layout["1"]["inputs"]["video_vae"] == "ref.safetensors"
+    prompt = layout["1"]["inputs"]["prompt"]
+    assert "每张角色图只取一个形象" in prompt and "不复制参考图中的文字" in prompt
     assert [v["inputs"]["image"] for v in layout.values() if v["class_type"]=="LoadImage"] == refs
 
 
@@ -1084,7 +1141,7 @@ def test_tela_edit_uses_selected_image_and_keeps_reference_on_retry(client, appl
     err = {"node_type":"MieTelaImage","exception_message":"video VAE encoder not found: model"}
     monkeypatch.setattr(comfy,"history",lambda _:{"status":{"messages":[["execution_error",err]]}})
     failed = save(client,application,current,action="poll").get_json()
-    assert "视频 VAE" in str(failed["errors"])
+    assert "视频 VAE" in str(failed["errors"]) and "图像编辑" in str(failed["errors"])
     save(client,application,failed,action="generate",slot_id=key)
     assert calls[1]["3"]["inputs"]["image"] == preview["ref"]
     assert len(calls) == 2

@@ -1765,6 +1765,88 @@ def test_workflow_model_settings_are_independent_and_persistent(page, client, mo
     assert not errors
 
 
+def test_scene_design_can_be_previewed_and_used_without_rerendering(page):
+    board = json.loads((PLUGIN_ROOT/"webapp/examples/red_bean.application.json").read_text("utf8"))["script"]
+    board["name"] = "按本场补全布景"
+    assert page.request.post(BASE+"/api/scripts", data={"json":board}).ok
+    requests = []
+
+    def handle(route):
+        if route.request.method == "GET":
+            return route.continue_()
+        body = route.request.post_data_json
+        requests.append(body["action"])
+        route.fulfill(json={"description":"玻璃展柜内有金色酥皮点心。"})
+
+    page.route("**/api/script-applications/*", handle)
+    page.set_default_timeout(4000)
+    page.goto(BASE+"/apply?mode=fine&script="+urllib.parse.quote(board["name"]))
+    page.get_by_label("面包店柜台 · 环境的处理方式", exact=True).select_option("interactive")
+    hint = page.get_by_label("面包店柜台 · 环境的生成要求", exact=True)
+    hint.fill("3D卡通风格")
+    page.get_by_role("button",name="AI 补全布景").click()
+    page.get_by_text("玻璃展柜内有金色酥皮点心。",exact=True).wait_for()
+    assert hint.input_value() == "3D卡通风格"
+    page.get_by_role("button", name="加入生成要求").click()
+    assert hint.input_value() == "3D卡通风格\n玻璃展柜内有金色酥皮点心。"
+    assert requests == ["scene_design"]
+
+
+def test_scene_poll_keeps_layout_controls_live_and_preserves_pending_edits(page):
+    board = json.loads((PLUGIN_ROOT/"webapp/examples/red_bean.application.json").read_text("utf8"))["script"]
+    board["name"] = "环境生成中调整构图"
+    assert page.request.post(BASE+"/api/scripts", data={"json":board}).ok
+    path = "/api/script-applications/"+urllib.parse.quote(board["name"])
+    draft = page.request.get(BASE+path).json()
+    draft["environments"] = ["环境图"]
+    draft["presets"] = ["scene", "composition"]
+    key = "scene:bakery"
+    draft["choices"][key] = dict(mode="interactive", prompt="3D卡通风格")
+    scene = next(b for b in draft["bindings"] if b["slot_id"] == key)
+    scene["status"] = "generating"
+    waiting, saves = [], []
+
+    def handle(route):
+        if route.request.method == "GET":
+            return route.fulfill(json=draft)
+        body = route.request.post_data_json
+        if body["action"] == "poll":
+            waiting.append(route)
+            return
+        saves.append(body)
+        route.fulfill(json=draft)
+
+    page.route("**/api/script-applications/*", handle)
+    page.set_default_timeout(8000)
+    page.goto(BASE+"/apply?mode=fine&script="+urllib.parse.quote(board["name"]))
+    mode = page.get_by_label("面包店柜台 · 构图与站位的处理方式", exact=True)
+    picker = page.locator(".ap-design").filter(has=mode).get_by_role("button", name="素材库")
+    picker.wait_for()
+    def is_poll(req):
+        return "/api/script-applications/" in req.url and req.method == "POST" and req.post_data_json["action"] == "poll"
+    with page.expect_request(is_poll):
+        mode.focus()
+    assert mode.is_enabled() and picker.is_enabled()
+    assert page.get_by_label("面包店柜台 · 环境的处理方式", exact=True).is_disabled()
+    assert not page.get_by_text("正在处理…", exact=True).is_visible()
+    with page.expect_request(is_poll):
+        waiting.pop().fulfill(json=draft)
+    playwright_api.expect(mode).to_be_focused()
+    mode.select_option("interactive")
+    text = page.get_by_label("面包店柜台 · 构图与站位的生成要求", exact=True)
+    text.fill("右侧留出通道")
+    scene["status"] = "review"
+    draft["revision"] = "environment-ready"
+    waiting.pop().fulfill(json=draft)
+    page.locator(".ap-design").filter(has_text="环境底图").first.get_by_text("待确认", exact=True).wait_for()
+    assert text.input_value() == "右侧留出通道" and mode.input_value() == "interactive"
+    playwright_api.expect(text).to_be_focused()
+    page.get_by_role("button", name="保存方案", exact=True).click()
+    page.get_by_text("方案已保存", exact=True).wait_for()
+    assert saves[-1]["revision"] == "environment-ready"
+    assert saves[-1]["changes"]["composition:bakery"]["prompt"] == "右侧留出通道"
+
+
 def test_application_composition_shows_required_images_and_configuration(page):
     caps = dict(presets=[], reference_limit=9, connected=True,
                 issues={"image":"缺少图片 VAE（2D）","edit":"请配置参考图编码器"})

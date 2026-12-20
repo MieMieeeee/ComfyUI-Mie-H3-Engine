@@ -105,6 +105,13 @@ def application(name):
     if request.method == "POST" and not isinstance(data, dict):
         return jsonify(error="需要制作方案"), 400
     try:
+        if data and data.get("action") == "scene_design":
+            draft = service.application(name, request.args.get("title", "方案 1").strip())
+            if data.get("board_hash") != draft["board_hash"]:
+                raise service.Conflict("剧本已更新，请重新打开核对。")
+            description = media.scene_design(draft, data.get("slot_id"), data.get("prompt", ""),
+                                             data.get("visual_style", ""))
+            return jsonify(description=description)
         if data and data.get("action") == "check_image":
             from webapp.services.scene_review import check
             snapshot = service.application(name, request.args.get("title","方案 1").strip(),

@@ -2,7 +2,7 @@
 function scriptApplication() {
   return {
     names: [], name: "", title: "方案 1", data: null, changes: {}, times: {}, samples: {},
-    busy: false, notice: "", error: "", timer: null, batch: false, audit: [], auditBindings: [],
+    busy: false, notice: "", error: "", timer: null, polling: null, batch: false, audit: [], auditBindings: [],
     identityPreview:null, identityTimer:null, identityError:"",
     checkedPlan:null, checkTimer:null, imageReviews:{}, reviewingImage:"",
     visualSource(task){
@@ -390,6 +390,29 @@ function scriptApplication() {
       for(const k of Object.keys(c))if(typeof c[k]==="string" && !["error","profile_media","figure_media"].includes(k))next[k]=c[k];
       this.edit(row,{...next,...patch});
     },
+    setIdea:null,
+    designKey(row) {
+      return JSON.stringify([this.endpoint,this.data?.board_hash,row.slot_id,this.visualStyle,
+        row.choice.mode,row.choice.prompt||"",row.choice.base_ref||""]);
+    },
+    async suggestSet(row) {
+      const key=this.designKey(row);
+      this.setIdea={key,pending:true};
+      const current=this.setIdea;
+      try {
+        const result=await api.post(this.endpoint,{action:"scene_design",slot_id:row.slot_id,
+          board_hash:this.data.board_hash,prompt:row.choice.prompt||"",visual_style:this.visualStyle});
+        if(current===this.setIdea)this.setIdea={key,description:result.description};
+      } catch(e) {
+        if(current===this.setIdea)this.setIdea={key,error:e.message};
+      }
+    },
+    addSetIdea(row) {
+      const idea=this.setIdea;
+      if(!idea?.description || idea.key!==this.designKey(row))return;
+      this.edit(row,{prompt:[row.choice.prompt,idea.description].filter(Boolean).join("\n")});
+      this.setIdea=null;
+    },
     async suggestProfile(row,vision) {
       const id=row.slot_id, tag=JSON.stringify(this.slotRow(id).choice), base=this.endpoint;
       this.busy=true;
@@ -475,9 +498,11 @@ function scriptApplication() {
         }
       } catch(e) { this.error = e.message; }
     },
-    destroy() { clearTimeout(this.identityTimer);clearTimeout(this.timer); this.resetJobWatch();this.stopPlayback(); },
+    destroy() { this.polling=null;clearTimeout(this.identityTimer);clearTimeout(this.timer); this.resetJobWatch();this.stopPlayback(); },
     async load(fromHistory=null) {
       clearTimeout(this.timer);
+      this.polling=null;
+      this.setIdea=null;
       this.resetJobWatch();this.job=null;this.stopPlayback();this.actIndex=0;this.sceneIndex=0;
       this.mode="quick";this.sceneOpen=this.timelineOpen=false;this.separate={};
       this.batch = false;
@@ -496,16 +521,22 @@ function scriptApplication() {
       } catch(e) { this.error = e.message; }
       finally { this.busy = false; }
     },
-    adopt(data) {
+    adopt(data, keepEdits=false) {
       clearTimeout(this.identityTimer);
       this.identityPreview=null; this.identityError="";
       if(this.data && this.data.input_hash!==data.input_hash)this.samples={};
-      this.audit = data.audit||[];
+      this.audit = keepEdits ? [] : data.audit||[];
       this.auditBindings = data.bindings;
       this.data = data;
+      clearTimeout(this.timer);
+      if (data.bindings.some(b => b.status === "generating")) this.schedulePoll();
+      for (const s of data.slots) {
+        const choice = (keepEdits && this.changes[s.slot_id]) || data.choices[s.slot_id];
+        this.loadSample(s, choice?.name);
+      }
+      if(keepEdits) return;
       this.visualStyle=data.visual_style||"";
       this.videoSize=data.video_size||"960x544";
-      for (const s of data.slots) this.loadSample(s, data.choices[s.slot_id]?.name);
       this.changes = {};
       this.times = {...data.times};
       this.cuts=JSON.parse(JSON.stringify(data.cuts||{}));
@@ -515,19 +546,31 @@ function scriptApplication() {
       }
       this.checkedPlan={key:this.planKey,report:data.preflight};
       this.imageReviews={...data.image_reviews};
-      clearTimeout(this.timer);
-      if (data.bindings.some(b => b.status === "generating")) {
-        this.schedulePoll();
-      }
     },
     schedulePoll() {
-      this.timer=setTimeout(()=>{
+      this.timer=setTimeout(async()=>{
         if(this.busy){this.schedulePoll();return}
-        if(this.edited){
-          this.notice="正在准备素材，保存当前改动后将刷新生成结果。";
-          return;
+        // Poll the saved plan only. The user can edit a different slot while we wait.
+        const {board_hash,revision}=this.data;
+        const pending=api.post(this.endpoint,{action:"poll",board_hash,revision});
+        this.polling=pending;
+        try {
+          const data=await pending;
+          if(this.polling!==pending)return;
+          if(data.revision===revision && data.input_hash===this.data.input_hash &&
+             data.bindings.some(b=>b.status==="generating")){
+            this.schedulePoll();
+            return;
+          }
+          const dirty=this.edited;
+          this.adopt(data,dirty);
+          if(dirty)this.batch=false;
+          if(!this.busy)this.afterUpdate(data,dirty);
+        } catch(e){
+          if(this.polling===pending){this.error=e.message;this.batch=false}
+        } finally {
+          if(this.polling===pending)this.polling=null;
         }
-        this.send("poll");
       },2500);
     },
     switchTo(name, title) {
@@ -709,6 +752,8 @@ function scriptApplication() {
       this.busy = true;
       if (action === "generate") this.batch = !slot_id;
       try {
+        // Collecting a finished image advances the saved revision.
+        if(this.polling)await this.polling;
         const body=this.body(action,slot_id);
         if(action==="confirm"){
           if(!this.preflight){
@@ -729,17 +774,21 @@ function scriptApplication() {
         }
         const data = await api.post(this.endpoint,body);
         this.adopt(data);
-        const active=data.bindings.filter(b=>b.status==="generating").length;
-        this.notice = active ? "正在准备 "+active+" 项素材…" : data.confirmed ? "方案已确认" : "方案已保存";
-        if (this.batch && !data.bindings.some(b => b.status === "generating")) {
-          const ready = new Set(data.bindings.filter(b => ["skipped","ready"].includes(b.status)).map(b => b.slot_id));
-          if (this.rows.some(s => s.status === "pending" && s.choice.mode === "auto" &&
-              s.depends_on.every(dep => ready.has(dep)))) return await this.send("generate");
-          this.batch = false;
-        }
-        return data;
+        return await this.afterUpdate(data);
       } catch(e) { this.error = e.message; this.batch = false; }
       finally { this.busy = false; }
+    },
+    afterUpdate(data,dirty=false) {
+      const active=data.bindings.filter(b=>b.status==="generating").length;
+      this.notice = active ? "正在准备 "+active+" 项素材…" : dirty ? "素材状态已更新，当前改动尚未保存。" :
+        data.confirmed ? "方案已确认" : "方案已保存";
+      if (this.batch && !active) {
+        const ready = new Set(data.bindings.filter(b => ["skipped","ready"].includes(b.status)).map(b => b.slot_id));
+        if (this.rows.some(s => s.status === "pending" && s.choice.mode === "auto" &&
+            s.depends_on.every(dep => ready.has(dep)))) return this.send("generate");
+        this.batch = false;
+      }
+      return data;
     },
     get running() {return ["queued","running"].includes(this.job?.status)},
     get canRefine(){
