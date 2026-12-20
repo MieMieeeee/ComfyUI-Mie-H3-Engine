@@ -1350,6 +1350,86 @@ def test_linked_role_choice_reopens_as_one_card(page):
     assert card.get_by_placeholder("音色生成要求").is_visible()
 
 
+def test_story_feedback_jumps_to_the_visible_performance_and_speech(page):
+    from test_author_review import counter_story
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json=dict(outline=counter_story(), reply="排队点餐。")))
+    checks = [dict(status="issue", event=7, entry=i, location=f"第 2 幕第 {i} 条", note=note)
+              for i, note in enumerate(["请核对顾客的表情", "请核对顾客的台词"], 1)]
+    page.route("**/api/scripts/review", lambda r: r.fulfill(json=dict(stage="story", checks=checks)))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_label("给剧本助手留言").fill("排队点餐")
+    button(page, "生成剧情").click()
+    page.get_by_text("有 2 处供核对，可按当前剧情继续。").wait_for(timeout=5000)
+    for i, text in enumerate(["下颌绷紧", "直接全买走"]):
+        page.get_by_role("button", name="定位原文").nth(i).click()
+        row = page.locator(".writing-synopsis tr:focus")
+        assert row.get_attribute("data-entry") == str(i+1)
+        assert text in row.inner_text()
+    assert button(page, "用推荐拍法，直接应用").is_enabled()
+    assert not errors
+
+
+@pytest.mark.parametrize("route", ["direct", "camera", "finished"])
+def test_advisory_review_never_holds_up_saving(page, route):
+    asset = _stub_asset("不等审稿" + route)
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    story = dict(roles=[dict(name="甲")], events=[dict(actor="甲", type="dialogue", text="你好")])
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json=dict(outline=story, reply="甲：你好")))
+    _stub_auto(page, asset, [])
+    pending = {}
+    page.route("**/api/scripts/review", lambda r: pending.update({r.request.post_data_json["stage"]:r}))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.set_default_timeout(6000)
+    page.get_by_label("给剧本助手留言").fill("甲说你好")
+    button(page, "生成剧情").click()
+    page.get_by_text("正在核对剧情，可继续分镜或直接应用。").wait_for()
+    if route == "direct":
+        button(page, "用推荐拍法，直接应用").click()
+    else:
+        button(page, "先看分镜，调整拍法").click()
+        page.get_by_text("正在核对拍法，可直接保存或应用。").wait_for()
+        pending["story"].fulfill(json=dict(stage="story", checks=[dict(status="issue", note="过期意见")]))
+        if route == "finished":
+            pending["camera"].fulfill(json=dict(stage="camera", target="", checks=[
+                dict(event=1, shot=1, status="issue", location="第 1 幕第 1 条", note="留意问候结束时的表情", fix="多停留一拍")]))
+            page.get_by_text("留意问候结束时的表情").wait_for()
+        assert not page.get_by_text("过期意见").count()
+        button(page, "保存并应用").click()
+    page.wait_for_url("**/apply?script=*", timeout=6000)
+    assert ("camera" in pending) == (route != "direct")
+    camera = api_get("/api/scripts/" + urllib.parse.quote(asset["name"]))["authoring"]["camera"]
+    assert camera["incomplete"] is (route != "finished")
+    if route == "finished":
+        page.get_by_text("留意问候结束时的表情").wait_for()
+    else:
+        assert not camera["checks"]
+
+
+def test_only_punctuation_requires_a_choice_even_during_a_slow_review(page):
+    story = dict(roles=[dict(name="甲")], events=[dict(actor="甲", type="dialogue", text="？？？")])
+    calls, pending = [], []
+    _stub_auto(page, _stub_asset("只演困惑"), calls)
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json=dict(outline=story, reply="甲：？？？")))
+    page.route("**/api/scripts/review", lambda r: r.continue_() if r.request.post_data_json["stage"] == "confirm_reading"
+               else pending.append(r))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.set_default_timeout(6000)
+    page.get_by_label("给剧本助手留言").fill("甲：？？？")
+    button(page, "生成剧情").click()
+    button(page, "先看分镜，调整拍法").click()
+    page.get_by_text("请先在剧情核对中选择标点的演法。").wait_for()
+    assert not calls
+    button(page, "只演反应，不出声").click()
+    page.locator(".writing-synopsis .reading-text", has_text="保持沉默").wait_for()
+    pending[0].fulfill(json=dict(stage="story", checks=[dict(status="ask", event=1, note="还要说话吗？")]))
+    button(page, "先看分镜，调整拍法").click()
+    page.get_by_text("共 1 镜", exact=True).wait_for()
+    assert calls[0]["outline"]["events"][0]["type"] == "action"
+    assert not page.get_by_text("还要说话吗？").count()
+
+
 def test_incomplete_review_keeps_story_and_allows_retry(page):
     story = dict(roles=[dict(name="甲")], events=[dict(actor="甲",type="dialogue",text="你好")],
                  language="zh", setting="")
@@ -2274,8 +2354,8 @@ def test_stage_recommended_apply_reuses_plan_after_name_conflict(page):
     button(page, "沿用分镜，保存并应用").click()
     page.wait_for_url("**/apply?script=*", timeout=5000)
     assert urllib.parse.unquote(page.url).endswith("/apply?script="+name)
-    page.get_by_text("留意问候结束时的表情").wait_for(timeout=4000)
-    assert len(reviews) == 1 and reviews[0]["target"] == ""
+    page.get_by_text("本次未附全剧拍法建议", exact=False).wait_for(timeout=4000)
+    assert not reviews
     assert len(calls) == 1
     assert api_get("/api/scripts/" + urllib.parse.quote(name))["json"]["source_script"] == "甲：你好"
     page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
@@ -2294,7 +2374,7 @@ def test_stage_recommended_apply_review_unavailable(page):
     button(page,"生成剧情").click()
     button(page,"用推荐拍法，直接应用").click()
     page.wait_for_url("**/apply?script=*",timeout=5000)
-    page.get_by_text("未完成全剧核对",exact=False).wait_for(timeout=4000)
+    page.get_by_text("本次未附全剧拍法建议",exact=False).wait_for(timeout=4000)
     assert not page.get_by_text("导演未提出修改建议。").is_visible()
 
 
@@ -2347,6 +2427,8 @@ def test_same_scene_short_action_can_be_previewed_and_merged(page):
     button(page, "先看分镜，调整拍法").click()
     page.get_by_text("共 6 镜", exact=True).wait_for()
     page.get_by_text("有 1 条拍法建议，可按需采纳。").wait_for()
+    button(page, "定位原文").click()
+    assert page.locator(".script-chat-preview tr:focus").get_attribute("data-source-index") == "13"
     box = page.locator(".script-delivery:visible")
     box.get_by_text("预览时留意（2 项）").click()
     assert "6 项待核对" not in box.inner_text()

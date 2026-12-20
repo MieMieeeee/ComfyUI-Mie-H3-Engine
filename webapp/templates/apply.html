@@ -443,7 +443,7 @@
       <div x-ref="audit" x-effect="scheduleCheck(planKey)">
         <template x-if="data?.authoring?.camera || data?.authoring?.intent"><section class="ap-check">
           <h3>剧本保存时的分镜核对</h3>
-          <p x-show="!data.authoring.camera || data.authoring.camera.incomplete">未完成全剧核对。仍可制作，建议先检查下方逐幕预览。</p>
+          <p x-show="!data.authoring.camera || data.authoring.camera.incomplete">本次未附全剧拍法建议。可在下方逐幕预览，或直接制作。</p>
           <p x-show="data.authoring.camera && !data.authoring.camera.incomplete && !data.authoring.camera.checks.length">导演未提出修改建议。</p>
           <template x-for="item in data.authoring.camera?.checks || []">
             <div><button type="button" class="ap-link" @click="locateAct(shotAct(item.shot))" x-text="'分镜 '+item.shot+' · 定位到本幕'"></button>

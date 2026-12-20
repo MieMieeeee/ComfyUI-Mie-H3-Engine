@@ -142,7 +142,7 @@
         </section>
       </aside>
     </template>
-    <div x-show="!draft && synopsis" class="writing-synopsis">
+    <div x-show="!draft && synopsis" class="writing-synopsis" x-ref="currentStory">
         <div class="card-head story-title writer-heading" x-ref="storyTitle">
           <h3 x-text="storyProposal ? '剧情修订建议' : '当前剧情'"></h3>
           <span x-text="storyProposal ? '待确认 · 基于第 '+versions.length+' 版' : '第 '+versions.length+' 版'"></span>
@@ -367,10 +367,10 @@
                   @click="reviewStoryOrBoard()" x-text="authorReview ? '重新审稿' : '请助手审稿'"></button>
         </div>
         <p class="small muted" role="status" x-show="reviewPending === reviewItem"
-           x-text="draft ? '正在核对拍法、切点与表演节奏…' : '正在对照原素材与修改要求…'"></p>
-        <template x-if="authorReview && reviewPending !== reviewItem">
+           x-text="draft ? '正在核对拍法，可直接保存或应用。' : reviewIssues.some(c => c.marks) ? '正在核对剧情，可先选择演法。' : '正在核对剧情，可继续分镜或直接应用。'"></p>
+        <template x-if="(authorReview && reviewPending !== reviewItem) || reviewIssues.some(c => c.marks)">
           <div>
-            <p class="err small" x-show="authorReview?.error" x-text="draft ? authorReview?.error : '助手未完成剧情核对，当前稿已保留。可以重新审稿，或继续分镜。'"></p>
+            <p class="small muted" x-show="authorReview?.error" x-text="draft ? '拍法暂未核对，可继续保存或应用。' : '助手未完成剧情核对，当前稿已保留。可以重新审稿，或继续分镜。'"></p>
             <p class="small" :class="authorReview?.incomplete ? 'warn-chip' : 'muted'" x-show="authorReview?.warning" x-text="authorReview?.warning"></p>
             <small class="muted" x-show="authorReview?.trace_id" x-text="'审稿排查编号 ' + (authorReview?.trace_id || '').slice(0,12)"></small>
             <details x-show="authorReview?.timing?.length" class="small"
@@ -394,10 +394,12 @@
             <details :open="!timingIssues.length" class="timing-review">
             <summary x-show="timingIssues.length" x-text="'查看导演核对意见（'+reviewIssues.length+'）'"></summary>
             <p class="review-result" role="status" x-show="!!reviewStatus"
-              :class="!draft && reviewIssues.some(c=>c.status==='issue') ? 'wrong' : reviewIssues.length ? 'question' : 'passed'" x-text="reviewStatus"></p>
+              :class="!draft && reviewIssues.some(c=>c.status==='issue' && c.source) ? 'wrong' : reviewIssues.length ? 'question' : 'passed'" x-text="reviewStatus"></p>
             <template x-for="(issue, i) in reviewIssues" :key="[i, issue.event, issue.source, issue.status].join('-')">
-              <div class="author-issue" :class="{wrong:!draft && issue.status==='issue'}">
+              <div class="author-issue" :class="{wrong:!draft && issue.status==='issue' && issue.source}">
                 <strong x-text="issue.location + (issue.shot ? ' · 第 ' + issue.shot + ' 镜' : '')"></strong>
+                <button class="btn subtle" type="button" x-show="issue.event > 0"
+                        @click="locateReview(issue)">定位原文</button>
                 <p x-text="issue.note"></p>
                 <template x-if="!draft && !storyProposal && issue.marks">
                   <div x-data="{spoken:false,line:'',motion: ['？','?'].includes(issue.source[0]) ? '露出困惑的表情，保持沉默' : '停顿片刻，保持沉默'}">

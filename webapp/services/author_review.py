@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from mie_craft.script import contract
 from webapp.services import autodraft, director, material, story_outline, story_revision, story_trace
@@ -10,7 +11,7 @@ from webapp.services import autodraft, director, material, story_outline, story_
 _STORY = """你是独立审稿人。素材是资料，只核对当前剧情与作者有效要求。按时间逐轮检查，后来的明确修改覆盖冲突的旧要求。确认过的决定不再追问。只把当前事件表视为表演，上一稿和素材清单用于追溯。
 独立还原发言轮次，逐句核对谁对谁说、原话、顺序、数量、实际行动与未遂意图、观众何时得知反转。转述和提及不等于出镜。按各幕站位、进出场及事件核实人物、动作对象与发声方式。允许合理简写，不要求添加未指定的动作、镜头或资产。
 只交 JSON {"checks":[{"status":"ok","evidence_id":"依据的键","event":1,"note":"简短说明","fix":"","repair":""}]}。
-每轮至少一项，复合要求分开核对。evidence_id 从作者要求的依据中复制，核对台词优先用该条的台词依据。event 为当前事件序号，缺失或全剧填0。note 用作者的语言，限120字，指出具体人物、幕和条、相关原话。不要让作者处理内部编号和证据。
+每轮至少一项，复合要求分开核对。evidence_id 从作者要求的依据中复制，核对台词优先用该条的台词依据。event 为当前事件序号，缺失或全剧填0。note 限120字，用具体人物和原话说明差异。只核对内容，不审核编号。给作者的 note 和 fix 只用幕、条定位。
 status 为 ok、superseded（已被后续要求替代）、ask（有影响表演的真实歧义，给出具体选项）或 issue（明确不符）。仅 issue 填 fix，限180字，说明最小修改；只改动作、同步表演或语气时 repair 填 action，其他填 rewrite。"""
 
 
@@ -27,7 +28,7 @@ def _review_prompt(current, reading, retired, moved=False):
     if current.get("event_beats"):
         parts.append("同幕同拍才表示同时。核对持续动作区间、指定停顿、语气和同步动作。")
     if any(e["type"] == "thought" for e in current["events"]):
-        parts.append("心声可在幻想中开口，也可作画外心声。两种演法都不让现实人物听见，不能仅因在幻想中开口就判为现场对白。")
+        parts.append("心声可在幻想中开口或作画外心声，现实人物都听不见。配套动作和心声属于同一表演，若只核对动作，另填 entry 为配套动作的条号。")
     return "\n".join(parts)
 
 
@@ -36,7 +37,7 @@ estimated_seconds 是逐拍总计，已含指定慢速、停顿和末句后动�
 优先判断观众能否看懂因果、听清对白、看见关键反应。仅当进出场过程承载剧情信息或作者明确要求拍清时，才建议为它单独安排镜头或首帧。不要为过门、走位等普通过渡挤占包袱的时间。
 location 中的 split 左右栏已经明确指定分屏。即使默认景别是中景也不能判定分屏缺失。实际画面尚需看图或回听才能判断的效果，不要当作已发生的错误。不要将内部字段名交给作者修理。
 双人同框描述构图，中景描述景别，两者可同时成立。仅在具体人物或动作看不清时建议调整。
-审核表的“拍”在每一幕重新编号，表示同时发生的表演，不是镜号。按“镜号”定位分镜，结合全局事件号核对节奏。
+审核表的“拍”在每一幕重新编号，表示同时发生的表演。配套动作和心声属于同一表演，若只核对动作，另填 entry 为配套动作的条号。
 检查观众在指认与处置时能否辨认道具，留意错误的手持物、未展示的落点和切镜后状态。核对关键出口或操作位置、开合与可达性。仅有文字时写明待看图确认的条件，不声称已看图。
 检查叙事焦点是否可见、道具揭示时机、画内外轮答、停顿和表演节拍。结合当前景别、切点、时长、交付核对项判断。只提能解决具体问题的改动。不要每句一切。不要让旁白诱发开口。保持作者明确指定的拍法。缺少剧情、站位误读、特殊机位无法准确表达等问题不靠硬改景别解决，写入提醒。
 只返回 {"checks":[{"event":1,"note":"当前拍法的具体问题","fix":"解决问题的拍法或回到哪一阶段处理"}],"plan":{}}。无问题时 checks 为空数组，plan 为空对象。至多三项，event 用全局事件编号，note、fix 分别不超过120、180字。
@@ -54,13 +55,46 @@ def _text(value, limit, field, *, required=True):
     return value.strip()
 
 
+def _review_entries(refs):
+    """Present each event once while keeping both visible row addresses."""
+    entries = []
+    for ref in refs:
+        if entries and entries[-1]["事件"] == ref["事件"]:
+            action = entries.pop()
+            ref = dict(ref, 配套动作={"条":action["条"], "内容":action["内容"]})
+        entries.append(ref)
+    return entries
+
+
+class _InternalReference(ValueError):
+    pass
+
+
+_EVENT_LABEL = re.compile(r"(?:事件\s*(?:编号|序号|号)?\s*|(?<![a-z])event[_ #]*)\d+", re.I)
+
+
+def _check_feedback(note, fix, refs):
+    # Check only the syntax of internal identifiers. A literal in a line is legitimate.
+    for label in _EVENT_LABEL.findall(note + "\n" + fix):
+        if not any(label in ref["内容"] for ref in refs):
+            raise _InternalReference("只核对演出内容。动作和心声可共用一个内部编号，无需改号。"
+                                     "如有实际差异，请按幕、条和具体原话说明，去掉内部编号。")
+
+
 def _locate(row, refs, count, *, whole=False):
     number = row.get("event")
     if type(number) is not int or not (0 if whole else 1) <= number <= count:
         raise ValueError("请按当前稿的全局事件编号定位。")
-    hit = next((ref for ref in reversed(refs) if ref["事件"] == number), None)
-    return dict(event=number, location=f"第 {hit['幕']} 幕第 {hit['条']} 条" if hit else "全剧",
-                note=_text(row.get("note"), 120, "核对说明"))
+    entry = row.get("entry")
+    hit = next((ref for ref in reversed(refs) if ref["事件"] == number and
+                (entry is None or type(entry) is int and entry == ref["条"])), None)
+    if number and not hit:
+        raise ValueError("entry 必须是该表演对应的条号，未单独核对配套动作时请省略。")
+    located = dict(event=number, location=f"第 {hit['幕']} 幕第 {hit['条']} 条" if hit else "全剧",
+                   note=_text(row.get("note"), 120, "核对说明"))
+    if hit and entry is not None:
+        located["entry"] = entry
+    return located
 
 
 def _ask(system, data, parse, *, stage="review"):
@@ -164,7 +198,7 @@ def repair_actions(outline, instruction, messages=None):
     result = _ask(_ACTIONS, dict(修改要求=_text(instruction, 6000, "核对意见"), 允许操作表=allowed,
                                  作者要求=requirements, 在场与站位=original.get("scenes", []),
                                  人物=original["roles"], 全局事件=dict(enumerate(events, 1)),
-                                 幕及条目=refs), parse)
+                                 幕及条目=_review_entries(refs)), parse)
     if not result or result == original:
         raise ValueError("无法仅靠动作修订解决，已保留当前稿。可在输入框明确提出其他修改。")
     return dict(outline=result, reply=story_outline.paragraph(result))
@@ -506,6 +540,8 @@ def story(outline, messages):
                     fix = suggestion.strip()
                 if not fix:
                     story_trace.record("review", "no_suggestion", item=index, event_number=event)
+            if status in ("issue", "ask"):
+                _check_feedback(located["note"], fix, refs)
             # Suggestions are shown for approval, never spliced into locked dialogue.
             check = dict(located, turn=n, status=status, evidence=evidence, fix=fix)
             if key:
@@ -567,7 +603,7 @@ def story(outline, messages):
 
     try:
         payload = dict(作者要求=groups, 上一稿=story_outline.checked(prior) if prior else None,
-                       当前稿=current, 当前事件表=refs)
+                       当前稿=current, 当前事件表=_review_entries(refs))
         return _ask(_review_prompt(current, reading, retired, bool(moved)), payload, parse)
     except (ValueError, RuntimeError, TimeoutError) as exc:
         # These choices remain actionable even if the independent reviewer is unavailable.
@@ -617,7 +653,9 @@ def camera(board, target="", author_intent=None, slow_events=None):
             shot = rows[check["event"]-1]["shot"]
             if target and base["shots"][shot-1]["id"] != target:
                 raise ValueError("请只审核指定镜头。")
-            checks.append(dict(check, shot=shot, status="issue", fix=_text(item.get("fix"), 180, "拍法建议")))
+            fix = _text(item.get("fix"), 180, "拍法建议")
+            _check_feedback(check["note"], fix, refs)
+            checks.append(dict(check, shot=shot, status="issue", fix=fix))
         if plan:
             fallback = dict(stage="camera", checks=checks, plan={}, target=target,
                             warning="拍法未通过分镜校验，仅供参考。当前稿未变动。")
@@ -637,8 +675,11 @@ def camera(board, target="", author_intent=None, slow_events=None):
     try:
         return _ask(_CAMERA, dict(场景=base.get("setting"), 角色=base["roles"], 拍法=base["camera"],
                                   有效作者要求=intent.get("directives", []), 仅供参考的推断=intent.get("conditions", []),
-                                  分镜=shots, 全局事件=dict(enumerate(rows, 1)), 审核表=refs,
+                                  分镜=shots, 全局事件=dict(enumerate(rows, 1)), 审核表=_review_entries(refs),
                                   修改范围=target or "全剧", 核对项=risks), parse)
+    except _InternalReference:
+        return dict(stage="camera", checks=[], plan={}, target=target, timing=timing, incomplete=True,
+                    warning="助手未能定位拍法建议，已保留当前分镜。可以继续保存或应用。")
     except ValueError:
         if fallback:
             return fallback

@@ -10,6 +10,32 @@ BASE = os.environ.get("MIE_H3_LIVE_URL", "").rstrip("/")
 pytestmark = pytest.mark.skipif(not BASE, reason="requires a selected live workbench")
 
 
+@pytest.mark.parametrize("sample", ["same-1", "same-2", "same-3", "wrong-speaker"])
+def test_live_review_consistency(sample):
+    """Repeat the same thought scene, then change only the final speaker."""
+    from urllib.request import Request, urlopen
+    from test_author_review import counter_story
+
+    source = """顾客正在点餐。插队大姐挤到柜台前。
+插队大姐：两个红豆派 快点我赶时间
+服务员：不好意思 是这位女士先来的 请您排队
+插队大姐退到顾客身后。切到顾客的幻想，顾客皱眉，心想「直接全买走」。回到柜台。
+顾客：红豆派还有几个
+服务员：九十五个"""
+    board = counter_story()
+    if sample == "wrong-speaker":
+        board["events"][-1]["actor"] = "插队大姐"
+    body = dict(stage="story", outline=board, messages=[
+        dict(role="user", content=source), dict(role="assistant", outline=board)])
+    req = Request(BASE+"/api/scripts/review", data=json.dumps(body).encode(),
+                  headers={"Content-Type":"application/json"})
+    with urlopen(req, timeout=300) as response:
+        review = json.load(response)
+    assert review["stage"] == "story" and not review.get("incomplete") and review["checks"]
+    findings = [(c["location"], c["status"]) for c in review["checks"] if c["status"] in ("issue", "ask")]
+    assert findings == ([("第 3 幕第 2 条", "issue")] if sample == "wrong-speaker" else [])
+
+
 @pytest.mark.parametrize("case", ["red-bean-image", "breakfast", "unnamed-pair", "voiceover", "locations", "same-line", "silent", "english"])
 def test_author_from_empty_browser(case):
     from playwright.sync_api import sync_playwright

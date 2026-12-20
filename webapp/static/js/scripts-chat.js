@@ -180,7 +180,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
       } finally { this.busy = ""; }
     },
     reviewPending: null,
-    reviewTask: null,
+    reviewSequence: 0,
     get versions() {
       const turns = this.draft ? this.turns.slice(0, this.discussionStart) : this.turns;
       return turns.flatMap((turn,i) => turn.role === "assistant" && !turn.legacyReading
@@ -283,15 +283,39 @@ function scriptConversation(looks = {}, allowReplay = false) {
       return report?.stage === "camera" && report.target !== this.target ? null : report;
     },
     get reviewIssues() {
-      return (this.authorReview?.checks || []).filter(c => ["issue", "ask"].includes(c.status));
+      const issues = (this.authorReview?.checks || []).filter(c => ["issue", "ask"].includes(c.status));
+      const o = this.displayOutline;
+      // A line with nothing to pronounce needs an author choice even before the review arrives.
+      if (!this.draft && o?.events?.some(unpronounceableDialogue)) {
+        for (const block of sceneTimeline(o.events, o.setting, o.scenes, o.roles, o)) {
+          for (const row of block.events) {
+            if (!unpronounceableDialogue(row) || issues.some(c => c.marks && c.event === row.sourceIndex)) continue;
+            issues.push({status:"ask", marks:true, event:row.sourceIndex, actor:row.actor, source:row.text,
+              location:"第 "+block.act+" 幕第 "+row.number+" 条",
+              note:row.actor+"的「"+row.text+"」只演反应，还是要说出一句话？"});
+          }
+        }
+      }
+      return issues;
+    },
+    locateReview(issue) {
+      const panel = this.draft ? this.$refs.chatPreview : this.$refs.currentStory;
+      if (!panel || !Number.isInteger(issue.event) || issue.event < 1) return;
+      const rows = panel.querySelectorAll('[data-source-index="'+issue.event+'"]');
+      const target = Array.from(rows).find(r => r.dataset.entry === String(issue.entry)) || rows[rows.length-1];
+      if (!target) return;
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:"center", inline:"nearest"});
+      for (const row of rows)
+        row.animate([{backgroundColor:"rgba(139,204,82,.28)",offset:0.65},{backgroundColor:"transparent"}], 2400);
     },
     get reviewStatus() {
-      if (this.authorReview?.error || this.authorReview?.incomplete && !this.reviewIssues.length) return "";
       const issues = this.reviewIssues;
+      if (!issues.length && (this.authorReview?.error || this.authorReview?.incomplete || !this.authorReview)) return "";
       if (this.draft) return issues.length ? "有 " + issues.length + " 条拍法建议，可按需采纳。" : "当前拍法可以继续。";
-      const errors = issues.filter(i => i.status === "issue").length;
-      if (errors) return "发现 " + errors + " 处问题" + (issues.length > errors ? "，另有 " + (issues.length-errors) + " 处需要确认" : "");
-      if (issues.length) return "有 " + issues.length + " 处需要确认";
+      if (issues.some(i => i.marks)) return "有台词只有标点，请先选演法。";
+      if (issues.some(i => i.status === "issue" && i.source)) return "说话人与原文不一致，请核对。";
+      if (issues.length) return "有 " + issues.length + " 处供核对，可按当前剧情继续。";
       return "剧情核对通过。";
     },
     lineEdit: null,
@@ -366,15 +390,12 @@ function scriptConversation(looks = {}, allowReplay = false) {
       const history = this.turns.length > limit ? [...this.turns.slice(0, 2), ...this.turns.slice(2 - limit)] : this.turns;
       return history.map(({authorReview, material, ...turn}) => turn);
     },
-    reviewStoryOrBoard() {
-      this.reviewTask = this.runReview();
-      return this.reviewTask;
-    },
-    async runReview() {
+    async reviewStoryOrBoard() {
       const item = this.reviewItem;
       if (!item || (!item.json && !item.outline)) return;
+      const seq = ++this.reviewSequence;
       this.reviewPending = item;
-      const current = () => this.reviewPending === item && this.reviewItem === item;
+      const current = () => seq === this.reviewSequence && this.reviewPending === item && this.reviewItem === item;
       try {
         const result = await api.post("/api/scripts/review", item.json
           ? this.cameraRequest(item, this.target)
@@ -390,7 +411,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
         if (current()) item.authorReview = {error: error.message, trace_id:error.traceId};
       } finally {
         if (current()) this.stashChat();
-        if (this.reviewPending === item) {
+        if (seq === this.reviewSequence && this.reviewPending === item) {
           this.reviewPending = null;
           if (this.turns.length > this.discussionStart) this.scrollChat();
         }
@@ -975,8 +996,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
       return !!this.parked && this.parked.basis === this.storyKey;
     },
     get storyPending() {
-      return !!(this.busy || this.storyProposal || this.message.trim() || this.attachment ||
-        (this.reviewPending && this.reviewPending === this.reviewItem));
+      return !!(this.busy || this.storyProposal || this.message.trim() || this.attachment);
     },
     get defaultTitle() {
       return this.series ? "独立短片 " + (this.series.index + 1) : "对话草稿";
@@ -1060,17 +1080,8 @@ function scriptConversation(looks = {}, allowReplay = false) {
           return;
         }
       }
-      if (this.reviewPending === result) await this.reviewTask;
-      if (!result.authorReview || result.authorReview.target) {
-        this.busy = "正在核对分镜…";
-        try {
-          result.authorReview = await api.post("/api/scripts/review", {...this.cameraRequest(result, ""), json});
-        } catch (error) {
-          result.authorReview = {error:error.message, trace_id:error.traceId};
-        }
-        this.stashChat();
-        this.busy = "正在保存剧本…";
-      }
+      // Persist only an available whole-board review. Saving never waits for an advisory model.
+      this.busy = "正在保存剧本…";
       const confirmed = (result.author_intent || this.activeVersion?.outline?.intent)?.directives || [];
       const note = ["从对话起草", ...confirmed.filter(d=>d.confirmation).map(d=>d.evidence)].join("\n");
       const response = await this.persistScript(json, note, true, this.chatOrigin || null, this.authoringRecord(result));

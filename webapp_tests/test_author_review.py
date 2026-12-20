@@ -206,6 +206,81 @@ def test_camera_rejects_out_of_scope_and_unusable_plans(monkeypatch, plan):
     assert board == phone_call()
 
 
+def counter_story():
+    story = dict(roles=[dict(name=n) for n in ("顾客", "插队大姐", "服务员")], setting="点餐柜台",
+                 events=[dict(actor=actor, type=kind, text=text) for actor,kind,text in [
+                     ("顾客", "action", "安静排在点餐柜台前，视线朝向柜台内的红豆派"),
+                     ("插队大姐", "action", "突然从顾客身后窜到前面，探身越过顾客挤向点餐位置"),
+                     ("顾客", "action", "身体重心一顿，点单的手从柜台前收回"),
+                     ("插队大姐", "dialogue", "两个红豆派 快点我赶时间"),
+                     ("服务员", "dialogue", "不好意思 是这位女士先来的 请您排队"),
+                     ("插队大姐", "action", "肩膀后缩，撇着嘴，不情愿地退到顾客身后"),
+                     ("顾客", "thought", "直接全买走"),
+                     ("顾客", "dialogue", "红豆派还有几个"),
+                     ("服务员", "dialogue", "九十五个")]])
+    story["events"][6]["staging"] = dict(
+        mode="fantasy", place="红豆派穹顶", scene="红豆派铺满托盘", scene_en="Trays of red bean pies.",
+        performance="下颌绷紧，眉头压低，目光直直望向前方。", performance_en="Character 1 clenches her jaw.",
+        resume="回到点餐柜台", resume_en="Back at the counter.")
+    return story
+
+
+def test_one_thought_can_occupy_two_visible_rows_without_renumbering(monkeypatch):
+    current = counter_story()
+    history = [dict(role="user", content="顾客心想直接全买走"), dict(role="assistant", outline=current)]
+    bad = dict(turn=1, event=7, evidence="直接全买走", status="issue",
+               note="第2幕条1与条2均标为事件7，导致事件序号重复；条2应承接为下一事件，后续序号也应顺延。",
+               fix="将第2幕条2标为事件8，并将后续事件号依次顺延为9—12；剧情内容和先后不变。")
+    good = dict(turn=1, event=7, evidence="直接全买走", status="ok", note="顾客的心声已保留。")
+    seen = responses(monkeypatch, dict(checks=[bad]), dict(checks=[good]))
+    result = review.story(current, history)
+    rows = seen[0]["当前事件表"]
+    assert [r["事件"] for r in rows] == list(range(1, 10))
+    assert rows[6]["配套动作"] == {"条":1, "内容":current["events"][6]["staging"]["performance"]}
+    assert rows[6]["幕"] == rows[6]["条"] == 2 and rows[6]["内容"] == "直接全买走"
+    assert len(seen) == 2 and result["checks"][0]["status"] == "ok"
+    assert result["checks"][0]["location"] == "第 2 幕第 2 条"
+    assert current == counter_story()
+
+
+def test_unusable_review_is_not_presented_as_failure_or_success(client, monkeypatch):
+    current = counter_story()
+    history = [dict(role="user", content="顾客压着火"), dict(role="assistant", outline=current)]
+    finding = dict(turn=1, event=7, evidence="压着火", status="issue", note="表情不符", fix="调整 event_007")
+    seen = responses(monkeypatch, dict(checks=[finding]))
+    response = client.post("/api/scripts/review", json=dict(stage="story", messages=history, outline=current))
+    assert response.status_code == 200 and response.json["incomplete"] and response.json["checks"] == []
+    assert len(seen) == 3
+    real = dict(finding, entry=1, fix="顾客收紧下颌，压住火气。")
+    responses(monkeypatch, dict(checks=[real]))
+    check = review.story(current, history)["checks"][0]
+    assert check["status"] == "issue" and check["location"] == "第 2 幕第 1 条"
+
+
+def test_camera_uses_one_row_per_performance_and_retries_internal_ids(monkeypatch):
+    from test_story_cases import load_board
+    invalid = dict(event=8, note="请看event_008", fix="切近景")
+    valid = dict(event=8, entry=1, note="顾客皱眉时可以拉近", fix="切近景")
+    seen = responses(monkeypatch, dict(checks=[invalid]), dict(checks=[valid]))
+    result = review.camera(load_board("counter"))
+    assert len(seen) == 2
+    assert len(seen[0]["审核表"]) == len(seen[0]["全局事件"]) == 14
+    assert result["checks"][0]["location"] == "第 2 幕第 1 条"
+    assert result["checks"][0]["shot"] == 2
+    responses(monkeypatch, dict(checks=[invalid]))
+    result = review.camera(load_board("counter"))
+    assert result["incomplete"] and not result["checks"] and not result["plan"]
+
+
+def test_a_literal_in_a_script_is_not_an_internal_label(monkeypatch):
+    current = story()
+    current["events"][1]["text"] = "还有事件7的记录吗？"
+    history = [dict(role="user", content="问起档案"), dict(role="assistant", outline=current)]
+    issue = dict(turn=1, evidence="问起档案", event=2, status="ask", note="「事件7」指的是哪份档案？")
+    seen = responses(monkeypatch, dict(checks=[issue]))
+    assert review.story(current, history)["checks"][0]["status"] == "ask" and len(seen) == 1
+
+
 def moved_action():
     old = story()
     current = deepcopy(old)
