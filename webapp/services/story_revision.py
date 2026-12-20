@@ -430,8 +430,12 @@ def revise(base, discussion):
             context["默认拍法"] = board["camera"]
             context["当前要执行的作者要求"] = latest
             context["规则"] = "原稿已经包含上次采纳或预览的调整。只改本轮新增要求。仅调整停顿时只交 timing，seconds 是新的镜头总时长。"
+            shot_starts = {}
+            for number, row in enumerate(rows, 1):
+                shot_starts.setdefault(row["shot"], number)
             context["分镜"] = [
-                dict(镜号=i, 秒数=round(s["duration_seconds"], 2), 可修改=not target or target == s["id"],
+                dict(镜号=i, 起始事件=shot_starts[i], 秒数=round(s["duration_seconds"], 2),
+                     可修改=not target or target == s["id"],
                      与上一镜的连接=s.get("connection"))
                 for i, s in enumerate(board["shots"], 1)
             ]
@@ -452,7 +456,7 @@ def revise(base, discussion):
                     if layout[0]["event_locations"] == board.get("event_locations") and layout[0]["shots"] == board["shots"]:
                         raise ValueError("这些分屏安排与当前稿相同。若只调整时长，请仅提交 timing。")
                     return layout
-                return director.apply(board, plan, target)
+                return director.apply_suggestion(board, plan, target)
 
             asset = outline._ask(autodraft._connector(), director.SYSTEM,
                                  json.dumps(context, ensure_ascii=False), read_camera)

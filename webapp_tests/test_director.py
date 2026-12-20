@@ -100,6 +100,70 @@ def test_locked_model_retry_never_regenerates_even_with_string_consent(monkeypat
     assert result["camera"]["movement"] == "gentle_follow"
 
 
+@pytest.mark.parametrize("starts", [None, [1, 2, 3, 5, 6]])
+def test_discussed_speaker_cuts_stay_inside_one_shot(monkeypatch, starts):
+    base = board(["人物A：我不要了。", "人物B：已经在做了。", "人物A：好吧。",
+                  "人物A：换个菜。", "人物B：好。", "人物A：那我不要了。"])
+    base["target_duration_seconds"] = base["shots"][0]["duration_seconds"] = 311 / 24
+    base["timing_mode"] = "net_v1"
+    base = contract.validate_v2(base)
+    plan = {"cuts": [{"event": i, "framing": "medium_close_up"} for i in [1, 2, 3, 5, 6]]}
+    if starts:
+        plan["starts"] = starts
+        plan["camera"] = {"framing": plan["cuts"].pop(0)["framing"]}
+    calls = []
+    class Connector:
+        def invoke(self, messages, **kwargs):
+            calls.append(messages)
+            return json.dumps(plan)
+    monkeypatch.setattr(autodraft, "_connector", Connector)
+    result = story_revision.revise(base, {"turns": [
+        {"role": "user", "content": "人说话时切向说话人"},
+        {"role": "assistant", "content": "同场交替中近景，第三、四句保持同一个人。"}]})["json"]
+    assert len(calls) == 1
+    assert _story(result) == _story(base)
+    assert len(result["shots"]) == 1 and result["shots"][0]["duration_seconds"] == 311 / 24
+    assert result["camera"]["framing"] == "medium_close_up"
+    assert [c["before_event"] for c in result["shots"][0]["camera_cuts"]] == [
+        "event_002", "event_003", "event_005", "event_006"]
+    draft = script_application.describe(result)
+    script_application._fill(draft, {}, {})
+    shots = compile_application(script_application.handoff(draft)).plan["shots"]
+    assert len(shots) == 1
+    prompt = "\n".join(shots[0]["prompt"])
+    assert prompt.count("[Shot ") == 5
+    for n, actor in enumerate([1, 2, 1, 2, 1], 1):
+        assert f"[Shot {n}] medium close up of Character {actor}," in prompt
+
+
+def test_director_keeps_real_splits_and_rejects_ambiguous_openings():
+    base = contract.validate_v2(board([a,b,c,d]))
+    cuts = [{"event": 2, "framing": "close_up"}]
+    result = director.apply_suggestion(base, {"starts": [1, 3], "cuts": cuts})
+    assert [len(s["events"]) for s in result["shots"]] == [2, 2]
+    assert result["shots"][0]["camera_cuts"][0]["before_event"] == "event_002"
+    with pytest.raises(ValueError, match="同时"):
+        director.apply_suggestion(base, {"starts": [1, 2], "cuts": cuts,
+                                        "timing": [{"shot": 2, "seconds": 6}]})
+    with pytest.raises(ValueError, match="开场景别不一致"):
+        director.apply_suggestion(base, {"camera": {"framing": "wide_shot"},
+                                        "cuts": [{"event": 1, "framing": "close_up"}]})
+    with pytest.raises(ValueError):
+        director.apply_suggestion(result, {"cuts": [{"event": 3, "framing": "close_up"}]}, "scene_02")
+
+
+def test_offscreen_dialogue_never_becomes_a_close_up_subject():
+    base = deepcopy(board([a,b,c,d]))
+    base["roles"][1].update(presence="off_screen", initially_visible=False, position="none")
+    base["execution"]["visible_state"] = "Character 1 sits on a sofa."
+    base = contract.validate_v2(base)
+    result = director.apply_suggestion(base, {"cuts": [{"event": 2, "framing": "close_up"}]})
+    draft = script_application.describe(result)
+    script_application._fill(draft, {}, {})
+    shot, = compile_application(script_application.handoff(draft)).plan["shots"]
+    assert "[Shot 2] close up," in "\n".join(shot["prompt"])
+
+
 def test_story_request_prompts_unlock_in_one_call(monkeypatch):
     calls = []
     class Connector:

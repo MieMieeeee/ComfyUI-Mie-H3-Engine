@@ -293,6 +293,10 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
                 n += 1
                 framing, movement, view = staging.opening(camera, scene)
                 framing = cuts.get(boundary, framing).replace("_", " ")
+                if (cuts and framing in ("medium close up", "close up")
+                        and event["type"] == "dialogue" and who in subjects
+                        and speech_mode(event, roles[who], visible_at_line[eid], script) == "onscreen"):
+                    framing += f" of {subjects[who]}"
                 movement = movement.replace("_", " ")
                 view = view.replace("_", " ")
                 prompt.append(f"[Shot {n}] {framing}, {movement} camera, {view} viewpoint.")

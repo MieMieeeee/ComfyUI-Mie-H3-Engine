@@ -8,7 +8,7 @@ from tela_production.preflight import estimate as review_estimate
 
 CONNECTION_RULES = """
 分镜连接规则：首镜直接开场。同一场景的连续表演优先完整保留，尤其是画外提问与画内回答。轮流说话、换语言、切景别都不要求另起采样段。
-同场只换景别用 camera_cuts。同场多个分镜默认省略 connection，应用阶段会在时长允许时合并采样。不要按固定秒数、台词数或发言人机械拆段。
+同场只换景别或切向说话人，用镜内切点。同场多个分镜默认省略 connection，应用阶段会在时长允许时合并采样。不要按固定秒数、台词数或发言人机械拆段。
 时长应容纳原话、动作和已声明的停顿。末字接近片尾但发音完整、听感自然即可，不强加片尾留白，不凭感叹号推断喊叫或延时。
 必须拆段时，优先选自然停顿，保留完整节拍和问答，避免让很短的画外追问单独带着最后一句回答起段。
 只在确实需要独立采样的边界指定 connection。只和紧邻的上一镜比较，分别判断画面动作是否接着演、原声是否需要跨过切点。
@@ -56,6 +56,7 @@ SYSTEM = """你负责已确认剧本的分镜。剧情已锁定，人物、实�
 camera 是所有镜头的默认拍法。景别 two_shot 双人景、medium_shot 中景、medium_close_up 中近景、close_up 特写、wide_shot 远景。
 运镜 locked 固定、gentle_follow 轻跟随。视角 observer 旁观、first_person 第一人称。指定单镜时不能改变其他镜头。
 cuts 用原稿的全局事件号（整数），在该条之前切景别，移除用 framing:null。镜内切换从本镜第二条起，首条沿用默认拍法。
+同场跟随说话人时，开场景别填 camera.framing，换人时在对应画内对白前用 cuts 切中近景或特写。同一人连说保持镜头，不填 starts。切点不能同时是新镜起点。
 timing 用镜号（整数），秒数为该镜总时长，给已有表演留时间。不要增加动作来表达停顿。未要求改时长时省略 timing。
 用户明确要求拆分或合并分镜时，另给 starts 数组，列出全剧新镜头起始事件号，首项 1，严格递增。
 仅全剧范围可重分镜，不能合并不同地点。timing 此时用新镜号。没有要求重分镜就省略 starts。
@@ -110,6 +111,36 @@ def _regroup(board, events, starts, boundaries):
     board["shots"] = shots
 
 
+def apply_suggestion(base, plan, target=""):
+    """Resolve duplicate opening/cut instructions only for one continuous shot."""
+    from webapp.services.script_application import _locations
+
+    shots = base["shots"]
+    if (len(shots) != 1 or not isinstance(plan, dict) or not plan.get("cuts")
+            or not isinstance(plan.get("camera", {}), dict)):
+        return apply(base, plan, target)
+
+    events = shots[0]["events"]
+    entries = dict(_entries(plan["cuts"], "event", "framing", range(1, len(events)+1)))
+    starts = plan.get("starts", [1])
+    places = {(p.get("kind"), p["name"], p.get("id")) for _, _, p, _, _ in _locations(base)}
+    if len(places) != 1:
+        return apply(base, plan, target)
+    # A model may express every internal cut twice. Keep the original timing
+    # only when there are no independent shot edits or changes of location.
+    if (isinstance(starts, list) and len(starts) > 1 and all(type(i) is int for i in starts)
+            and starts == [1] + sorted(i for i, v in entries.items() if i > 1 and v is not None)
+            and not plan.get("timing") and not plan.get("connections")):
+        plan = {k: v for k, v in plan.items() if k != "starts"}
+    if entries.get(1) is not None and plan.get("starts", [1]) == [1]:
+        camera = plan.get("camera", {})
+        if camera.get("framing", entries[1]) != entries[1]:
+            raise ValueError("开场景别不一致，请只用 camera.framing 指定开场景别。")
+        plan = dict(plan, camera={**camera, "framing": entries[1]},
+                    cuts=[c for c in plan["cuts"] if c["event"] != 1])
+    return apply(base, plan, target)
+
+
 def apply(base, plan, target=""):
     """Only copy events from the validated source. Never consume model-authored events."""
     from webapp.services.script_application import _locations
@@ -159,7 +190,9 @@ def apply(base, plan, target=""):
             raise ValueError("请指定支持的景别。")
     for shot in shots:
         if shot["events"][0]["id"] in cuts:
-            raise ValueError("镜头首条沿用默认拍法。请从第二条起切换景别，或先移除原切点。")
+            first = events.index(shot["events"][0]) + 1
+            raise ValueError(f"第 {first} 条同时是分镜开场和镜内切点。只切景别时请保留切点，取消在这里拆镜。"
+                             "确需拆镜时请移除该条切点。")
         values = [dict(before_event=e["id"], framing=cuts[e["id"]])
                   for e in shot["events"] if e["id"] in cuts]
         if values or "camera_cuts" in shot:
