@@ -758,6 +758,9 @@ def create_app() -> Flask:
         except intake.IntakeError as exc:
             story_trace.record("chat", "error", exc=exc)
             return jsonify({"error": str(exc)}), exc.status
+        except autodraft.ModelReplyError as exc:
+            story_trace.record("chat", "error", exc=exc)
+            return jsonify(error="助手没能整理好这次回复。原有内容和输入已保留，请重试。"), 400
         except Exception as exc:  # connector failure is shown next to the composer
             story_trace.record("chat", "error", exc=exc)
             return jsonify({"error": str(exc)}), 400

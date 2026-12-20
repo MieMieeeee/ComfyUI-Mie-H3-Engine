@@ -38,7 +38,7 @@ def test_replay_does_not_require_a_live_model(client, monkeypatch, tmp_path, cap
     raw = dict(lines=[cue], directives=[], question="")
     turn = dict(role="user", content=text, reading=material.merge(raw, [text]), api_key="private-api-key")
     place = dict(name="店内", en="Shop", blocking={"客人":"门口"})
-    replies = iter([dict(roles=[dict(name="客人")], setting="店内", scenes=[place]),
+    replies = iter([None, dict(roles=[dict(name="客人")], setting="店内", scenes=[place]),
                     dict(changes=[]), dict(events=[dict(actor="客人", type="dialogue", text=cue["text"])]),
                     dict(issue="")])
 
@@ -53,6 +53,8 @@ def test_replay_does_not_require_a_live_model(client, monkeypatch, tmp_path, cap
     entry, = records(tmp_path)
     assert entry["result"]["outline"] == r.json["outline"]
     assert entry["request"]["messages"][-1]["content"] == text
+    assert entry["answers"][0] == {"stage":"cast", "attempt":1, "data":None}
+    assert any("回复格式无效" in line for line in replay.timeline(entry))
     assert [step["stage"] for step in entry["answers"]].count("events") == 2
     assert any(step["event"] == "retry" for step in entry["steps"])
     assert "private-api-key" not in str(entry)
@@ -103,6 +105,58 @@ def test_counter_audit_repair_instructions_stay_in_replay(client, monkeypatch, t
     assert [a["data"]["issue"] for a in entry["answers"] if a["stage"] == "audit"] == [issue, issue]
     assert playback.verify(entry)
     assert "事件8" not in str(result.json)
+
+
+def test_revise_uses_the_validated_opening_instead_of_the_initial_cast(client, monkeypatch, tmp_path):
+    from webapp.services import material
+    text = "大姐窜到我前面。服务员：九十五个。我转头对大姐说：听见没有还有这么多急什么"
+    cues = [dict(speaker="服务员", text="九十五个"), dict(speaker="叙述者", text="听见没有还有这么多急什么")]
+    turn = dict(role="user", content=text, reading=material.merge(dict(lines=cues, directives=[], question=""), [text]))
+    place = dict(name="餐厅点餐区", en="Restaurant counter", blocking={"叙述者":"柜台前，服务员在柜台里"})
+    opening = {"叙述者":"柜台前", "服务员":"柜台后"}
+    cast = dict(roles=[dict(name=n, presence="on_screen") for n in ["叙述者","大姐","服务员"]],
+                setting=place["name"], scenes=[place])
+    events = [dict(actor="大姐", type="action", text="窜到叙述者前面"),
+              dict(actor="服务员", type="dialogue", text=cues[0]["text"]),
+              dict(actor="叙述者", type="action", text="转头直视大姐"),
+              dict(actor="叙述者", type="dialogue", text=cues[1]["text"])]
+    fixed = events[:2] + [dict(events[2], text="转过身看向大姐后停住"), events[3]]
+    replies = iter([cast, dict(events=events), dict(positions={place["name"]:dict(blocking=opening)}),
+                    dict(issue="重复回头"), dict(events=fixed), dict(issue="")])
+
+    class Model:
+        def invoke(self, *args, **kwargs):
+            return json.dumps(next(replies))
+
+    monkeypatch.setattr(autodraft, "_connector", Model)
+    result = client.post("/api/scripts/chat", json=dict(replay_id=SESSION, mode="synopsis", messages=[turn]))
+    assert result.status_code == 200, result.json
+    outline = result.json["outline"]
+    assert outline["scenes"][0]["blocking"] == opening
+    assert outline["events"][0]["type"] == "enter"
+    assert outline["events"][2] == fixed[2]
+    entry, = records(tmp_path)
+    assert [a["stage"] for a in entry["answers"]].count("positions") == 1
+    assert playback.verify(entry)
+
+
+def test_malformed_model_output_never_shows_json_or_the_model_text(client, monkeypatch, tmp_path):
+    from webapp.services import material
+    text = "顾客：红豆派还有几个"
+    reading = material.merge(dict(lines=[dict(speaker="顾客", text="红豆派还有几个")], directives=[], question=""), [text])
+    class Model:
+        def invoke(self, *args, **kwargs):
+            return '{"private-output":1,}'
+
+    monkeypatch.setattr(autodraft, "_connector", Model)
+    result = client.post("/api/scripts/chat", json=dict(replay_id=SESSION, mode="synopsis",
+                         messages=[dict(role="user", content=text, reading=reading)]))
+    assert result.status_code == 400 and result.headers["X-Story-Trace"]
+    assert "重试" in result.json["error"]
+    assert all(t not in result.json["error"] for t in ("JSON", "column", "private-output"))
+    entry, = records(tmp_path)
+    assert "private-output" not in str(entry)
+    assert any(step["detail"].get("json_column") == 21 for step in entry["steps"])
 
 
 def test_case_only_pairs_rejected_review_with_same_request(tmp_path, monkeypatch):

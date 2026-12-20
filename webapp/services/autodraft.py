@@ -1027,6 +1027,10 @@ _EXECUTION_SYSTEM = (
 )
 
 
+class ModelReplyError(ValueError):
+    """The connector returned no usable JSON object, independent of the author's input."""
+
+
 def _json_object(text: str) -> dict:
     """The JSON object in a model reply, fences and all."""
     body = str(text or "").strip()
@@ -1037,13 +1041,13 @@ def _json_object(text: str) -> dict:
     body = body.strip()
     start, end = body.find("{"), body.rfind("}")
     if start < 0 or end <= start:
-        raise ValueError("模型没有返回 JSON：%s" % body[:120])
+        raise ModelReplyError("模型没有返回 JSON 对象。")
     try:
         payload = json.loads(body[start:end + 1])
     except ValueError as exc:
-        raise ValueError("模型返回的 JSON 解析不了：%s" % exc) from exc
+        raise ModelReplyError("模型返回的 JSON 解析不了：%s" % exc) from exc
     if not isinstance(payload, dict):
-        raise ValueError("模型返回的不是一个 JSON 对象")
+        raise ModelReplyError("模型返回的不是一个 JSON 对象")
     return payload
 
 

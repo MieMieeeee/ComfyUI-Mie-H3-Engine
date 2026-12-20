@@ -4,7 +4,7 @@ import json
 import re
 from copy import deepcopy
 
-from webapp.services.autodraft import _json_object
+from webapp.services.autodraft import ModelReplyError, _json_object
 from webapp.services import performance as acting
 from webapp.services import material as intent
 from webapp.services import story_replay, story_trace
@@ -99,14 +99,25 @@ _EDIT_EVENTS += """
 修改幻想布景或幻想动作时，在 restage 数组列出需要重新设计画面的旧 thought 编号。只改台词且未要求改演法时无需 restage。"""
 
 
+def _recorded_object(raw, stage, attempt):
+    try:
+        data = _json_object(raw)
+    except ModelReplyError:
+        # Reserve this call in the replay so later replies aren't consumed out of order.
+        # A successful reply is always an object. Never store malformed provider text.
+        story_replay.answer(stage, attempt, None)
+        raise
+    story_replay.answer(stage, attempt, data)
+    return data
+
+
 def _ask(connector, system, content, parse, *, stage="review", temperature=None, attempts=3):
     messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
     for attempt in range(1, attempts+1):
         story_trace.record(stage, attempt=attempt, limit=attempts)
         raw = connector.invoke(messages, max_tokens=2600, **({"temperature":temperature} if temperature is not None else {}))
         try:
-            data = _json_object(raw)
-            story_replay.answer(stage, attempt, data)
+            data = _recorded_object(raw, stage, attempt)
             counts = {key:len(data[key]) for key in ("events","roles","scenes","positions","changes")
                       if isinstance(data.get(key), (dict,list))}
             story_trace.record(stage, "reply", attempt=attempt, chars=len(str(raw)), **counts)
@@ -1074,12 +1085,41 @@ def understand(connector, turns, image=None):
     return dict(material=reading,image_text=source)
 
 
-def _repair_cue_english(connector, rows, roles):
-    """Translate only broken English cue fields. Never pass dialogue to the repair call."""
+def _repair_delivery(connector, rows, indices):
+    """Keep a valid edit even if an optional, newly proposed vocal cue is unusable."""
     from mie_craft.script.contract import speech_cues
-    fields = []
+
+    def parse(data):
+        values = data.get("deliveries")
+        if not isinstance(values, list) or len(values) != len(indices):
+            raise ValueError("每条语气说明需要一个中英文短语对。")
+        return [speech_cues({"type": rows[i]["type"], "delivery": cue})["delivery"]
+                for i, cue in zip(indices, values)]
+
+    phrases = [rows[i]["delivery"] for i in indices]
+    try:
+        cues = _ask(connector, '只修正给定的语气短语，保持情绪变化。只写发声时听得出的语气，'
+                    '不写动作、先后顺序或台词。依次返回 {"deliveries":[{"text":"中文短语","en":"English phrase"}]}。',
+                    json.dumps(phrases, ensure_ascii=False), parse, stage="delivery", attempts=1, temperature=.1)
+    except (ValueError, RuntimeError, TimeoutError, OSError) as exc:
+        story_trace.record("delivery", "ignored", exc=exc, items=[i + 1 for i in indices])
+        cues = [None] * len(indices)
+    fixed = list(rows)
+    for i, cue in zip(indices, cues):
+        fixed[i] = dict(rows[i])
+        if cue is None:
+            fixed[i].pop("delivery")
+        else:
+            fixed[i]["delivery"] = cue
+    return fixed
+
+
+def _repair_cue_english(connector, rows, roles):
+    """Repair just the broken cue fields. Never pass dialogue to the repair call."""
+    from mie_craft.script.contract import speech_cues
+    fields, deliveries = [], []
     for n, row in enumerate(rows):
-        if not isinstance(row, dict) or row.get("type") not in ("dialogue", "thought"):
+        if not isinstance(row, dict) or "keep" in row or row.get("type") not in ("dialogue", "thought"):
             continue
         for kind in ("delivery", "during"):
             cue = row.get(kind)
@@ -1090,6 +1130,10 @@ def _repair_cue_english(connector, rows, roles):
             except ValueError as exc:
                 if cue.keys() == {"text"} or str(exc).startswith(kind + ".en "):
                     fields.append((n, kind, cue["text"]))
+                elif kind == "delivery" and cue.keys() == {"text", "en"}:
+                    deliveries.append(n)
+    if deliveries:
+        rows = _repair_delivery(connector, rows, deliveries)
     if not fields:
         return rows
 
@@ -1228,10 +1272,11 @@ def write(connector, turns, image=None):
         # A free-form description may carry additional author instructions.
         return scenes[0]["name"] if setting.strip() == declarations[0]["name"] else setting
 
-    def read_events(data):
+    def read_events(data, *, opening=None):
         nonlocal scenes, position_notice, cue_repair_attempted
-        # Each attempt starts from the cast proposal, including after a rejected audit edit.
-        scenes = deepcopy(declarations)
+        # Ordinary retries start fresh. A targeted audit repair edits an already
+        # staged draft. Recheck its opening against the new events on a private copy.
+        scenes = deepcopy(opening if opening is not None else declarations)
         position_notice = ""
         review = ""
         changes = data.get("changes")
@@ -1528,14 +1573,14 @@ def write(connector, turns, image=None):
         # One content correction. Invalid or disputed rewrites never replace the readable draft.
         original_scenes, original_notice = deepcopy(scenes), position_notice
         try:
-            revision = {"任务":"只修复场记发现的问题，保持其余事件和原话。", "原始资料":context,
+            revision = {"任务":"只修复场记发现的问题，保持其余事件和原话。",
+                        "原始资料":dict(context, 场景声明=original_scenes, 人物表=draft[0]),
                         "初稿":draft[1], "cut_before":draft[-2], "问题":draft[-1]}
             story_trace.record("revise")
             raw = connector.invoke([dict(role="system",content=instructions),
                                     dict(role="user",content=json.dumps(revision,ensure_ascii=False))],max_tokens=2600)
-            revision_data = _json_object(raw)
-            story_replay.answer("revise", 1, revision_data)
-            candidate = read_events(revision_data)
+            revision_data = _recorded_object(raw, "revise", 1)
+            candidate = read_events(revision_data, opening=original_scenes)
             if not candidate[-1]:
                 draft = candidate
             else:

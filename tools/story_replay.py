@@ -167,6 +167,9 @@ def timeline(item):
                     yield f"{sign} {line.get('id')} {line.get('speaker')} {line.get('text')}"
     for answer in item["answers"]:
         stage, data = answer["stage"], answer["data"]
+        if data is None:
+            yield f"助手回复格式无效 {stage} #{answer['attempt']}"
+            continue
         if stage == "understand" and "line_edit" in data:
             yield f"助手定位 #{answer['attempt']}  {data['line_edit']}"
         if stage in ("events", "revise") and "changes" in data:

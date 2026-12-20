@@ -44,6 +44,9 @@ def _failure(exc):
         code = tb.tb_frame.f_code
         where = f"{Path(code.co_filename).name}:{tb.tb_lineno}:{code.co_name}"
     facts = {"error": type(exc).__name__, "site": where}
+    cause = exc.__cause__
+    if isinstance(cause, json.JSONDecodeError):
+        facts.update(json_line=cause.lineno, json_column=cause.colno, json_offset=cause.pos)
     # Only literal validation messages from our own code are safe to keep.
     # Interpolated errors can contain verbatim excerpts from the author's input.
     if tb and isinstance(exc, ValueError) and str(exc) in code.co_consts and (

@@ -486,7 +486,8 @@ def test_direct_attribution_errors_still_rejected():
         )
 
 
-@pytest.mark.parametrize("place", ["implicit", "named", "extra", "invalid-stage", "unstaged", "restage"])
+@pytest.mark.parametrize("place", ["implicit", "named", "extra", "invalid-stage", "unstaged", "restage",
+                                    "repair-tone", "fallback-tone"])
 def test_insert_return_to_fantasy_does_not_need_an_extra_real_visit(client, monkeypatch, place):
     from test_author_review import counter_story
     from webapp.services import intake
@@ -499,9 +500,16 @@ def test_insert_return_to_fantasy_does_not_need_an_extra_real_visit(client, monk
     old["events"][6]["staging"]["blocking"] = {"顾客":"独自正面居中"}
     line = "啊，还有这么多，怎么办？哈~！有了"
     request = "在第3幕第3条之前加一个场景：切回到场景2，顾客内心独白：" + line
+    if place.endswith("-tone"):
+        line = "啊，这么多啊，怎么办？哈~！有了"
+        request = "在第3幕第3条前面加一个场景，切回场景2，顾客内心独白：" + line
     reading = dict(lines=[], directives=[dict(id="d1", kind="cut", evidence="切回到场景2")])
     stage = dict(old["events"][6]["staging"], performance="扫视托盘", performance_en="Character 1 scans the trays.")
     thought = dict(actor="顾客", type="thought", text=line, staging=stage)
+    tone = dict(text="惊讶慌张，转为恍然大悟", en="startled and flustered, brightening in realization")
+    if place.endswith("-tone"):
+        thought["delivery"] = dict(text="内心独白，先惊讶慌张，随后想到办法",
+                                   en="inner monologue, startled and flustered at first, then hitting on an idea")
     if place == "named":
         thought["location"] = "点餐柜台"
     if place == "extra":
@@ -523,6 +531,9 @@ def test_insert_return_to_fantasy_does_not_need_an_extra_real_visit(client, monk
     class Connector:
         def invoke(self, messages, **kwargs):
             calls.append(messages[0]["content"])
+            if place.endswith("-tone") and len(calls) == 3:
+                assert "随后想到办法" in messages[1]["content"] and line not in messages[1]["content"]
+                return json.dumps({"deliveries":[tone]}, ensure_ascii=False) if place == "repair-tone" else '{"bad":1,}'
             return json.dumps(next(answers))
 
     monkeypatch.setattr(intake, "_connector", Connector)
@@ -530,10 +541,12 @@ def test_insert_return_to_fantasy_does_not_need_an_extra_real_visit(client, monk
                 dict(role="user", content=request, reading=reading)]
     response = client.post("/api/scripts/chat", json=dict(mode="synopsis", messages=messages))
     assert response.status_code == 200, response.json
-    assert len(calls) == (3 if place in ("invalid-stage", "unstaged", "restage") else 2)
+    assert len(calls) == (3 if place in ("invalid-stage", "unstaged", "restage") or place.endswith("-tone") else 2)
     result = story_outline.checked(response.json["outline"])
     assert result["scenes"] == [counter] and result["cut_before"] == {"d1":10}
     assert result["events"][9]["text"] == line and result["events"][9]["staging"]["place"] == "红豆派穹顶"
+    if place.endswith("-tone"):
+        assert result["events"][9].get("delivery") == (tone if place == "repair-tone" else None)
     expected = story_outline.checked(old)["events"]
     if place == "restage":
         expected[6]["staging"] = stages["7"]
@@ -911,6 +924,20 @@ def test_bad_cue_english_only_repairs_broken_fields():
     assert result[0] == dict(rows[0], delivery=dict(text="低声", en="quietly"), during=dict(text="微笑",en="smiling"))
     assert "en" not in rows[0]["during"]
     assert story_outline._repair_cue_english(None, result, []) is result
+
+
+def test_bad_tone_cannot_override_speech_or_a_simultaneous_action():
+    class Provider:
+        def invoke(self, messages, **kwargs):
+            assert "台词原文" not in messages[1]["content"] and "举手" not in messages[1]["content"]
+            return json.dumps({"deliveries":[{"text":"说完后", "en":"after speaking"}],
+                               "events":[{"text":"替换台词"}]})
+    row = dict(type="dialogue", actor="旅客", text="台词原文",
+               delivery=dict(text="先紧张随后放松", en="nervously, then relaxed"),
+               during=dict(text="举手", en="raising a hand"))
+    result, = story_outline._repair_cue_english(Provider(), [row], [dict(name="旅客")])
+    assert result == {k:v for k,v in row.items() if k != "delivery"}
+    assert row["delivery"]["text"] == "先紧张随后放松"
 
 
 def test_chat_image_to_confirmed_reaction_with_camera_request(client, monkeypatch):
