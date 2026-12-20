@@ -1,0 +1,140 @@
+{
+  "beat_pauses": {},
+  "camera": {"framing": "medium_shot", "movement": "locked", "perspective": "observer"},
+  "constraints": "",
+  "continuation_overlap_frames": 22,
+  "event_beats": {
+    "event_001": "b1",
+    "event_002": "b2",
+    "event_003": "b3",
+    "event_004": "b4",
+    "event_005": "b5",
+    "event_006": "b6",
+    "event_007": "b7",
+    "event_008": "b8",
+    "event_009": "b9",
+    "event_010": "b10",
+    "event_011": "b11",
+    "event_012": "b12",
+    "event_013": "b13",
+    "event_014": "b13"
+  },
+  "event_locations": {},
+  "execution": {
+    "directions": {
+      "event_001": "Character 1 waits at the counter.",
+      "event_002": "Character 2 steps in front of Character 1.",
+      "event_003": "Character 1 looks at Character 2.",
+      "event_006": "Character 2 steps back behind Character 1.",
+      "event_007": "Character 1 looks ahead.",
+      "event_011": "Character 1 faces the counter at the front of the queue.",
+      "event_013": "Character 1 turns to face Character 2."
+    },
+    "light": "Warm counter lighting and a cold overhead light in the imagined space.",
+    "look": "",
+    "setting": "",
+    "visible_state": "Three people are standing at the ordering counter.",
+    "voices": {"character_1": "", "character_2": "", "character_3": ""}
+  },
+  "language": "zh",
+  "light": "custom",
+  "light_text": "柜台暖光，幻想冷白顶光。",
+  "look": "",
+  "name": "柜台两次幻想",
+  "roles": [
+    {"id": "character_1", "initially_visible": true, "name": "叙述者", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_2", "initially_visible": true, "name": "插队大姐", "position": "center", "presence": "on_screen", "voice": ""},
+    {"id": "character_3", "initially_visible": true, "name": "服务员", "position": "center", "presence": "on_screen", "voice": ""}
+  ],
+  "setting": "",
+  "shots": [
+    {
+      "duration_seconds": 11.541666666666666,
+      "events": [
+        {"character": "character_1", "id": "event_001", "language": "zh", "text": "站在点餐柜台前排队，视线平静地望向服务员", "type": "action"},
+        {"character": "character_2", "id": "event_002", "language": "zh", "text": "突然横插到叙述者前面，靠近柜台站定", "type": "action"},
+        {"character": "character_1", "id": "event_003", "language": "zh", "text": "重心一顿，侧目盯住插队大姐", "type": "action"},
+        {"character": "character_2", "id": "event_004", "language": "zh", "text": "两个红豆派 快点我赶时间", "type": "dialogue"},
+        {"character": "character_3", "id": "event_005", "language": "zh", "text": "不好意思 是这位女士先来的 请您排队", "type": "dialogue"},
+        {"character": "character_2", "id": "event_006", "language": "zh", "text": "不情愿地退到叙述者身后排队", "type": "action"},
+        {"character": "character_1", "id": "event_007", "language": "zh", "text": "站在原处，压住怒气，目光仍盯着前方", "type": "action"}
+      ],
+      "id": "scene_01"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "切换场景。"},
+      "duration_seconds": 4.458333333333333,
+      "events": [
+        {"character": "character_1", "id": "event_008", "language": "zh", "text": "哼，敢插我的队，我要全部买完，让他哭去吧", "type": "dialogue"}
+      ],
+      "id": "scene_02"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "切换场景。"},
+      "duration_seconds": 4.458333333333333,
+      "events": [
+        {"character": "character_1", "id": "event_009", "language": "zh", "text": "红豆派还有几个", "type": "dialogue"},
+        {"character": "character_3", "id": "event_010", "language": "zh", "text": "九十五个", "type": "dialogue"}
+      ],
+      "id": "scene_03"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "按作者确认的分幕直接切换。"},
+      "duration_seconds": 2.3333333333333335,
+      "events": [
+        {"character": "character_1", "id": "event_011", "language": "zh", "text": "站在烘焙店点餐柜台前的队伍最前方，正面望向柜台内的服务员，插队大姐在身后一步等候", "type": "action"}
+      ],
+      "id": "scene_04"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "切换场景。"},
+      "duration_seconds": 3.0416666666666665,
+      "events": [
+        {"character": "character_1", "id": "event_012", "language": "zh", "text": "啊，这么多，怎么办？哼哼，有了！", "type": "dialogue"}
+      ],
+      "id": "scene_05"
+    },
+    {
+      "connection": {"mode": "hard_cut", "reason": "切换场景。"},
+      "duration_seconds": 3.0416666666666665,
+      "events": [
+        {"character": "character_1", "id": "event_013", "language": "zh", "text": "眉毛一挑，随即转身直视插队大姐，下巴微抬", "type": "action"},
+        {"character": "character_1", "id": "event_014", "language": "zh", "text": "听见没有还有这么多急什么", "type": "dialogue"}
+      ],
+      "id": "scene_06"
+    }
+  ],
+  "source_script": "character_1 action：站在点餐柜台前排队，视线平静地望向服务员\ncharacter_2 action：突然横插到叙述者前面，靠近柜台站定\ncharacter_1 action：重心一顿，侧目盯住插队大姐\ncharacter_2 dialogue：两个红豆派 快点我赶时间\ncharacter_3 dialogue：不好意思 是这位女士先来的 请您排队\ncharacter_2 action：不情愿地退到叙述者身后排队\ncharacter_1 action：站在原处，压住怒气，目光仍盯着前方\ncharacter_1 dialogue：哼，敢插我的队，我要全部买完，让他哭去吧\ncharacter_1 dialogue：红豆派还有几个\ncharacter_3 dialogue：九十五个\ncharacter_1 action：站在烘焙店点餐柜台前的队伍最前方，正面望向柜台内的服务员，插队大姐在身后一步等候\ncharacter_1 dialogue：啊，这么多，怎么办？哼哼，有了！\ncharacter_1 action：眉毛一挑，随即转身直视插队大姐，下巴微抬\ncharacter_1 dialogue：听见没有还有这么多急什么",
+  "sustained_actions": {},
+  "target_duration_seconds": 28.875,
+  "thought_staging": {
+    "event_008": {
+      "blocking": {"叙述者": "独自正面居中，面向前方"},
+      "blocking_en": {"叙述者": "alone, front center, facing forward"},
+      "character": "character_1",
+      "mode": "fantasy",
+      "performance": "眉梢微挑，嘴角压出克制的弧度",
+      "performance_en": "Character 1 smiles faintly.",
+      "place": "封闭红幕",
+      "resume": "回到点餐柜台",
+      "resume_en": "Back at the counter.",
+      "scene": "深红色幕布",
+      "scene_en": "A red curtain."
+    },
+    "event_012": {
+      "blocking": {"叙述者": "独自正面居中，面向前方"},
+      "blocking_en": {"叙述者": "alone, front center, facing forward"},
+      "character": "character_1",
+      "mode": "fantasy",
+      "performance": "先睁大眼睛，双眉抬起，接着嘴角微微扬起",
+      "performance_en": "Character 1 raises both eyebrows and then smiles.",
+      "place": "封闭红幕",
+      "resume": "回到点餐柜台",
+      "resume_en": "Back at the counter.",
+      "scene": "深红色幕布",
+      "scene_en": "A red curtain."
+    }
+  },
+  "timing_mode": "net_v1",
+  "version": 2
+}

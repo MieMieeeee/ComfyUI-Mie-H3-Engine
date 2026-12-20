@@ -288,10 +288,11 @@ function scriptConversation(looks = {}, allowReplay = false) {
     get reviewStatus() {
       if (this.authorReview?.error || this.authorReview?.incomplete && !this.reviewIssues.length) return "";
       const issues = this.reviewIssues;
+      if (this.draft) return issues.length ? "有 " + issues.length + " 条拍法建议，可按需采纳。" : "当前拍法可以继续。";
       const errors = issues.filter(i => i.status === "issue").length;
       if (errors) return "发现 " + errors + " 处问题" + (issues.length > errors ? "，另有 " + (issues.length-errors) + " 处需要确认" : "");
       if (issues.length) return "有 " + issues.length + " 处需要确认";
-      return this.draft ? "本轮审稿未发现明确问题。" : "剧情核对通过。";
+      return "剧情核对通过。";
     },
     lineEdit: null,
     beginLine(index, act, number) {
@@ -465,7 +466,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
     },
     get otherChecks(){
       const d=this.chatDelivery;
-      return d && {...d, checks:(d.checks||[]).filter(c=>c.code!=="frame_range" || !c.frames)};
+      return d && {...d, checks:(d.checks||[]).filter(c=>c.level!=="info" && (c.code!=="frame_range" || !c.frames))};
     },
     timingTitle(mode){
       return {tight:"一镜拍完",video_only:"接着上个画面拍",hard_cut:"切到下一镜"}[mode];

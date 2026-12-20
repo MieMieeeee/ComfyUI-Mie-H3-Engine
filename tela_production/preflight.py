@@ -105,7 +105,7 @@ def pacing(board, shots, seconds, *, slow_events=()):
     elif spacious:
         note = f"比慢速估算多 {seconds-slow:.2f} 秒，留意句间空档。刻意留白可保留。"
     if tail:
-        note += f"请核对末拍动作是否演完，末句后的动作预计需 {tail:.2f} 秒。"
+        note += f"估时已含末句后 {tail:.2f} 秒的动作，预览时请核对末拍动作是否演完。"
     return dict(seconds=round(seconds, 3), estimated_seconds=round(total, 3),
                 slow_seconds=round(slow, 3), tail_seconds=round(tail, 3), beats=beats, note=note, spacious=spacious)
 

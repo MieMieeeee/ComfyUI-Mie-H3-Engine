@@ -14,7 +14,7 @@ _READ = """你是剧本素材分析员。只还原资料，不续写。返回精
 {"form":"idea","viewpoint":"","conditions":[],"mentioned":[],"lines":[],"directives":[],"narrator_scenes":[],"question":""}
 form 为 idea（仅有点子，不编台词和要求）、story 或 dialogue。viewpoint 简述叙述视角。结合问答、称谓和代词分清讲述者、发言人和听者。发言标签只管当轮，转述中的“我”未必是上一位说话人。仅被提及的人物道具列入 mentioned，不安排出场。conditions 最多三条关键因果推断，不能冒充作者要求。
 lines 按发言顺序逐条填 {speaker,listener,text,delivery,locked}，人物用固定身份，不用代词。text 逐字摘录连续原话，保留标点，去掉叙述标记。delivery 只说明本人演法。独立标点也归发送者，暂不决定是否念出。仅作者明确要求逐字保留时 locked 为 true。指定旁白转述时不额外分配引语。归属不确定时先给最可能的读法，question 只问影响剧情的歧义。
-directives 只列作者明确要求 {kind,evidence}，evidence 逐字引用原文。kind 为 speech、action、order、camera、split（异地同时入画）或 cut（硬切新幕）。cut 另填 opening_action（开场画面原话）和 after_opening（需在画面建立后才说的台词原文数组），未指定则留空。narrator_scenes 只列明确要求仅旁白出声的场次序号。
+directives 只列作者明确要求 {kind,evidence}，evidence 逐字引用原文。kind 为 speech、action、order、camera、split（异地同时入画）或 cut（硬切新幕）。仅当作者指定切入后先做具体动作时填 opening_action（动作原话）和 after_opening（动作之后的台词原文数组）。切换场景或进入心声本身不填动作。narrator_scenes 只列明确要求仅旁白出声的场次序号。
 作者明确指定全片画风才另填 visual_style 和 style_evidence（逐字引用作者要求）。画风仅选匹配的预设，不能从对白、现实场景或题材推断。仅改全片画风时另填 style_only=true。预设为""" + "、".join(LOOKS)
 
 _DELTA = """只返回改稿增量，未变项省略。作者说的条目按当前幕和条定位，区分原位改动与另加一条。lines 或 directives 替换旧项时交完整新条目并填 replace 旧 id，删除用 remove 数组，新增不填 replace。拆分旧句时每段填同一 replace。依据只取本轮原文或对应旧条目的连续原文，不拼接。保留切点但改开场时替换原 cut。确认过的演法只在作者推翻时替换。mentioned、conditions、narrator_scenes 有变化才交完整新列表。"""

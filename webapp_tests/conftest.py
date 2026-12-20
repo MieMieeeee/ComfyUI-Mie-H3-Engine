@@ -77,6 +77,7 @@ def plugin_root(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "COMFYUI_URL", DEAD_COMFYUI)
 
     monkeypatch.setenv("MIE_PLUGIN_ROOT", str(root))
+    monkeypatch.delenv("MIE_ASSET_LIBRARY", raising=False)
 
     monkeypatch.setenv("MIE_COMFYUI_URL", DEAD_COMFYUI)
 

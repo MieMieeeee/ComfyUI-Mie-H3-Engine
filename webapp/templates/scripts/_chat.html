@@ -317,7 +317,16 @@
           </section>
         </template>
         </div></template>
-        <div x-show="!timingIssues.length || otherChecks?.checks.length">
+        <template x-if="chatDelivery?.merge && !proposal && !target">
+          <section class="timing-choice" aria-label="合并短镜头">
+            <strong x-text="'第 ' + chatDelivery?.merge?.shots?.join('、') + ' 镜在同一场景，可以连着拍'"></strong>
+            <p x-text="'合并后约 ' + chatDelivery?.merge?.seconds + ' 秒。取消两镜之间的硬切，保留所有台词、动作和换场。'"></p>
+            <button type="button" class="btn" :disabled="!!busy || !!attachment || !!message.trim()"
+                    @click="previewTiming(chatDelivery.merge)">预览合并</button>
+            <span class="small muted">不合并也可直接保存。</span>
+          </section>
+        </template>
+        <div x-show="!timingIssues.length || otherChecks?.checks.length || otherChecks?.guidance?.length">
           {% with report="otherChecks" %}{% include "scripts/_delivery.html" %}{% endwith %}
         </div>
         <template x-if="proposal"><section x-ref="timingDiff" class="writing-review">
@@ -364,6 +373,9 @@
             <p class="err small" x-show="authorReview?.error" x-text="draft ? authorReview?.error : '助手未完成剧情核对，当前稿已保留。可以重新审稿，或继续分镜。'"></p>
             <p class="small" :class="authorReview?.incomplete ? 'warn-chip' : 'muted'" x-show="authorReview?.warning" x-text="authorReview?.warning"></p>
             <small class="muted" x-show="authorReview?.trace_id" x-text="'审稿排查编号 ' + (authorReview?.trace_id || '').slice(0,12)"></small>
+            <details x-show="authorReview?.timing?.length" class="small"
+                     :open="authorReview?.timing?.length === 1 || authorReview?.timing?.some(t=>t.estimated_seconds > t.seconds)">
+              <summary x-text="'查看逐镜估时（' + (authorReview?.timing?.length || 0) + ' 镜）'"></summary>
             <template x-for="(t, ti) in (authorReview?.timing || [])" :key="ti">
               <details class="small">
                 <summary x-text="'第 '+(ti+1)+' 镜 · '+t.seconds.toFixed(2)+' 秒　演法估算 '+t.estimated_seconds.toFixed(2)+' 秒 · 全员慢速 '+t.slow_seconds.toFixed(2)+' 秒'"></summary>
@@ -377,13 +389,14 @@
                 <p x-show="t.proposed_seconds" x-text="'第 '+(i+1)+' 镜建议改为 '+t.proposed_seconds?.toFixed(2)+' 秒。'+(t.proposal_note || '')"></p>
               </div>
             </template>
+            </details>
             <p class="small" x-show="timingIssues.length">分镜表里可以选择拍法，也可以保留原稿。</p>
             <details :open="!timingIssues.length" class="timing-review">
             <summary x-show="timingIssues.length" x-text="'查看导演核对意见（'+reviewIssues.length+'）'"></summary>
             <p class="review-result" role="status" x-show="!!reviewStatus"
-              :class="reviewIssues.some(c=>c.status==='issue') ? 'wrong' : reviewIssues.length ? 'question' : 'passed'" x-text="reviewStatus"></p>
+              :class="!draft && reviewIssues.some(c=>c.status==='issue') ? 'wrong' : reviewIssues.length ? 'question' : 'passed'" x-text="reviewStatus"></p>
             <template x-for="(issue, i) in reviewIssues" :key="[i, issue.event, issue.source, issue.status].join('-')">
-              <div class="author-issue" :class="{wrong:issue.status==='issue'}">
+              <div class="author-issue" :class="{wrong:!draft && issue.status==='issue'}">
                 <strong x-text="issue.location + (issue.shot ? ' · 第 ' + issue.shot + ' 镜' : '')"></strong>
                 <p x-text="issue.note"></p>
                 <template x-if="!draft && !storyProposal && issue.marks">

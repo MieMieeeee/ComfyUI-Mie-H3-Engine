@@ -1408,7 +1408,7 @@ def write(connector, turns, image=None):
         instructions += "\n本轮没有硬切要求。不要输出 cut_before 或 starts_cut。分屏是同一画面的布局，不能用切点表示。"
     elif previous or performance:
         instructions += """
-每条 kind=cut 的要求都在顶层 cut_before 中映射到新幕第一条事件的全局序号，例如 {"d1":3}。此编号按最终事件顺序从1计数，改稿后重新定位。不要把切镜指令写成人物动作。若有 opening_action，让它成为切入后第一条 action，切点在该动作之前。"""
+每条 kind=cut 的要求都在顶层 cut_before 中映射到新幕第一条事件的全局序号，例如 {"d1":3}。此编号按最终事件顺序从1计数，改稿后重新定位。若指定 opening_action，切到该动作；只要求切入心声就直接切到 thought，不为切镜另加站位动作。"""
     else:
         instructions += """
 仅当 directives 中出现 kind=cut 才标记硬切。给每项硬切对应的新幕第一条事件本身增加 starts_cut 字段，值为指令 id，如 {"type":"action","actor":"角色名","text":"指定开场动作","starts_cut":"d2"}。若有 opening_action，这个标记必须在展示该动作的 action 上。作者可能先讲完整故事、最后才指定分幕，请按画面重排。先让观众看到台词所指的道具，再说处置台词。"""

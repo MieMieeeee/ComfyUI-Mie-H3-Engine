@@ -2327,6 +2327,41 @@ def test_writer_changes_from_visible_entry_not_spoken_line(page):
     assert not page.locator(".row-boundary").count()
 
 
+def test_same_scene_short_action_can_be_previewed_and_merged(page):
+    from test_story_cases import load_board
+    board = load_board("counter")
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    def auto(route):
+        if route.request.post_data_json.get("mode") == "revise":
+            return route.continue_()
+        route.fulfill(json=dict(json=board, notes=[]))
+    page.route("**/api/scripts/auto", auto)
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json=dict(reply="柜台前两次切入心声。")))
+    check = dict(event=13, shot=6, status="issue", note="请留意转身时的视线", fix="预览后确认", location="第5幕第1条")
+    page.route("**/api/scripts/review", lambda r: r.fulfill(json=dict(stage="camera", target="", checks=[check])))
+    page.goto(BASE+"/scripts?chat=1", wait_until="networkidle")
+    page.set_default_timeout(6000)
+    page.get_by_label("给剧本助手留言").fill("柜台前两次切入心声")
+    button(page, "生成剧情").click()
+    button(page, "先看分镜，调整拍法").click()
+    page.get_by_text("共 6 镜", exact=True).wait_for()
+    page.get_by_text("有 1 条拍法建议，可按需采纳。").wait_for()
+    box = page.locator(".script-delivery:visible")
+    box.get_by_text("预览时留意（2 项）").click()
+    assert "6 项待核对" not in box.inner_text()
+    assert box.inner_text().count("较短") == 1
+    assert "第 2、3、4、5、6 幕" in box.inner_text()
+    button(page, "预览合并").click()
+    button(page, "保留当前稿").click()
+    page.get_by_text("共 6 镜", exact=True).wait_for()
+    button(page, "预览合并").click()
+    button(page, "采纳修改").click()
+    page.get_by_text("共 5 镜", exact=True).wait_for()
+    assert not button(page, "预览合并").count()
+    assert not errors, errors
+
+
 def test_overlong_recommended_board_offers_real_choices_before_save(page):
     from test_beat_contract import long_exchange
     asset=long_exchange()

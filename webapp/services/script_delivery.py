@@ -5,7 +5,7 @@ import re
 from copy import deepcopy
 
 from tela_production import compile_application
-from tela_production.reference_prompt import MAX_SAMPLE_FRAMES, frame_advice, split_hint, split_points
+from tela_production.reference_prompt import MAX_SAMPLE_FRAMES, MIN_SAMPLE_FRAMES, frame_advice, split_hint, split_points
 from webapp.services import script_application as application
 
 _VIEW = re.compile(r"监控机位|监控视角|监控画面|俯拍|俯视|鸟瞰|高机位|仰拍|低机位|"
@@ -101,6 +101,51 @@ def _options(draft, plan, index, slow_events):
         if len(choices) >= 2:
             break
     return choices
+
+
+def _merge_short_pair(draft, plan, slow_events):
+    """Offer one reversible edit. Keep all other boundaries, timing and performances."""
+    from mie_craft.script.beats import grid
+    from tela_production.preflight import performance_seconds
+    from . import director
+
+    board, acts = draft["script"], draft["acts"]
+    shots = board["shots"]
+    if board.get("timing_mode") != "net_v1" or len(shots) != len(acts) or any(
+            a["shot_ids"] != [s["id"]] for a, s in zip(acts, shots)):
+        return
+    starts = [1]
+    for shot in shots[:-1]:
+        starts.append(starts[-1] + len(shot["events"]))
+    for i in range(len(acts)-1):
+        a, b = acts[i:i+2]
+        if a["scene_id"] != b["scene_id"] or b["transition"] != "hard_cut":
+            continue
+        if any(act["transition"] not in ("start", "hard_cut") for act in acts[i:i+3]):
+            continue
+        pair = plan[i:i+2]
+        if any(s["length"] >= MIN_SAMPLE_FRAMES or s["context_length"] for s in pair):
+            continue
+        joined = shots[i]["events"] + shots[i+1]["events"]
+        seconds = sum(s["length"] for s in pair) / 24
+        need = performance_seconds(board, {"events": joined}, slow_events)
+        frames = max(grid(need, 0), grid(seconds, 0, nearest=True))
+        if frame_advice(frames):
+            continue
+        change = dict(starts=starts[:i+1]+starts[i+2:], timing=[dict(shot=i+1, seconds=frames/24)])
+        try:
+            candidate = application.describe(director.apply(board, change))
+            compiled = _default_plan(candidate)
+        except ValueError:
+            continue
+        ids = [act["event_ids"] for act in acts]
+        ids[i:i+2] = [a["event_ids"] + b["event_ids"]]
+        if ids != [act["event_ids"] for act in candidate["acts"]]:
+            continue
+        lengths = [(s["length"], s["context_length"]) for s in plan]
+        lengths[i:i+2] = [(frames, 0)]
+        if lengths == [(s["length"], s["context_length"]) for s in compiled]:
+            return dict(shots=[i+1, i+2], seconds=round(frames/24, 2), plan=change)
 
 
 def delivery(draft, *, offer_choices=False, slow_events=()):
@@ -223,4 +268,18 @@ def delivery(draft, *, offer_choices=False, slow_events=()):
     if spoken_blocking:
         flag("blocking", "中文站位进入了模型的人物描述，存在误读风险。请在应用时核对，保留剧本中的中文站位。",
              spoken_blocking)
+    guidance = report["guidance"] = []
+    short = []
+    for item in findings:
+        if item["code"] == "shared_light":
+            item["level"] = "info"
+            guidance.append("多个场景共用灯光设置。如果各场景光线应该不同，预览时请留意换场效果。")
+        elif item["code"] == "frame_range" and plan[item["acts"][0]-1]["length"] < MIN_SAMPLE_FRAMES:
+            item["level"] = "info"
+            short.extend(item["acts"])
+    if short:
+        guidance.append("第 " + "、".join(map(str, short)) + " 幕较短，预览时留意台词和动作是否完整。")
+    if offer_choices and len(short) >= 2 and all(item.get("level") == "info" for item in findings):
+        if option := _merge_short_pair(draft, plan, slow_events):
+            report["merge"] = option
     return report

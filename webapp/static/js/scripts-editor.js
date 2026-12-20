@@ -1001,7 +1001,8 @@ function scriptsPage() {
         this.errors = result.errors || [];
         this.warnings = result.warnings || [];
         this.reviewNotes = result.review_notes || [];
-        this.deliveryReport = result.delivery || null;
+        const report = result.delivery;
+        this.deliveryReport = report ? {...report, checks:(report.checks||[]).filter(c=>c.level!=="info")} : null;
         this.warningDetails = result.warning_details || [];
         if (Array.isArray(result.warning_levels) && result.warning_levels.length) {
           this.warningLevels = result.warning_levels;

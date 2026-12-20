@@ -7,7 +7,7 @@ import pytest
 from mie_craft.script import contract
 from tela_production import compile_application
 from tela_production.preflight import WEB_SEED
-from webapp.services import director, library, script_application as app
+from webapp.services import author_review, director, library, material, script_application as app
 
 
 CASES = Path(__file__).with_name("story_cases")
@@ -15,6 +15,7 @@ CASES = Path(__file__).with_name("story_cases")
 EXPECTED = {
     "pie": ("插队大姐 服务员 点餐顾客 点餐顾客 服务员 点餐顾客", [362]),
     "pie-fantasy": ("大姐 服务员 叙述者 叙述者 服务员 叙述者", [243, 39, 260]),
+    "counter": ("插队大姐 服务员 叙述者 叙述者 服务员 叙述者 叙述者", [277, 107, 107, 56, 73, 73]),
     "frog": ("顾客 服务员 顾客 顾客 服务员 顾客", [328]),
     "fish": ("小鱼 大鱼 小鱼", [243]),
     "fish-slow": ("小鱼 大鱼 小鱼", [260]),
@@ -37,6 +38,65 @@ def load_board(case):
 
 def test_all_saved_examples_have_expectations():
     assert set(EXPECTED) == {path.stem for path in CASES.glob("*.json")}
+
+
+def test_counter_review_totals_include_the_last_action_once(monkeypatch):
+    def review(prompt, request, parse):
+        assert request["核对项"] == []
+        return parse({"checks": []})
+
+    monkeypatch.setattr(author_review, "_ask", review)
+    timing = author_review.camera(load_board("counter"))["timing"]
+    assert [t["estimated_seconds"] for t in timing] == [11.309, 3.291, 2.4, 1.2, 2.2, 2.382]
+    first = timing[0]
+    assert first["tail_seconds"] == 2.4
+    assert first["estimated_seconds"] == pytest.approx(sum(b["seconds"] for b in first["beats"]), abs=.002)
+    assert first["estimated_seconds"] < first["seconds"] < first["estimated_seconds"] + first["tail_seconds"]
+
+
+def test_a_cut_to_a_thought_does_not_require_a_new_establishing_action():
+    board = load_board("counter")
+    events = [e for s in board["shots"] for e in s["events"]]
+    directive = dict(kind="cut", id="d1", evidence="切回到场景2")
+    assert "event_012" in board["thought_staging"]
+    assert material.draft_cuts(dict(directives=[directive]), {"d1": 12}, events) == {"d1": 12}
+    directive["opening_action"] = events[10]["text"]
+    with pytest.raises(ValueError, match="指定动作"):
+        material.draft_cuts(dict(directives=[directive]), {"d1": 12}, events)
+    assert material.draft_cuts(dict(directives=[directive]), {}, events) == {"d1": 11}
+
+
+def test_counter_offers_a_verified_merge_without_crossing_either_fantasy(client):
+    board = load_board("counter")
+    report = client.post("/api/scripts/validate", json=dict(json=board)).json["delivery"]
+    assert len(report["checks"]) == 6
+    assert all(c["level"] == "info" for c in report["checks"])
+    assert len(report["guidance"]) == 2
+    option = report["merge"]
+    assert option["shots"] == [3, 4]
+    response = client.post("/api/scripts/auto", json=dict(mode="revise", base_asset=board,
+                           discussion=dict(director_plan=option["plan"])))
+    assert response.status_code == 200, response.json
+    updated = response.json["json"]
+    assert [e for s in updated["shots"] for e in s["events"]] == [e for s in board["shots"] for e in s["events"]]
+    assert updated["thought_staging"] == board["thought_staging"]
+    assert updated["event_beats"] == board["event_beats"]
+    assert contract.allocate_frames(updated) == [277, 107, 158, 73, 73]
+    assert [s["events"][0]["id"] for s in updated["shots"]] == [
+        "event_001", "event_008", "event_009", "event_012", "event_013"]
+    assert len(app.describe(updated)["acts"]) == 5
+    assert not client.post("/api/scripts/validate", json=dict(json=updated)).json["delivery"].get("merge")
+    assert board == load_board("counter")
+
+
+def test_short_shots_do_not_offer_to_erase_a_continuation_or_a_change_of_scene(client):
+    board = load_board("counter")
+    board["shots"][3]["connection"]["mode"] = "video_only"
+    report = client.post("/api/scripts/validate", json=dict(json=board)).json["delivery"]
+    assert not report.get("merge")
+    assert report["compiled"]
+    other = client.post("/api/scripts/validate", json=dict(json=load_board("pie-fantasy"))).json["delivery"]
+    assert not other.get("merge")
 
 
 def test_unseen_character_is_rejected_before_sampling(plugin_root):

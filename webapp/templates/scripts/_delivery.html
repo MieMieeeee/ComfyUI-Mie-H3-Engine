@@ -1,12 +1,20 @@
 <template x-if="{{ report }}">
   <section class="validation-box script-delivery" :class="{'delivery-clear': !{{ report }}.checks.length}" aria-label="导演核对">
-    <strong x-text="'导演核对 · ' + ({{ report }}.checks.length ? {{ report }}.checks.length + ' 项待核对' : '未发现规则内风险')"></strong>
+    <strong x-text="'导演核对 · ' + ({{ report }}.checks.length ? {{ report }}.checks.length + ' 项待核对' : '可以继续')"></strong>
     {% if report == "otherChecks" %}<span class="small" x-show="proposal"> · 修改建议稿</span>{% endif %}
     <ul x-show="{{ report }}.checks.length">
       <template x-for="(check, i) in {{ report }}.checks" :key="i">
         <li><strong x-text="check.acts.length ? '第 ' + check.acts.join('、') + ' 幕　' : ''"></strong><span x-text="check.message"></span></li>
       </template>
     </ul>
+    <template x-if="{{ report }}?.guidance?.length">
+      <details>
+        <summary x-text="'预览时留意（' + ({{ report }}?.guidance?.length || 0) + ' 项）'"></summary>
+        <ul><template x-for="tip in ({{ report }}?.guidance || [])" :key="tip">
+          <li class="small" x-text="tip"></li>
+        </template></ul>
+      </details>
+    </template>
     <details>
       <summary x-text="'制作要求 · ' + {{ report }}.acts.length + ' 幕 · ' + {{ report }}.references.length + ' 项参考建议'"></summary>
       <template x-for="act in {{ report }}.acts" :key="act.number">
