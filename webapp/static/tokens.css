@@ -96,12 +96,12 @@
                "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", "Source Code Pro", ui-monospace, monospace;
 
-  --text-xs:   12px;
-  --text-sm:   13px;
-  --text-base: 14px;
-  --text-lg:   16px;
-  --text-xl:   20px;
-  --text-2xl:  24px;
+  --text-xs:   14px;
+  --text-sm:   15px;
+  --text-base: 16px;
+  --text-lg:   18px;
+  --text-xl:   22px;
+  --text-2xl:  26px;
 
   --leading-tight:  1.25;
   --leading-normal: 1.5;

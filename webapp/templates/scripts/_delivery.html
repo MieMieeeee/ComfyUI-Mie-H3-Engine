@@ -1,7 +1,7 @@
 <template x-if="{{ report }}">
   <section class="validation-box script-delivery" :class="{'delivery-clear': !{{ report }}.checks.length}" aria-label="导演核对">
     <strong x-text="'导演核对 · ' + ({{ report }}.checks.length ? {{ report }}.checks.length + ' 项待核对' : '未发现规则内风险')"></strong>
-    {% if report == "chatDelivery" %}<span class="small" x-show="proposal"> · 修改建议稿</span>{% endif %}
+    {% if report == "otherChecks" %}<span class="small" x-show="proposal"> · 修改建议稿</span>{% endif %}
     <ul x-show="{{ report }}.checks.length">
       <template x-for="(check, i) in {{ report }}.checks" :key="i">
         <li><strong x-text="check.acts.length ? '第 ' + check.acts.join('、') + ' 幕　' : ''"></strong><span x-text="check.message"></span></li>

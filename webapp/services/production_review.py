@@ -29,7 +29,7 @@ def draft_notes(notes):
     return [n for n in notes if not isinstance(n, str) or not _plan_warning(n)]
 
 
-def review(board, *, include_delivery=False):
+def review(board, *, include_delivery=False, slow_events=()):
     """Input is a validated V2 board. Only 'warnings' can enter automatic repair."""
     from webapp.services.script_application import describe
     warnings = draft_notes(contract.storyboard_warnings(board))
@@ -42,7 +42,7 @@ def review(board, *, include_delivery=False):
         return review_data
     if include_delivery:
         from webapp.services.script_delivery import delivery
-        review_data["delivery"] = delivery(draft)
+        review_data["delivery"] = delivery(draft, offer_choices=draft["script"] == board, slow_events=slow_events)
     if any(a["duration_seconds"] is None for a in draft["acts"]):
         notes.append("有分镜跨越多个场景，请到应用剧本页确认拆分后的每幕时长。")
         return review_data

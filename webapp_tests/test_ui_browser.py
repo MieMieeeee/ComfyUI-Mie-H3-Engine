@@ -2262,6 +2262,72 @@ def test_stage_recommended_apply_review_unavailable(page):
     assert not page.get_by_text("导演未提出修改建议。").is_visible()
 
 
+def test_writer_changes_from_visible_entry_not_spoken_line(page):
+    from test_beat_contract import long_exchange
+    asset=long_exchange()
+    names=dict(zip([r["id"] for r in asset["roles"]],["顾客","服务员"]))
+    events=[dict(actor=names[e["character"]],type=e["type"],text=e["text"]) for e in asset["shots"][0]["events"]]
+    outline=dict(language="zh",setting="餐厅",roles=[dict(name=n) for n in names.values()],events=events)
+    page.route("**/api/scripts/chat",lambda r:r.fulfill(json=dict(reply="餐厅对话",outline=outline)))
+    page.route("**/api/scripts/review",lambda r:r.fulfill(json=dict(stage="story",checks=[])))
+    page.goto(BASE+"/scripts?chat=1",wait_until="networkidle")
+    page.set_default_timeout(5000)
+    composer=page.get_by_label("给剧本助手留言")
+    composer.fill("餐厅对话")
+    button(page,"生成剧情").click()
+    row=page.locator(".outline-reading .reading-line:visible").nth(5)
+    row.wait_for()
+    for loc in (row,composer,page.locator(".author-review:visible").first):
+        assert loc.evaluate("el=>parseFloat(getComputedStyle(el).fontSize)")>=16
+    for text,number in [("第六条之后",7),("第6条之后",6)]:
+        composer.fill("第1条到第5条是第一天的对话，"+text+"是第二天的对话")
+        choices=page.locator(".row-boundary button")
+        choices.first.wait_for()
+        assert "换成毛血旺" in choices.first.inner_text()
+        assert "好。" in choices.last.inner_text() and "服务员" in choices.last.inner_text()
+        choices.nth(number-6).click()
+        assert f"从第1幕第{number}条开始" in composer.input_value()
+    composer.fill("第六句之后")
+    assert not page.locator(".row-boundary").count()
+
+
+def test_overlong_recommended_board_offers_real_choices_before_save(page):
+    from test_beat_contract import long_exchange
+    asset=long_exchange()
+    asset["name"]="超长对话分镜选择"
+    errors=[]
+    page.on("pageerror",lambda error:errors.append(str(error)))
+    def auto(route):
+        if route.request.post_data_json.get("mode")=="revise":
+            return route.continue_()
+        route.fulfill(json=dict(json=asset,notes=[]))
+    page.route("**/api/scripts/auto", auto)
+    page.route("**/api/scripts/chat",lambda r:r.fulfill(json=dict(reply="餐厅里两人交谈。")))
+    page.route("**/api/scripts/review",lambda r:r.fulfill(json=dict(stage="camera",target="",checks=[])))
+    page.goto(BASE+"/scripts?chat=1",wait_until="networkidle")
+    page.set_default_timeout(6000)
+    page.get_by_label("给剧本助手留言").fill("餐厅对话")
+    button(page,"生成剧情").click()
+    button(page,"用推荐拍法，直接应用").click()
+    card=page.locator(".timing-choice")
+    card.wait_for()
+    assert "好吧" in card.inner_text() and "413 帧" not in card.inner_text()
+    card.get_by_role("button",name="接着上个画面拍").click()
+    button(page,"保留当前稿").click()
+    card.get_by_role("button",name="保留原拍法",exact=True).click()
+    card.get_by_role("button",name="重新选择").click()
+    card.get_by_role("button",name="切到下一镜").click()
+    button(page,"采纳修改").click()
+    page.get_by_text("共 2 镜",exact=True).wait_for()
+    assert not card.count()
+    button(page,"保存并应用").click()
+    page.wait_for_url("**/apply?script=*")
+    saved=api_get("/api/scripts/"+urllib.parse.quote(asset["name"]))["json"]
+    assert len(saved["shots"])==2 and saved["shots"][1]["connection"]["mode"]=="hard_cut"
+    assert [e for s in saved["shots"] for e in s["events"]]==asset["shots"][0]["events"]
+    assert not errors,errors
+
+
 def test_stage_story_return_keeps_camera_draft_until_story_changes(page):
     errors, calls = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -4469,6 +4535,9 @@ def test_chat_visual_choices_and_pending_messages(page):
     assert box.input_value()=="" and log.get_by_text("让画面稳定些",exact=True).count()==1
     pending.pop().fulfill(json={"reply":"保持固定机位。"})
     log.get_by_text("保持固定机位。").wait_for()
+    for text in ("让画面稳定些", "保持固定机位。"):
+        assert log.get_by_text(text,exact=True).evaluate("el=>parseFloat(getComputedStyle(el).fontSize)")>=16
+    assert page.locator(".script-chat-preview .reading-text").first.evaluate("el=>parseFloat(getComputedStyle(el).fontSize)")>=16
     assert log.get_by_text("仅讨论 · 未改稿").is_visible()
     assert log.get_by_text("让画面稳定些",exact=True).count()==1
     assert log.locator("strong").count()==0
@@ -4568,6 +4637,7 @@ def test_chat_series_saving_one_opens_next_unsaved_script(page):
     box=page.get_by_label("给剧本助手留言")
     box.fill("第一条短片？\n第二条短片？")
     button(page,"按行拆成 2 条独立短片").click(timeout=5000)
+    playwright_api.expect(box).to_have_value("第一条短片？")
     button(page,"生成剧情").click()
     button(page,"先看分镜，调整拍法").click()
     with page.expect_response(lambda r:r.url.endswith("/api/scripts") and r.request.method=="POST") as saved:

@@ -450,7 +450,10 @@ def create_app() -> Flask:
                 payload = json.loads(payload)
             except ValueError as exc:
                 return jsonify({"ok": False, "errors": [str(exc)], "warnings": []})
-        return jsonify(library.validate_storyboard(payload))
+        slow = data.get("slow_events", [])
+        if not isinstance(slow, list) or not all(isinstance(k,str) for k in slow):
+            return jsonify(error="请核对发言条目。"), 400
+        return jsonify(library.validate_storyboard(payload, slow_events=set(slow)))
 
     @app.route("/api/scripts/<name>/delete", methods=["POST"])
     def api_delete_script(name):
@@ -736,13 +739,7 @@ def create_app() -> Flask:
                                             synopsis=data.get("mode") == "synopsis")
             if data.get("arrange_beats") is True and result.get("outline"):
                 from webapp.services import beat_edit
-                try:
-                    result["outline"] = beat_edit.arrange(result["outline"], data["messages"])
-                except Exception as exc:
-                    story_trace.record("beats", "error", exc=exc)
-                    if any(t.get("outline", {}).get("event_beats") for t in data["messages"] if t.get("outline")):
-                        return jsonify(error="无法核对改稿后的节拍，已保留上一稿。请明确需要同时或先后发生的条目。"), 400
-                    result["beat_warning"] = "节拍未能自动编排，原剧情已保留，可手动并拍。"
+                result["outline"] = beat_edit.arrange(result["outline"], data["messages"])
             return jsonify(result)
         except intake.IntakeError as exc:
             story_trace.record("chat", "error", exc=exc)

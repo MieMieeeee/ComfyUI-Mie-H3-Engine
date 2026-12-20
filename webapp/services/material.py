@@ -45,6 +45,49 @@ def _reader_prompt(payload):
     return "\n".join(parts)
 
 
+def row_guide(text, rows):
+    """Resolve UI addresses against the draft visible when the author wrote this turn."""
+    if not rows or "条" not in text:
+        return {}
+    digits = "零一二三四五六七八九"
+    def ordinal(n):
+        if n < 10:
+            return digits[n]
+        if n < 100:
+            tens, units = divmod(n, 10)
+            return (digits[tens] if tens > 1 else "") + "十" + (digits[units] if units else "")
+        return str(n)
+
+    # Syntax only. Never infer a scene change or rewrite the user's words.
+    numbers = {key: n for row in rows for n in (row["幕"], row["条"]) for key in (str(n), ordinal(n))}
+    def label(r):
+        return f"第{r['幕']}幕第{r['条']}条 {r['人物']}·{r['类型']}「{r['内容'][:80]}」"
+
+    hits, seen = [], set()
+    act = None
+    for ref in re.finditer(r"第\s*([\d一二三四五六七八九十]+)\s*([幕条])", text):
+        value = numbers.get(ref[1])
+        if ref[2] == "幕":
+            act = value or -1
+            continue
+        if (act, ref[1]) in seen:
+            continue
+        seen.add((act, ref[1]))
+        targets = []
+        for i, row in enumerate(rows):
+            if row["条"] != value or act is not None and row["幕"] != act:
+                continue
+            targets.append(dict(该条=label(row), 下一条=label(rows[i+1]) if i+1 < len(rows) else "已到结尾"))
+        hits.append(dict(引用=ref[0], 对应条目=targets))
+        if len(hits) >= len(rows):
+            break
+    if not hits:
+        return {}
+    return {"条号说明":"按作者发言时的剧情表定位，动作也占一条。禁止把条号当成第几句对白或原文编号。"
+            "从该条开始包含本条，该条之后从下一条起。范围有缺口或多解时先核对，不自行换成别的条目。",
+            "改稿前条目定位":hits}
+
+
 def _list(values, n=80):
     if not isinstance(values, list) or len(values) > n:
         raise ValueError("请返回规定长度内的数组。")
@@ -448,6 +491,7 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
         payload["当前有效清单"] = checked(prior)
         if entries:
             payload["当前剧情条目"] = entries
+            payload.update(row_guide(text, entries))
             if original_image and not image_text:
                 payload["图片识读原文"] = _text(original_image, 6000)
     if bubbles:

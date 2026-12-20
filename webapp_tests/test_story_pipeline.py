@@ -740,6 +740,49 @@ def test_beat_retry_does_not_become_review(client, monkeypatch, tmp_path):
     assert starts == [("request",1),("beats",1),("beats",2)]
 
 
+def test_beat_conflict_keeps_independent_work_without_manual_repair(client, monkeypatch):
+    from webapp.services import intake, autodraft
+    events = [dict(type="action",actor="甲",text="挥手招呼"),
+              dict(type="dialogue",actor="甲",text="等等！",during=dict(text="挥手",en="waving")),
+              dict(type="action",actor="乙",text="停下脚步")]
+    monkeypatch.setattr(intake,"storyboard_chat",lambda *a,**kw:dict(outline=dict(
+        roles=[dict(name="甲"),dict(name="乙")],events=events)))
+    class Provider:
+        def invoke(self,*a,**kw):
+            return json.dumps(dict(join_previous=[2,3],slow=[2],pauses=[[3,1]]))
+    monkeypatch.setattr(autodraft,"_connector",Provider)
+    r=client.post("/api/scripts/chat",json=dict(mode="synopsis",arrange_beats=True,
+                  messages=[dict(role="user",content="按原话演")]))
+    assert r.status_code==200 and "beat_warning" not in r.json
+    result=r.json["outline"]
+    assert result["events"]==events and result["slow_events"]==["event_002"]
+    assert list(result["event_beats"].values())==["b1","b2","b2"]
+    assert result["beat_pauses"]=={"b2":1}
+
+
+def test_beats_outage_preserves_prior_and_returns_usable_story(client,monkeypatch,tmp_path):
+    import sqlite3
+    from webapp.services import intake,autodraft
+    plan=dict(roles=[dict(name="甲"),dict(name="乙")],events=[
+        dict(type="dialogue",actor="甲",text="走吗？"),dict(type="action",actor="乙",text="点头")])
+    monkeypatch.setattr(intake,"storyboard_chat",lambda *a,**kw:dict(outline=plan))
+    class Offline:
+        def invoke(self,*a,**kw): raise RuntimeError("private model response")
+    monkeypatch.setattr(autodraft,"_connector",Offline)
+    def run(messages):
+        r=client.post("/api/scripts/chat",json=dict(mode="synopsis",messages=messages,arrange_beats=True))
+        assert r.status_code==200 and "beat_warning" not in r.json
+        return r.json["outline"]
+    one=run([dict(role="user",content="出门")])
+    assert list(one["event_beats"].values())==["b1","b2"]
+    prior=dict(plan,event_beats={"event_001":"a","event_002":"a"},beat_pauses={"a":1.5})
+    two=run([dict(role="assistant",outline=prior),dict(role="user",content="再看看停顿")])
+    assert two["event_beats"]==prior["event_beats"] and two["beat_pauses"]==prior["beat_pauses"]
+    with sqlite3.connect(tmp_path/"story-diagnostics.sqlite3") as db:
+        details=db.execute("SELECT detail FROM story_steps WHERE stage='beats' AND event='fallback'").fetchall()
+        assert len(details)==2 and "private model response" not in str(details)
+
+
 def test_diagnostics_initializes_once_and_trims_in_batches(client, tmp_path):
     from contextlib import closing
     from flask import g

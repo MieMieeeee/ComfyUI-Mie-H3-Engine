@@ -294,6 +294,12 @@ def _sources(requirements, messages, speech, audit):
         turn = req["轮号"]
         entries = {}
         groups.append({"轮号":turn, "依据":entries})
+        # A later edit can move or renumber a row. Resolve against the preceding reply,
+        # outside the evidence catalogue, so a draft can never become author evidence.
+        prior = messages[2*turn-3].get("outline") if turn > 1 else None
+        if prior and "条" in req["要求"]:
+            rows = story_outline._reading_refs(story_outline.checked(prior))
+            groups[-1].update(material.row_guide(req["要求"], rows))
 
         def add(kind, value):
             # Independent of citation order or a model's guess at the turn.

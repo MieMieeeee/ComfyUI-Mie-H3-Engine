@@ -659,7 +659,7 @@ def list_storyboards_meta() -> list[dict]:
     return rows
 
 
-def validate_storyboard(payload: dict) -> dict:
+def validate_storyboard(payload: dict, *, slow_events=()) -> dict:
     """Check a script asset without writing it.
 
     Returns the errors and the render-risk warnings separately: an error
@@ -680,7 +680,7 @@ def validate_storyboard(payload: dict) -> dict:
         result.update(warning_service.summary([]))
         return result
     from webapp.services.production_review import review
-    report = review(cleaned, include_delivery=True)
+    report = review(cleaned, include_delivery=True, slow_events=slow_events)
     warnings = report["warnings"]
     result = {"ok": True, "errors": [], "warnings": warnings,
               "review_notes": report["notes"], "delivered_frames": report["delivered_frames"],

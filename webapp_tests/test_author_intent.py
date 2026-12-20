@@ -146,6 +146,33 @@ def test_edit_spoken_reaction_uses_current_quote_not_old_marks():
             material.merge(dict(lines=[bad]), [edit], before)
 
 
+def test_visible_row_address_is_bound_before_rewrite_and_review(monkeypatch):
+    from webapp.services import author_review, story_outline
+    from test_beat_contract import long_exchange
+    rows = [dict(actor="甲", type=e["type"], text=e["text"]) for e in long_exchange()["shots"][0]["events"]]
+    source = "按素材改编"
+    previous = dict(roles=[dict(name="甲")], setting="餐厅", events=rows, intent=material.merge({"lines":[]},[source]))
+    edit = "第1条到第5条是第一天的对话，第六条之后是第二天的对话"
+    messages = [dict(role="user",content=source), dict(role="assistant",outline=previous),
+                dict(role="user",content=edit)]
+    model = Model(dict(instruction_only="action"))
+    story_outline.understand(model, messages)
+    key = "改稿前条目定位"
+    hits = model.calls[0][0][key]
+    target = hits[-1]["对应条目"][0]
+    assert "换成毛血旺" in target["该条"] and "好。" in target["下一条"]
+    assert "那我不要了" not in target["该条"]
+    assert not material.row_guide("第六句之后",story_outline._reading_refs(previous))
+    current = dict(previous,events=rows[1:])
+    messages.append(dict(role="assistant",outline=current))
+    def review(system,data,parse):
+        assert data["作者要求"][1][key] == hits
+        assert key not in data["作者要求"][1]["依据"]
+        return dict(checks=[])
+    monkeypatch.setattr(author_review, "_ask", review)
+    author_review.story(current,messages)
+
+
 def test_revision_reader_sees_actual_action_and_retries_unsourced_line():
     from webapp.services import story_outline
     prior = material.merge(dict(lines=[dict(speaker="甲", text="……")]), ["……"])

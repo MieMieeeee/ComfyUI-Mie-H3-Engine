@@ -176,6 +176,60 @@ def test_arranger_retries_overlapping_dialogue(monkeypatch):
     assert list(o["event_beats"].values()) == ["b1","b2","b2"]
 
 
+def long_exchange():
+    result=board(["人物A动作：探身叫住服务员","人物A：服务员，我的干锅牛蛙不要了。",
+                  "人物B：已经在做了","人物A动作：视线下垂","人物A：好吧",
+                  "人物A：服务员，把我的干锅牛蛙换成毛血旺吧。","人物B：好。",
+                  "人物A动作：身体稍稍前倾","人物A：毛血旺还没做吧，那我不要了。","人物B动作：别开视线"])
+    shot=result["shots"][0]
+    result["target_duration_seconds"]=shot["duration_seconds"]=413/24
+    for e in shot["events"]:
+        if e["type"] == "dialogue":
+            e["during"]=dict(text="朝对方点头",en="nodding")
+    result.update(timing_mode="net_v1",event_beats={e["id"]:f"b{i}" for i,e in enumerate(shot["events"],1)})
+    return contract.validate_v2(result)
+
+
+def test_long_exchange_offers_verified_alternatives(client):
+    base=long_exchange()
+    report=client.post("/api/scripts/validate",json=dict(json=base)).json["delivery"]
+    issue=next(c for c in report["checks"] if c["code"]=="frame_range")
+    assert issue["frames"]==413
+    assert {c["mode"] for c in issue["choices"]}=={"hard_cut","video_only"}
+    for c in issue["choices"]:
+        assert "好吧" in c["after"]
+        response=client.post("/api/scripts/auto",json=dict(mode="revise",base_asset=base,
+                             discussion=dict(director_plan=c["plan"])))
+        assert response.status_code==200,response.json
+        updated=response.json["json"]
+        assert updated["shots"][1]["connection"]["mode"]==c["mode"]
+        assert [e for s in updated["shots"] for e in s["events"]]==base["shots"][0]["events"]
+        assert [n+beats.history(s,i) for i,(s,n) in enumerate(zip(updated["shots"],contract.allocate_frames(updated)))]==c["frames"]
+        assert max(c["frames"])<=362
+        assert abs(sum(contract.allocate_frames(updated))-413)<=8
+        assert not any(i["code"]=="frame_range" for i in client.post("/api/scripts/validate",json=dict(json=updated)).json["delivery"]["checks"])
+
+
+def test_choices_never_break_a_sustained_action(client):
+    base=long_exchange()
+    base["sustained_actions"]={"event_001":"event_010"}
+    report=client.post("/api/scripts/validate",json=dict(json=base)).json["delivery"]
+    assert not any(o["mode"]!="tight" for c in report["checks"] for o in c.get("choices",[]))
+
+
+def test_keep_one_take_offered_only_when_the_performance_fits(client):
+    base=long_exchange()
+    for event in base["shots"][0]["events"]:
+        event.pop("during",None)
+    payload=dict(json=base)
+    def choices():
+        return [o for c in client.post("/api/scripts/validate",json=payload).json["delivery"]["checks"]
+                for o in c.get("choices",[]) if o["mode"]=="tight"]
+    assert choices()[0]["frames"]==[362]
+    payload["slow_events"]=["event_006","event_009"]
+    assert not choices()
+
+
 def test_preflight_rejects_stale_renderer(monkeypatch):
     from webapp.services import application_render
     draft = script_application.describe(net())

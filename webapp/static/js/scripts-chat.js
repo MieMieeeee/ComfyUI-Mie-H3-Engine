@@ -322,6 +322,30 @@ function scriptConversation(looks = {}) {
         }
       }
     },
+    async previewTiming(option) {
+      if (!this.draft || this.busy || this.proposal) return;
+      this.busy = "正在预览拍法…";
+      this.chatError = "";
+      try {
+        await this.previewDirectorPlan(option.plan, "");
+        this.target = "";
+        this.stashChat();
+        this.reviewStoryOrBoard();
+        this.$nextTick(() => this.$refs.timingDiff?.scrollIntoView({block:"nearest"}));
+      } catch (error) {
+        this.chatError = "这份拍法暂时无法预览，当前稿未变。"+error.message;
+      } finally { this.busy = ""; }
+    },
+    async previewDirectorPlan(plan, target) {
+      const source = this.draft;
+      const data = await api.post("/api/scripts/auto", {
+        mode:"revise", base_asset:source.json, discussion:{target, director_plan:plan},
+      });
+      if (source !== this.draft || this.proposal) throw new Error("分镜已变化，请重新选择。");
+      data.author_intent ??= source.author_intent;
+      data.slow_events ??= source.slow_events;
+      this.proposal = data;
+    },
     async previewReview() {
       if (this.busy || !this.canPreviewReview || this.message.trim() || this.attachment) return;
       const report = this.authorReview;
@@ -329,11 +353,7 @@ function scriptConversation(looks = {}) {
       this.chatError = "";
       try {
         if (this.draft) {
-          const data = await api.post("/api/scripts/auto", {
-            mode: "revise", base_asset: this.draft.json,
-            discussion: {target: report.target, director_plan: report.plan},
-          });
-          this.proposal = data;
+          await this.previewDirectorPlan(report.plan, report.target);
         } else {
           const fixes = this.reviewIssues.filter(c => c.fix && c.repair === "action").map(c => c.location + "，" + c.fix);
           const user = {role:"user", content:"按原素材和已确认要求，仅修正以下问题。逐字保留所有对白和心声、说话人及顺序。语气和同步表演随本人对白修订，不能在台词里添加标注。其他内容保持原样。\n" + fixes.join("\n")};
@@ -365,16 +385,34 @@ function scriptConversation(looks = {}) {
       this.stashChat();
     },
     chatDelivery: null,
+    keptTiming: {},
+    get timingIssues(){
+      return (this.chatDelivery?.checks || []).filter(c=>c.code==="frame_range" && c.frames);
+    },
+    get otherChecks(){
+      const d=this.chatDelivery;
+      return d && {...d, checks:(d.checks||[]).filter(c=>c.code!=="frame_range" || !c.frames)};
+    },
+    timingTitle(mode){
+      return {tight:"一镜拍完",video_only:"接着上个画面拍",hard_cut:"切到下一镜"}[mode];
+    },
+    timingDetail(option){
+      if(option.mode==="tight")return "缩短到 "+option.seconds[0]+" 秒，不换镜头，表演会更紧凑。";
+      const quote=option.after.length>26 ? "…"+option.after.slice(-25) : option.after;
+      const change=option.mode==="video_only"?"沿用之前的画面，动作更连贯。":"重新取景，人物位置可能变化。";
+      return "在「"+quote+"」后分开，前后约 "+option.seconds.join(" 秒和 ")+" 秒。"+change;
+    },
     deliveryError: "",
     deliveryVersion: 0,
     get reviewBoard() { return this.styledBoard((this.proposal || this.draft)?.json || null); },
-    async checkDelivery(board) {
+    async checkDelivery(board, item=this.reviewItem) {
       const version = ++this.deliveryVersion;
       this.chatDelivery = null;
+      this.keptTiming = {};
       this.deliveryError = "";
       if (!board) return;
       try {
-        const result = await api.post("/api/scripts/validate", { json: board });
+        const result = await api.post("/api/scripts/validate", { json: board, slow_events:item?.slow_events });
         if (version !== this.deliveryVersion) return;
         this.chatDelivery = result.delivery || null;
         if (!this.chatDelivery) this.deliveryError = result.errors?.[0] || result.review_notes?.[0] || "未取得导演核对结果";
@@ -697,6 +735,36 @@ function scriptConversation(looks = {}) {
       this.stashChat();
     },
 
+    get rowBoundary() {
+      const o=this.outline;
+      if (!o || this.draft || this.storyProposal || !this.message.includes("条")) return null;
+      const match=/(?:第\s*([\d一二三四五六七八九十]+)\s*幕\s*)?第\s*([\d一二三四五六七八九十]+)\s*条\s*(?:之后|以后)/u.exec(this.message);
+      if (!match) return null;
+      const ordinal = s => {
+        if (Number(s)) return Number(s);
+        const digit = c => "零一二三四五六七八九".indexOf(c);
+        if (!s.includes("十")) return digit(s);
+        const [a,b]=s.split("十");
+        return (a ? digit(a) : 1)*10 + (b ? digit(b) : 0);
+      };
+      const rows=sceneTimeline(o.events,o.setting,o.scenes,o.roles,o).flatMap(block =>
+        outlineReadingGroups(block.events).flatMap(g => g.events.map(e=>({
+          act:block.act, number:e.number, text:e.text, actor:g.actor,
+        }))));
+      const hits=rows.filter(r=>r.number===ordinal(match[2]) && (!match[1] || r.act===ordinal(match[1])));
+      if (hits.length!==1) return null;
+      const index=rows.indexOf(hits[0]);
+      if (!rows[index+1]) return null;
+      return {start:match.index,end:match.index+match[0].length, choices:rows.slice(index,index+2)};
+    },
+    specifyStart(row) {
+      const range=this.rowBoundary;
+      if (!range || this.busy) return;
+      const prefix=this.message.slice(0,range.start);
+      this.message=prefix+(prefix.endsWith("从")?"":"从")+"第"+row.act+"幕第"+row.number+"条开始"+this.message.slice(range.end);
+      this.stashChat();
+      this.$refs.composer.focus();
+    },
     async sendChat() {
       const text = this.message.trim();
       const attachment = this.attachment;
@@ -757,7 +825,7 @@ function scriptConversation(looks = {}) {
         if (!this.draft) { this.storyStage = "cast"; this.storyAttempt = 1; }
         result ??= await api.post("/api/scripts/chat", request);
         if (!result.reply) throw new Error("没有收到助手回复。");
-        this.storyNotice = [result.review_warning, result.beat_warning].filter(Boolean).join(" ");
+        this.storyNotice = result.review_warning || "";
         this.beatIndex = this.beatEnd = 1;
         if (!this.draft) {
           if(result.outline?.intent?.style_evidence && result.outline.intent.style_evidence !== this.outline?.intent?.style_evidence)
@@ -902,6 +970,14 @@ function scriptConversation(looks = {}) {
     },
     async saveForApplication(result) {
       const json = {...this.styledBoard(result.json), name:this.draftName.trim() || result.json.name};
+      if (!this.draft && this.parked) {
+        this.busy = "正在检查拍摄时长…";
+        await this.checkDelivery(json, result);
+        if (this.timingIssues.length) {
+          this.resumeBoard();
+          return;
+        }
+      }
       if (this.reviewPending === result) await this.reviewTask;
       if (!result.authorReview || result.authorReview.target) {
         this.busy = "正在核对分镜…";

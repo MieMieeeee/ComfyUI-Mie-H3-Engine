@@ -5,7 +5,7 @@ import re
 from copy import deepcopy
 
 from tela_production import compile_application
-from tela_production.reference_prompt import frame_advice, split_hint
+from tela_production.reference_prompt import MAX_SAMPLE_FRAMES, frame_advice, split_hint, split_points
 from webapp.services import script_application as application
 
 _VIEW = re.compile(r"监控机位|监控视角|监控画面|俯拍|俯视|鸟瞰|高机位|仰拍|低机位|"
@@ -25,7 +25,85 @@ def _default_plan(draft):
     return compile_application(dict(document, acts=acts, bindings=[]), base_seed=0).plan["shots"]
 
 
-def delivery(draft):
+def _options(draft, plan, index, slow_events):
+    """Offer only edits which actually fix this act when recompiled."""
+    from mie_craft.script.beats import grid
+    from tela_production.preflight import performance_seconds
+    from . import director
+
+    board = draft["script"]
+    act, original = draft["acts"][index], plan[index]
+    if board.get("timing_mode") != "net_v1" or len(act["shot_ids"]) != 1:
+        return []
+    shots = board["shots"]
+    slot = next(i for i,s in enumerate(shots) if s["id"] == act["shot_ids"][0])
+    events = shots[slot]["events"]
+    history = original["context_length"]
+    choices = []
+
+    def offer(mode, change, after=""):
+        try:
+            edited = director.apply(board, change)
+            candidate = application.describe(edited)
+            actual = _default_plan(candidate)
+        except ValueError:
+            return False
+        count = 1 if mode == "tight" else 2
+        parts = actual[index:index+count]
+        if len(actual) != len(plan)+count-1 or len(parts) != count:
+            return False
+        expected = [a["event_ids"] for a in draft["acts"]]
+        expected[index:index+1] = [[e["id"] for e in s["events"]] for s in edited["shots"][slot:slot+count]]
+        if expected != [a["event_ids"] for a in candidate["acts"]]:
+            return False
+        for old, new in zip(plan[:index]+plan[index+1:], actual[:index]+actual[index+count:]):
+            if (old["length"], old["context_length"]) != (new["length"], new["context_length"]):
+                return False
+        if any(frame_advice(s["length"]) for s in parts):
+            return False
+        if count == 2 and parts[1]["context_length"] != (22 if mode == "video_only" else 0):
+            return False
+        choices.append(dict(mode=mode, plan=change, after=after, frames=[s["length"] for s in parts],
+                            seconds=[round((s["length"]-s["context_length"])/24, 2) for s in parts]))
+        return True
+
+    def minimum(rows, h):
+        return grid(max(1, performance_seconds(board, {"events":rows}, slow_events)), h)
+
+    if minimum(events, history) + history <= MAX_SAMPLE_FRAMES:
+        offer("tight", dict(timing=[dict(shot=slot+1,seconds=(MAX_SAMPLE_FRAMES-history)/24)]))
+    starts = []
+    pos = 1
+    for shot in shots:
+        starts.append(pos)
+        pos += len(shot["events"])
+    points = split_points(events, board, original)
+    # Prefer the end of a line over separating its setup from its speaker.
+    points.sort(key=lambda i: events[i-1]["type"] != "dialogue")
+    for mode,h in (("video_only",22),("hard_cut",0)):
+        for i in points:
+            left, right = minimum(events[:i], history), minimum(events[i:], h)
+            # Keep the original playing time to the nearest legal pair of lengths.
+            spare = original["length"] - history - left - right
+            for _ in range(round(spare / 17)):
+                if left + history <= right + h:
+                    left += 17
+                else:
+                    right += 17
+            if frame_advice(left+history) or frame_advice(right+h):
+                continue
+            connection = dict(mode=mode,reason="在完整表演之间分段，保留台词顺序。")
+            change = dict(starts=sorted(starts+[starts[slot]+i]),
+                          connections=[dict(shot=slot+2,connection=connection)],
+                          timing=[dict(shot=slot+1,seconds=left/24),dict(shot=slot+2,seconds=right/24)])
+            if offer(mode, change, events[i-1]["text"]):
+                break
+        if len(choices) >= 2:
+            break
+    return choices
+
+
+def delivery(draft, *, offer_choices=False, slow_events=()):
     board = draft["script"]
     roles = {r["id"]: r["name"] for r in board["roles"]}
     shots = {s["id"]: s for s in board["shots"]}
@@ -94,6 +172,10 @@ def delivery(draft):
         prompt = plan[i-1]["prompt"] if plan else []
         if plan and (advice := frame_advice(plan[i-1]["length"])):
             flag("frame_range", advice + split_hint(rows, board, plan[i-1]), [i], act["event_ids"])
+            if plan[i-1]["length"] > MAX_SAMPLE_FRAMES:
+                findings[-1].update(frames=plan[i-1]["length"], seconds=round(
+                    (plan[i-1]["length"]-plan[i-1]["context_length"])/24,2),
+                    choices=_options(draft,plan,i-1,slow_events) if offer_choices else [])
         definitions = [line for line in prompt if "<Subject " in line and "<d>" not in line]
         if lines and any(_HAN.search(pos) and any(pos in line for line in definitions)
                          for pos in act["blocking"].values()):

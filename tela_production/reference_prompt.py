@@ -187,10 +187,10 @@ def frame_advice(length):
     return ""
 
 
-def split_hint(events, script, timing):
-    """Propose, never apply, a hard cut on a complete beat near the target split."""
+def split_points(events, script, timing):
+    """Return complete beat boundaries in order of estimated balance."""
     if timing["length"] <= MAX_SAMPLE_FRAMES or len(events) < 2:
-        return ""
+        return []
     from mie_craft.script.contract import estimate_shot_seconds
 
     ids = [e["id"] for e in events]
@@ -213,7 +213,14 @@ def split_hint(events, script, timing):
         right = budget(events[i:])
         if max(left, right) <= MAX_SAMPLE_FRAMES:
             candidates.append((abs(left - right), i))
+    return [i for _, i in sorted(candidates)]
+
+
+def split_hint(events, script, timing):
+    if timing["length"] <= MAX_SAMPLE_FRAMES or len(events) < 2:
+        return ""
+    candidates = split_points(events, script, timing)
     if candidates:
-        i = min(candidates)[1]
+        i = candidates[0]
         return f" 可先试在本幕第 {i} 条后硬切，再重新估时。"
     return " 未找到兼顾节拍与估时的单一切点，请人工拆分。"

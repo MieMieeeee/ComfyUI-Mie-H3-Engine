@@ -1039,6 +1039,7 @@ def write(connector, turns, image=None):
     context = {"素材": _original_image(turns) or turns[0]["content"], "作者要求": turns[-1]["content"]}
     if previous:
         context["上一稿幕及条目"] = refs
+        context.update(intent.row_guide(turns[-1]["content"], refs))
         context["锁定的逐字替换"] = replacements
         context["在旧事件之后插入的幻想原话"] = insertions
         context["上一稿场景声明"] = previous.get("scenes", [])

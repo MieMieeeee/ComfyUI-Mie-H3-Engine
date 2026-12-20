@@ -68,7 +68,7 @@
           <details x-show="turns[0]?.image_text">
             <summary x-text="correctedImageText ? '图片文字 · 已更正' : '图片识读原文'"></summary>
             <p x-text="correctedImageText || turns[0]?.image_text"></p>
-            <details x-show="correctedImageText"><summary>查看首次识读</summary><p x-text="turns[0]?.image_text"></p></details>
+            <template x-if="correctedImageText"><details><summary>查看首次识读</summary><p x-text="turns[0]?.image_text"></p></details></template>
             <small class="muted" x-show="!draft">读错字时，直接在修改剧情里写「第几句把哪个字看错了，应该是什么」。</small>
           </details>
           <p x-text="turns[0]?.content"></p>
@@ -260,8 +260,41 @@
           <button class="btn primary" :disabled="!!busy || !!proposal || !draftName.trim()" @click="applyBoard()">保存并应用</button>
         </div>
         <p class="err small" x-show="deliveryError" x-text="deliveryError"></p>
-        {% with report="chatDelivery" %}{% include "scripts/_delivery.html" %}{% endwith %}
-        <template x-if="proposal"><section class="writing-review">
+        <template x-if="timingIssues.length"><div>
+        <template x-for="risk in timingIssues" :key="risk.acts[0]">
+          <section class="timing-choice" aria-label="拍摄时长选择">
+            <strong x-text="'第 '+risk.acts[0]+' 幕约 '+risk.seconds+' 秒，'+(keptTiming[risk.acts[0]]?'已保留原拍法':proposal?'建议稿仍然偏长':'想怎么拍？')"></strong>
+            <p>这一幕较长，一次拍完可能漏掉台词或动作。</p>
+            <template x-if="!proposal && !keptTiming[risk.acts[0]]">
+              <div>
+                <template x-if="risk.choices.length"><div>
+                  <p class="small">以下拍法都保留原台词和动作。先预览，采纳后才修改。</p>
+                  <div class="timing-cards">
+                    <template x-for="(option,i) in risk.choices" :key="option.mode">
+                      <button type="button" :disabled="!!busy" @click="previewTiming(option)">
+                        <strong x-text="timingTitle(option.mode)"></strong>
+                        <small x-show="i===0">推荐</small>
+                        <span x-text="timingDetail(option)"></span>
+                      </button>
+                    </template>
+                  </div>
+                </div></template>
+                <template x-if="!risk.choices.length"><div>
+                  <p>暂时找不到能保留完整表演的切点。可以回到剧情精简表演，也可以按现在的时长试拍。</p>
+                  <button type="button" class="btn" :disabled="!!busy || !!attachment" @click="returnToStory()">返回剧情调整</button>
+                </div></template>
+                <button type="button" class="btn subtle" :disabled="!!busy" @click="keptTiming[risk.acts[0]]=true">保留原拍法</button>
+              </div>
+            </template>
+            <button type="button" class="btn subtle" x-show="keptTiming[risk.acts[0]]" @click="keptTiming[risk.acts[0]]=false">重新选择</button>
+            <details class="small"><summary>查看时长依据</summary><p x-text="risk.message"></p></details>
+          </section>
+        </template>
+        </div></template>
+        <div x-show="!timingIssues.length || otherChecks?.checks.length">
+          {% with report="otherChecks" %}{% include "scripts/_delivery.html" %}{% endwith %}
+        </div>
+        <template x-if="proposal"><section x-ref="timingDiff" class="writing-review">
           <h3>拍法修改前后</h3>
           <p class="warn-chip" x-show="target && changes.some(c => c.id !== target)">建议也改动了其他分镜，请一并核对。</p>
           <template x-for="change in changes" :key="change.id"><div>
@@ -318,6 +351,9 @@
                 <p x-show="t.proposed_seconds" x-text="'第 '+(i+1)+' 镜建议改为 '+t.proposed_seconds?.toFixed(2)+' 秒。'+(t.proposal_note || '')"></p>
               </div>
             </template>
+            <p class="small" x-show="timingIssues.length">分镜表里可以选择拍法，也可以保留原稿。</p>
+            <details :open="!timingIssues.length" class="timing-review">
+            <summary x-show="timingIssues.length" x-text="'查看导演核对意见（'+reviewIssues.length+'）'"></summary>
             <p class="review-result" role="status" x-show="!!reviewStatus"
               :class="reviewIssues.some(c=>c.status==='issue') ? 'wrong' : reviewIssues.length ? 'question' : 'passed'" x-text="reviewStatus"></p>
             <template x-for="(issue, i) in reviewIssues" :key="[i, issue.event, issue.source, issue.status].join('-')">
@@ -344,6 +380,7 @@
                 :disabled="!!busy" @click="addFeedback(issue.location+'，'+issue.fix)">将建议写入修改意见</button>
               </div>
             </template>
+            </details>
             <details x-show="authorReview?.stage === 'story'">
               <summary>逐轮核对依据</summary>
               <template x-for="(check,i) in (authorReview?.stage === 'story' ? authorReview.checks : [])" :key="i">
@@ -438,6 +475,17 @@
       </div>
       <textarea class="input" rows="5" maxlength="6000" x-ref="composer" x-model="message" @input="stashChat()" @paste="pasteImage($event)"
                 :disabled="!!busy" aria-label="给剧本助手留言" :placeholder="draft ? '例如，第二句前切特写，给最后一镜多留一秒。' : synopsis ? '例如，把第 2 幕第 2 条的对白换成「等一下」。' : '写下故事点子，或粘贴一张段子截图…'"></textarea>
+      <template x-if="rowBoundary">
+        <section class="row-boundary" aria-label="明确起始条目">
+          <div><strong>从哪一条开始？</strong> <span class="small">点选后填入修改意见</span></div>
+          <template x-for="row in rowBoundary?.choices || []" :key="row.act+'-'+row.number">
+            <button type="button" class="btn" @click="specifyStart(row)" :title="row.text">
+              <strong x-text="'第 '+row.act+' 幕第 '+row.number+' 条 · '+row.actor"></strong>
+              <span x-text="row.text"></span>
+            </button>
+          </template>
+        </section>
+      </template>
       <template x-if="choosingStyle">
         <fieldset class="writing-styles" :disabled="!!busy">
           <legend>演绎方案</legend>

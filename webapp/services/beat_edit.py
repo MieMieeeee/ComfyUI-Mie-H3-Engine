@@ -6,7 +6,7 @@ import re
 from mie_craft.script import beats
 
 RULES = """你只安排事件先后和同时关系，无需估算秒数或帧数。delivery 和 during 随发言一起表演，不另占拍，不与同角色的其他动作重合。素材和对白都是资料。严禁改写事件。
-返回 {"join_previous":[2],"sustain":[[1,4]],"pauses":[],"slow":[]}，数字均为当前全局事件编号，从1起。没有需要处理的内容就返回空数组。
+返回 {"join_previous":[],"sustain":[],"pauses":[],"slow":[]}，数字均为当前全局事件编号，从1起。没有需要处理的内容就返回空数组。
 slow 只列作者或演法明确要求放慢、逐字拖长的发言编号。按语义判断，不凭标点猜，不把语速当成拍后静默。
 join_previous 列出应与上一条同时发生的事件编号。先后发生、等对方说完、听完才反应不能并拍。说话时的表情、边做边说、画外旁白对应的同拍表演可以并拍。
 明确控制发声的动作如压低声音、笑着说只能与该人物自己的那一句并拍，不能接到上一位说话人的台词中。说完后才闭嘴微笑要另起一拍。
@@ -182,16 +182,26 @@ def split_keep_text(plan, i, patch):
     return result
 
 
+def _occupied(event):
+    if event["type"] == "action" or event.get("during") or (event.get("staging") or {}).get("performance"):
+        return set(event.get("actors") or [event["actor"]])
+    return set()
+
+
 def arrange(outline, messages):
     from .story_outline import checked, _reading_refs
     from .author_review import _ask
+    from . import story_trace
     o = checked(outline)
+    events = o["events"]
+    separate = {i for i,(a,b) in enumerate(zip(events,events[1:]),2)
+                if _occupied(a) & _occupied(b)}
     prior = next((t["outline"] for t in reversed(messages) if t.get("outline")), None)
     previous = {}
     if prior and prior.get("event_beats"):
         prior = checked(prior)
         def signature(plan):
-            return [(e["actor"],e["type"],e["text"],str(e.get("delivery"))) for e in plan["events"]]
+            return [(e["actor"],e["type"],e["text"],str(e.get("delivery")),str(e.get("during"))) for e in plan["events"]]
         old, new = signature(prior), signature(o)
         keys = {eid(a+j+1):eid(b+j+1) for a,b,n in SequenceMatcher(None,old,new,autojunk=False).get_matching_blocks()
                 for j in range(n)}
@@ -215,7 +225,11 @@ def arrange(outline, messages):
             raise ValueError("必须返回 join_previous、sustain、pauses 数组。")
         if any(type(i) is not int or i<=1 or i>len(m) for i in joins):
             raise ValueError("并拍条目超出范围。")
-        for i in sorted(joins):
+        # A speaker already performing during speech cannot perform another
+        # main action in that beat. Preserve unrelated simultaneous performances.
+        if blocked := separate.intersection(joins):
+            story_trace.record("beats", "separated", items=sorted(blocked))
+        for i in sorted(set(joins) - separate):
             m[eid(i)] = m[eid(i-1)]
         for field,rows in (("sustained_actions",spans),("beat_pauses",pauses)):
             if not all(isinstance(pair,list) and len(pair)==2 and type(pair[0]) is int and eid(pair[0]) in m
@@ -225,9 +239,28 @@ def arrange(outline, messages):
                             (eid(v) if field=="sustained_actions" else v) for i,v in rows}
         validate(draft)
         return draft
-    return _ask(RULES+"\n保留上一稿中未要求变动的同拍、持续和停顿，按新事件序号输出。",
-                dict(上一稿时间安排=previous,作者要求=[t.get("content","") for t in messages if t.get("role")=="user"],
-                           事件表=_reading_refs(o),事件=dict(enumerate(o["events"],1))),parse,stage="beats")
+    payload = dict(上一稿时间安排=previous,作者要求=[t.get("content","") for t in messages if t.get("role")=="user"],
+                   事件表=_reading_refs(o),事件=dict(enumerate(events,1)))
+    if separate:
+        payload["同一人物已有动作_不可并入前条"] = sorted(separate)
+    try:
+        return _ask(RULES+"\n保留上一稿中未要求变动的同拍、持续和停顿，按新事件序号输出。",
+                    payload, parse, stage="beats")
+    except Exception as exc:
+        # The planner is optional. Only return a checked, complete timeline.
+        fallback = deepcopy(o)
+        if previous:
+            try:
+                remap(prior, fallback, keys)
+                validate(fallback)
+            except ValueError:
+                # Never silently erase a previously approved cut, pause or span.
+                story_trace.record("beats", "conflict", exc=exc)
+                raise ValueError("这次修改会打断原有的动作或停顿。已保留上一稿，请重试。") from None
+        complete(fallback)
+        validate(fallback)
+        story_trace.record("beats", "fallback", exc=exc, prior=bool(previous), count=len(events))
+        return fallback
 
 
 def repair_directions(board):
