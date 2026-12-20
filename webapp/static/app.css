@@ -493,7 +493,8 @@ textarea.input.code {
 .author-review p { margin: 4px 0; }
 .author-review summary { cursor: pointer; font-size: var(--text-sm); }
 .author-issue { padding-block: 8px; border-top: 1px solid var(--color-border); }
-.author-review .btn:not(.subtle) { margin-top: 8px; }
+.author-review .btn:not(.subtle), .author-review .panel-head-actions { margin-top: 8px; }
+.author-review .panel-head-actions > .btn { margin-top: 0; }
 .writing-desk { max-width: 720px; margin: clamp(24px, 6vh, 68px) auto; }
 .writing-desk.with-board { max-width: none; margin: 16px 0 0; display: grid; grid-template-columns: minmax(265px, .75fr) minmax(0, 1.55fr); gap: 22px; align-items: start; }
 .writing-dialog, .writing-review { padding: 18px; background: var(--bg-input); border: 1px solid var(--border-default); border-radius: 10px; }
@@ -841,6 +842,7 @@ textarea.input.code {
 }
 @media (max-width: 1110px) {
   .writing-desk.with-source { grid-template-columns: minmax(0, 1fr) 296px; }
+  .author-review .panel-head-actions > .btn { padding-inline: 6px; }
   .writing-desk.with-source .writer-source {
     position: static; grid-column: 1/-1; max-height: 112px; padding: 8px 14px;
     border-right: 0; border-bottom: 1px solid var(--border-default);

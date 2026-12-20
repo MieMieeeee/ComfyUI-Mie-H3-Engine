@@ -1479,6 +1479,13 @@ def test_author_choice_keeps_one_counter_finding_without_rewriting_or_losing_inp
     box.fill("正在点餐，大姐插队")
     button(page, "生成剧情").click()
     opening = page.locator(".author-issue").filter(has_text="让顾客伸手点餐")
+    actions = opening.locator(".panel-head-actions button:visible")
+    opening.get_by_role("button", name="自行修改").wait_for()
+    for width in (1024, 1280, 1440, 1920):
+        page.set_viewport_size({"width":width, "height":900})
+        assert actions.all_text_contents() == ["采纳建议", "保留原稿", "自行修改"]
+        bounds = actions.evaluate_all("buttons => buttons.map(b => [b.offsetTop, b.offsetHeight])")
+        assert bounds[0] == bounds[1] == bounds[2], (width, bounds)
     opening.get_by_role("button", name="采纳建议").click()
     button(page, "保留原剧情").click()
     box.fill("我还想改一下结尾")
