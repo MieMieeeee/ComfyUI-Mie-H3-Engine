@@ -511,20 +511,42 @@ def execution_parts(script):
     return {k: versions.fingerprint(v) for k, v in parts.items()}
 
 
-def execution_changes(name, script):
+def _execution_basis(name, script):
     record = _load_sync().get(name) or {}
     basis = record.get("execution_basis")
     if not basis and record.get("hash"):
-        # Older confirmations have only aggregate hashes.
+        # Old confirmations cannot identify individual fields. Keep any
+        # outstanding review when copying a board, even across multiple copies.
         state = execution_state(name, script)
-        return [execution_reason(state)] if state != "confirmed" else []
+        if state != "confirmed":
+            return {**execution_parts(script), execution_reason(state): "pending"}
+        return execution_parts(script)
     if not basis:
         index = versions.read_index(name)
         basis = index.get("execution_basis")
         if not basis and len(index["items"]) > 1:
             basis = execution_parts(versions.read_version(name, index["items"][0]["number"]))
-    if not basis:
-        return []
+    return basis or execution_parts(script)
+
+
+def copy_execution_basis(origin, target):
+    """Resolve the server's baseline, never a client-supplied list of changed fields."""
+    if not isinstance(origin, dict) or not isinstance(origin.get("name"), str) or not origin.get("revision"):
+        raise ValueError("另存时需要原剧本名称和版本。")
+    name = _library.validate_name(origin["name"])
+    try:
+        source, _ = _script_asset.load_storyboard(library_dir(), name)
+    except (FileNotFoundError, ValueError):
+        source = None
+    if source is None or versions.fingerprint(source) != origin["revision"]:
+        # Saving under a new name is the escape hatch for a stale local draft.
+        # Keep the work, but do not silently certify the current pair.
+        return {**execution_parts(target), "原剧本版本已变化，请核对副本": "pending"}
+    return _execution_basis(name, source)
+
+
+def execution_changes(name, script):
+    basis = _execution_basis(name, script)
     current = execution_parts(script)
     labels = {"look": "画风", "setting": "环境", "scene": "场景", "light": "光照",
               "light_text": "光照说明", "roles": "人物", "character_designs": "外貌"}
@@ -573,7 +595,7 @@ def execution_reason(state: str) -> str:
 
 
 def save_storyboard(payload: dict, note: str = "", *,
-                    create_only: bool = False, expected_revision=None) -> dict:
+                    create_only: bool = False, expected_revision=None, copy_from=None) -> dict:
     """Validate and write a script asset.
 
     The write goes through the version store: the copy that is being
@@ -582,7 +604,8 @@ def save_storyboard(payload: dict, note: str = "", *,
     shows up in the version list.
     """
     result = versions.save_versioned(str(payload.get("name") or ""), payload,
-                                     note=note, create_only=create_only, expected_revision=expected_revision)
+                                     note=note, create_only=create_only, expected_revision=expected_revision,
+                                     copy_from=copy_from)
     cleaned = result.get("json") or {}
     return {
         "name": cleaned.get("name", ""),

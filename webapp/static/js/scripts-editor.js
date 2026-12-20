@@ -26,7 +26,11 @@ function scriptsPage() {
     warningLevels: ["err", "warn", "info"],
     loadError: "",              /* 这份剧本读不出来时的原因（面板上直接说） */
     warnOpen: false,
-    openSeq: 0, loadedRevision: "",
+    openSeq: 0, loadedName: "", loadedRevision: "",
+    get editorOrigin() {
+      return this.loadedName && this.loadedRevision
+        ? {name:this.loadedName, revision:this.loadedRevision} : null;
+    },
     baseline: "",              /* 打开/保存时的模型快照（用来算未保存） */
     sourceSnapshot: "",        /* 镜像所对应的那一版中文源文本 */
     executionState: "unknown", /* confirmed | changed | edited | unknown */
@@ -38,7 +42,7 @@ function scriptsPage() {
     recoveredDraft: null,      /* 本地找到的草稿，等人决定恢复还是丢弃 */
     draftOpen: false,
     chatOpen: false,
-    chatSeed: null,
+    chatSeed: null, chatOrigin: null,
     drafting: false,
     fixing: false,              /* 正在按风险改：可能是模型在写，等一会儿 */
     versionInfo: { current: 0, items: [] },  /* 这一份剧本的版本历史 */
@@ -256,7 +260,7 @@ function scriptsPage() {
       if (!this.model || !this.isDirty) return;
       const draft = {
         model: this.model, grouping: this.grouping, durations: this.shotDurations,
-        revision: this.loadedRevision, snapshot: this.saveSnapshot(),
+        origin: this.editorOrigin, revision: this.loadedRevision, snapshot: this.saveSnapshot(),
         raw: this.jsonDirty ? this.rawText : null,
       };
       if (this.intakeLoaded && this.intake && this.intake.candidate) {
@@ -284,6 +288,7 @@ function scriptsPage() {
       if (!this.recoveredDraft) return;
       const draft = this.recoveredDraft.draft || this.recoveredDraft;
       this.recoveredDraft = null;
+      if (draft.origin) this.loadedName = draft.origin.name;
       if (draft.revision && draft.revision !== this.loadedRevision) {
         this.loadedRevision = draft.revision;
         this.okMessage = "草稿来自旧版，请另存为新名称，避免覆盖新版。";
@@ -344,6 +349,7 @@ function scriptsPage() {
       const ticket = ++this.openSeq;
       this.validateSeq++;
       this.selected = name;
+      this.loadedName = name;
       this.loadedRevision = "";
       this.model = this.cleaned = null;
       this.jsonDirty = false;
@@ -397,6 +403,7 @@ function scriptsPage() {
       this.chatOpen = false;
       if (this.saveBusy) return;
       if (!this.confirmDiscard("新建剧本")) return;
+      this.loadedName = "";
       this.openSeq++;
       this.validateSeq++;
       this.loadedRevision = "";
@@ -811,6 +818,7 @@ function scriptsPage() {
     showScriptChat(reviseCurrent = false) {
       if (this.intake?.readBusy || this.intake?.genBusy || this.drafting) return;
       this.chatSeed = reviseCurrent && this.model ? this.buildPayload() : null;
+      this.chatOrigin = this.chatSeed ? this.editorOrigin : null;
       this.draftOpen = false;
       this.intakeOpen = false;
       this.chatOpen = true;
@@ -859,10 +867,11 @@ function scriptsPage() {
         // 底稿要用保存时那份：编辑器里的原始对象带着空的角色描述，
         // 契约不收空串，修订会直接被拒。
         if (this.draftForm.mode === "revise") body.base_asset = this.buildPayload();
+        const origin = body.base_asset ? this.editorOrigin : null;
         const result = await api.post("/api/scripts/auto", body);
         this.draftOpen = false;
         this.applyDraftResult(result.json, result.notes,
-                              this.draftForm.mode === "revise" ? "AI 修订" : "AI 起草");
+                              this.draftForm.mode === "revise" ? "AI 修订" : "AI 起草", origin);
       } catch (error) {
         this.errors = [error.message];
       } finally {
@@ -1008,14 +1017,16 @@ function scriptsPage() {
 
     saveBusy: false,
 
-    async persistScript(json, note, createOnly) {
+    async persistScript(json, note, createOnly, origin = this.editorOrigin) {
       const body = {json, note};
+      if (origin && origin.name !== json.name) body.copy_from = origin;
       if (createOnly) body.on_exists = "create";
-      else body.expected_revision = this.loadedRevision;
+      else body.expected_revision = origin?.revision || this.loadedRevision;
       let response = await this.intakePost("/api/scripts", body);
       if (response.status === 409 && response.data.code === "exists") {
         if (!window.confirm(`${response.data.error}\n\n保存为该剧本的新版本？取消后可以修改名字另存。`)) return null;
-        response = await this.intakePost("/api/scripts", { ...body, on_exists: "replace", expected_revision:response.data.revision });
+        const revision = origin?.name === json.name ? origin.revision : response.data.revision;
+        response = await this.intakePost("/api/scripts", { ...body, on_exists: "replace", expected_revision:revision });
       }
       if (response.status !== 200) throw new Error(response.data.error || "剧本保存失败");
       return response.data;
@@ -1033,6 +1044,7 @@ function scriptsPage() {
           !previousName || json.name !== previousName);
         if (!result) return false;
         this.selected = result.name;
+        this.loadedName = result.name;
         this.loadedRevision = result.revision;
         if (result.execution_changes?.length) this.executionState = "changed";
         if (sent !== this.saveSnapshot() || this.jsonDirty) {

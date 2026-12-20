@@ -266,17 +266,18 @@ def check_storyboard_execution(cleaned: dict) -> None:
 
 
 def save_versioned(name: str, payload: dict, note: str = "", *,
-                   create_only: bool = False, restore: bool = False, expected_revision=None) -> dict:
+                   create_only: bool = False, restore: bool = False, expected_revision=None,
+                   copy_from=None) -> dict:
     cleaned = contract.validate_v2(payload)
     if not restore:
         check_storyboard_execution(cleaned)
     with _save_lock:
         if expected_revision is not None:
             check_revision(cleaned["name"], expected_revision)
-        return _save_versioned(name, cleaned, note, create_only)
+        return _save_versioned(name, cleaned, note, create_only, copy_from)
 
 
-def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool) -> dict:
+def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool, copy_from) -> dict:
     """Save a board as a new version of a script.
 
     The order matters. The version file is written before the live
@@ -307,8 +308,11 @@ def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool) -> d
 
     # Keep this even when the earliest snapshot is pruned.
     if "execution_basis" not in index:
-        from webapp.services.library import execution_parts
-        index["execution_basis"] = execution_parts(live or cleaned)
+        from webapp.services.library import copy_execution_basis, execution_parts
+        if not existed and copy_from is not None:
+            index["execution_basis"] = copy_execution_basis(copy_from, cleaned)
+        else:
+            index["execution_basis"] = execution_parts(live or cleaned)
     digest = fingerprint(cleaned)
     current = int(index.get("current") or 0)
     if isinstance(live, dict) and fingerprint(live) == digest:

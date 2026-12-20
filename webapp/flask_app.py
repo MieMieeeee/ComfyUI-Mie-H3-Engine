@@ -382,6 +382,7 @@ def create_app() -> Flask:
             return jsonify(library.save_storyboard(
                 payload, note=str(data.get("note") or ""),
                 create_only=data.get("on_exists") == "create",
+                copy_from=data.get("copy_from"),
                 expected_revision=data.get("expected_revision")))
         except versions.RevisionConflict as exc:
             return jsonify({"error": str(exc), "code": "conflict"}), 409

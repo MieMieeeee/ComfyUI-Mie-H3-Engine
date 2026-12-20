@@ -21,6 +21,49 @@ def change(data):
     event["text"] = new
 
 
+@pytest.mark.parametrize("mode", ["title", "edit", "pending", "old-tab"])
+def test_copy_keeps_execution_review_across_rename(client, mode):
+    from tela_production import compile_application
+    data = board()
+    source = library.save_storyboard(data)
+    library.confirm_execution("sample", library.get_storyboard("sample")["json"])
+    if mode != "title":
+        change(data)
+    if mode in ("pending", "old-tab"):
+        updated = library.save_storyboard(data)
+        if mode == "pending":
+            source = updated
+    origin = dict(name="sample", revision=source["revision"])
+    reply = client.post("/api/scripts", json=dict(json=dict(data, name="copy"),
+                        on_exists="create", copy_from=origin))
+    assert reply.status_code == 200
+    url = "/api/script-applications/copy"
+    def confirm():
+        d = client.get(url).get_json()
+        return client.post(url, json=dict(action="confirm", board_hash=d["board_hash"],
+                           revision=d["revision"], expected_input_hash=d["input_hash"]))
+    if mode == "title":
+        assert not reply.get_json()["execution_changes"]
+        assert confirm().get_json()["confirmed"]
+        return
+    assert confirm().status_code == 400
+    assert client.get(url + "?confirmed=1").status_code == 409
+    if mode != "old-tab":
+        assert "动作 event_001" in reply.get_json()["execution_changes"]
+    saved = library.get_storyboard("copy")
+    fixed = saved["json"]
+    fixed["execution"]["directions"]["event_001"] = "Character 2 lowers her head and looks at her toes."
+    updated = library.save_storyboard(fixed, expected_revision=saved["revision"])
+    assert confirm().status_code == 400
+    assert client.post("/api/scripts/copy/confirm_execution",
+                       json={"expected_revision": updated["revision"]}).status_code == 200
+    assert confirm().get_json()["confirmed"]
+    handoff = client.get(url + "?confirmed=1").get_json()
+    prompt = str(compile_application(handoff, base_seed=192614).plan["shots"][0]["prompt"])
+    assert "lowers her head" in prompt and "raises her chin" not in prompt
+    assert "raises her chin" in library.get_storyboard("sample")["json"]["execution"]["directions"]["event_001"]
+
+
 def test_old_tab_cannot_overwrite_or_confirm(client):
     data = board()
     saved = library.save_storyboard(data)

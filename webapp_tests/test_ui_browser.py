@@ -1453,10 +1453,32 @@ def test_editor_ignores_late_load_and_keeps_post_save_typing(page):
     with page.expect_response(lambda r:r.url.endswith("/api/scripts") and r.request.method=="POST") as saved:
         delayed.pop().continue_()
     assert saved.value.ok and saved.value.json()["name"] == "race-typed"
+    assert not saved.value.json()["execution_changes"]
     page.get_by_text("后续修改尚未保存", exact=False).first.wait_for()
     assert editor.input_value() == "race-next"
     assert not page.locator(".split-detail a", has_text="应用剧本").is_visible()
     page.wait_for_function("() => JSON.parse(localStorage.getItem('mie-script-draft:race-typed'))?.model.name==='race-next'")
+
+
+def test_rename_copy_keeps_action_review(page):
+    path = pathlib.Path(__file__).resolve().parents[1] / "webapp/examples/red_bean.application.json"
+    asset = json.loads(path.read_text(encoding="utf8"))["script"]
+    asset["name"] = "rename-original"
+    reply = page.request.post(BASE + "/api/scripts", data={"json": asset})
+    assert reply.ok, reply.text()
+    page.set_default_timeout(8000)
+    page.goto(BASE + "/scripts?script=rename-original", wait_until="networkidle")
+    button(page, "✏️ 编辑").click()
+    page.get_by_placeholder("剧本名字").fill("rename-copy")
+    text = page.locator(".editor-pane textarea.code").first
+    old = asset["shots"][0]["events"][0]["text"]
+    assert old in text.input_value()
+    text.fill(text.input_value().replace(old, "低下头，盯着脚尖。"))
+    with page.expect_response(lambda r: r.url.endswith("/api/scripts") and r.request.method == "POST") as saved:
+        page.get_by_role("button", name="💾 保存", exact=True).click()
+    assert saved.value.ok, saved.value.text()
+    assert "动作 event_001" in saved.value.json()["execution_changes"]
+    assert page.request.get(BASE + "/api/script-applications/rename-copy?confirmed=1").status == 409
 
 
 def test_split_only_restores_and_applies_saved_shots(page):

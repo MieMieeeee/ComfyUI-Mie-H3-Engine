@@ -876,7 +876,7 @@ function scriptConversation(looks = {}) {
       const json = {...this.styledBoard(result.json), name:this.draftName.trim() || result.json.name};
       const confirmed = (result.author_intent || this.activeVersion?.outline?.intent)?.directives || [];
       const note = ["从对话起草", ...confirmed.filter(d=>d.confirmation).map(d=>d.evidence)].join("\n");
-      const response = await this.persistScript(json, note, true);
+      const response = await this.persistScript(json, note, true, this.chatOrigin || null);
       if (response) {
         this.finishChat();
         window.location.assign("/apply?script=" + encodeURIComponent(response.name));
@@ -1054,8 +1054,7 @@ function scriptConversation(looks = {}) {
       const json = {...this.styledBoard(this.draft.json), name: this.draftName.trim() || this.draft.json.name};
       const confirmed = (this.draft.author_intent || this.outline?.intent)?.directives?.filter(d=>d.confirmation) || [];
       const note = [this.chatSeed ? "按对话修订" : "从对话起草", ...confirmed.map(d=>d.evidence)].join("\n");
-      this.applyDraftResult(json, this.draft.notes, note);
-      if (this.chatSeed && json.name === this.chatSeed.name) this.selected = json.name;
+      this.applyDraftResult(json, this.draft.notes, note, this.chatOrigin || null);
       this.chatOpen = false;
       return true;
     },

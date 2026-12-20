@@ -1504,17 +1504,18 @@ const scriptsIntakePart = {
     this.intakeStash();
   },
 
-  applyDraftResult(json, notes, changeNote) {
+  applyDraftResult(json, notes, changeNote, origin = null) {
     this.openSeq++;
     this.validateSeq++;
-    this.loadedRevision = "";
+    this.loadedName = origin?.name || "";
+    this.loadedRevision = origin?.revision || "";
     this.model = normalizeStoryboardModel(json);
     this.cleaned = json;
     this.tab = "preview";
     this.draftNotes = notes || [];
     this.jsonDirty = false;
     this.rawText = "";
-    this.selected = ""; /* 还没入库：保存后才有名字 */
+    this.selected = origin?.name === json.name ? origin.name : "";
     this.changeNote = changeNote;
     this.syncDerived();
     this.adoptGroupingFromShots();
