@@ -37,6 +37,26 @@
   </template>
   <template x-for="row in card.parts" :key="row.slot_id">
     <div class="ap-part" x-show="!['h3','inherit'].includes(row.choice.mode)">
+      <template x-if="row.kind==='composition' && ['interactive','auto'].includes(row.choice.mode)">
+        <div class="ap-composition-inputs">
+          <div class="ap-line"><b>构图参考</b>
+            <small x-text="'环境底图和开场角色 · 已引用 '+pictureSources(row).length+' 张'"></small>
+          </div>
+          <div class="ap-references">
+            <template x-for="source in sourceRows(row)" :key="source.slot_id">
+              <button class="ap-ref" :disabled="!preview(source)" @click="large=preview(source);$refs.light.showModal()">
+                <span class="ap-ref-image">
+                  <template x-if="preview(source)"><img :src="preview(source)" :alt="source.label"></template>
+                  <span x-show="!preview(source)" x-text="source.kind==='scene'?'场景':'角色'"></span>
+                </span>
+                <b x-text="source.kind==='scene'?'环境底图':roleName(source.role_id)"></b>
+                <small :class="{'ap-accent':source.status==='ready'}" x-text="sourceStatus(source)"></small>
+              </button>
+            </template>
+          </div>
+          <small x-show="!pictureSources(row).length && !row.choice.base_ref">若要固定人物和布景，请先在「选择演员」绑定角色图，再选择并确认环境底图。</small>
+        </div>
+      </template>
       <label x-show="card.choice.mode==='existing' && !card.choice.name" class="btn">
         <span x-text="'上传'+partName(row)"></span>
         <input type="file" hidden :aria-label="'上传'+row.label" :accept="row.kind==='voice'?'.wav,.mp3':'.jpg,.jpeg,.png,.webp'" @change="upload(row,$event.target)">
@@ -44,7 +64,7 @@
       <template x-if="card.choice.mode==='interactive'"><div>
         <template x-if="hasImageEditor(row)"><div class="ap-source">
           <small x-text="'Tela H3 Image · '+(row.choice.base_ref?'修改参考图':pictureSources(row).length?'参考生图':'文生图')"></small>
-          <small x-show="pictureSources(row).length" x-text="'自动引用　'+pictureSources(row).join('、')"></small>
+          <small x-show="row.kind!=='composition' && pictureSources(row).length" x-text="'自动引用　'+pictureSources(row).join('、')"></small>
           <div class="ap-line">
             <template x-if="row.choice.base_ref">
               <button class="ap-image" @click="large=preview({choice:{ref:row.choice.base_ref}});$refs.light.showModal()"><img :src="preview({choice:{ref:row.choice.base_ref}})" alt="待修改的参考图"></button>
@@ -170,7 +190,8 @@
     <div class="ap-line">
       <button class="btn" :disabled="!!card.missing || card.status==='generating'" @click="send('generate',card.slot_id)"
         x-text="card.status==='failed'?'重试失败项': (card.parts.every(p=>p.choice.ref)?'重新生成':'生成')+(card.role?card.needed:'这一项')"></button>
-      <small class="muted" x-show="card.missing" x-text="'未检测到'+card.missing+'工作流，可选已有或自由生成'"></small>
+      <small class="warn" x-show="card.missing" x-text="card.missing"></small>
+      <a x-show="card.workflow" :href="'/workflows#'+card.workflow" target="_blank" rel="noopener">工作流配置 ↗</a>
     </div>
   </template>
   <button class="btn primary" x-show="card.canApprove" @click="send('approve',card.slot_id)"
@@ -179,7 +200,7 @@
 {% endmacro %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='apply.css', v=app_version) }}">
-<section class="ap" x-data="scriptApplication()" @keydown.escape="stopPlayback()">
+<section class="ap" x-data="scriptApplication()" @keydown.escape="stopPlayback()" @focus.window="refreshWorkflows()">
   <fieldset :disabled="busy">
     <div class="ap-line ap-head">
       <h2>应用剧本</h2>
@@ -538,7 +559,8 @@
             <button :aria-pressed="quality==='preview'" @click="quality='preview'">快速预览</button>
             <button :aria-pressed="quality==='standard'" @click="quality='standard'">标准成片</button>
           </div>
-          <small x-text="quality==='preview'?previewSize+' · Pika 6 一采，保存后可单独放大':finalSize+' · Pika 6 + TaoMate 3 步二采，保留一采音轨'"></small>
+          <small x-text="quality==='preview'?previewSize+' · 6 步一采，保存后可单独放大':finalSize+' · 6 步一采 + 3 步二采，保留一采音轨'"></small>
+          <a href="/workflows#video" target="_blank" rel="noopener">视频工作流 ↗</a>
         </div>
         <div class="ap-line">
           <button class="btn" @click="send('save')">保存方案</button>

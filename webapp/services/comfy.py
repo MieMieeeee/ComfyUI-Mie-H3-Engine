@@ -139,6 +139,11 @@ _REGISTRY_TTL = 5.0
 _registry_cache: dict = {"at": 0.0, "value": {}}
 
 
+def refresh_registry():
+    _registry_cache["at"] = 0.0
+    return object_info()
+
+
 def object_info() -> dict:
     """ComfyUI's node registry: what every node accepts.
 
@@ -148,17 +153,16 @@ def object_info() -> dict:
     and over.
     """
     now = time.time()
-    if now - _registry_cache["at"] < _REGISTRY_TTL:
-        return _registry_cache["value"]
+    server = base_url()
+    snapshot = _registry_cache
+    if snapshot.get("server") == server and now - snapshot["at"] < _REGISTRY_TTL:
+        return snapshot["value"]
     try:
-        data = _json(base_url() + "/object_info")
+        data = _json(server + "/object_info")
     except ComfyUnavailable:
-        _registry_cache["at"] = now
-        _registry_cache["value"] = {}
-        return {}
+        data = {}
     value = data if isinstance(data, dict) else {}
-    _registry_cache["at"] = now
-    _registry_cache["value"] = value
+    _registry_cache.update(at=now, server=server, value=value)
     return value
 
 

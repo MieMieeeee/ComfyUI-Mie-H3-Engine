@@ -1683,6 +1683,76 @@ def test_split_only_restores_and_applies_saved_shots(page):
     assert len(applied.json()["script"]["shots"]) == 6
 
 
+def test_workflow_model_settings_are_independent_and_persistent(page, client, monkeypatch):
+    from webapp.services import comfy
+    info = {"LoadImage":{}, "SaveImage":{}, "MieTelaImage":{"input":{
+        "required":{"checkpoint":[["draw.safetensors","edit.safetensors"]],
+                    "image_vae":[["minimax_h3_image_vae_fp16.safetensors"]],
+                    "text_encoder":[["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"]]},
+        "optional":{"reference_images":["COMFY_AUTOGROW_V3",{"template":{"prefix":"ref_image_","max":9}}]}}}}
+    monkeypatch.setattr(comfy,"object_info",lambda:info)
+    def via_api(route):
+        req = route.request
+        res = client.post("/api/workflows", json=req.post_data_json) if req.method=="POST" else client.get("/api/workflows")
+        route.fulfill(status=res.status_code,json=res.json)
+    page.route("**/api/workflows*",via_api)
+    errors = []
+    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    page.set_default_timeout(5000)
+    page.goto(BASE+"/workflows#edit",wait_until="networkidle")
+    model = page.get_by_label("模型选择 · 图像主模型",exact=True)
+    assert page.locator(".wf-top h3").inner_text()=="图像编辑"
+    model.select_option("edit.safetensors")
+    page.get_by_role("button",name="图像生成").click()
+    assert model.input_value()==""
+    model.select_option("draw.safetensors")
+    for tab, filename in [("图像生成","draw.safetensors"),("图像编辑","edit.safetensors")]:
+        page.get_by_role("button",name=tab).click()
+        assert model.input_value()==filename
+        page.get_by_role("button",name="保存配置").click()
+        page.get_by_text("已保存，新提交的任务将使用此配置。").wait_for()
+    page.reload(wait_until="networkidle")
+    assert model.input_value()=="edit.safetensors"
+    page.get_by_role("button",name="图像生成").click()
+    assert model.input_value()=="draw.safetensors"
+    page.get_by_role("button",name="恢复自动选择").click()
+    assert model.input_value()==""
+    page.get_by_role("button",name="刷新模型列表").click()
+    page.get_by_text("模型列表已刷新。").wait_for()
+    assert model.input_value()==""
+    assert not errors
+
+
+def test_application_composition_shows_required_images_and_configuration(page):
+    caps = dict(presets=[], reference_limit=9, connected=True,
+                issues={"image":"缺少图片 VAE（2D）","edit":"请配置参考图编码器"})
+    page.route("**/api/application-presets",lambda route:route.fulfill(json=caps))
+    asset = json.loads((PLUGIN_ROOT/"webapp/examples/red_bean.application.json").read_text("utf8"))["script"]
+    asset["name"]="三人构图工作流检查"
+    assert page.request.post(BASE+"/api/scripts",data={"json":asset}).ok
+    errors = []
+    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    page.set_default_timeout(6500)
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]),wait_until="networkidle")
+    button(page,"精细制作").click()
+    mode = page.get_by_label("面包店柜台 · 构图与站位的处理方式",exact=True)
+    mode.select_option("interactive")
+    card = page.locator(".ap-design").filter(has=mode)
+    assert card.locator(".ap-ref").count()==4
+    card.get_by_text("缺少图片 VAE（2D）",exact=True).wait_for()
+    page.get_by_label("面包店柜台 · 环境的处理方式",exact=True).select_option("existing")
+    page.get_by_label("上传面包店柜台 · 环境",exact=True).set_input_files(
+        {"name":"counter.png","mimeType":"image/png","buffer":png_bytes()})
+    card.get_by_text("请配置参考图编码器",exact=True).wait_for()
+    assert card.locator(".ap-ref img").count()==1
+    assert card.get_by_role("link",name="工作流配置").get_attribute("href")=="/workflows#edit"
+    assert card.get_by_role("button",name="生成这一项").is_disabled()
+    caps.update(presets=["scene","composition"],issues={"image":"","edit":""})
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    playwright_api.expect(card.get_by_role("button",name="生成这一项")).to_be_enabled()
+    assert mode.input_value()=="interactive" and not errors
+
+
 def test_script_application_from_saved_pie(page):
     page.route("**/api/application-presets",lambda r:r.fulfill(json={
         "presets":["portrait","voice","scene","composition"],"connected":True,"frames":True}))

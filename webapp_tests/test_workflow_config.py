@@ -1,0 +1,91 @@
+"""Only the active ComfyUI registry may supply a model to a built-in graph."""
+import pytest
+
+from webapp.services import application_presets, comfy, settings
+
+
+@pytest.fixture
+def images(monkeypatch):
+    info = {"LoadImage": {}, "SaveImage": {}, "MieTelaImage": {"input": {
+        "required": {
+            "checkpoint": ["COMBO", {"options": ["other.safetensors", "MiniMax-H3/tela-minimax-h3-image-int4.safetensors"]}],
+            "text_encoder": [["(select a text encoder file)", "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"]],
+            "image_vae": [["(select a VAE file)", "minimax_h3_video_vae_fp16.safetensors"]]},
+        "optional": {"video_vae": [["auto", "minimax_h3_video_vae_fp16.safetensors"]],
+                     "reference_images": ["COMFY_AUTOGROW_V3", {"template":{"prefix":"ref_image_", "max":9}}]}}}}
+    monkeypatch.setattr(comfy, "object_info", lambda: info)
+    return info
+
+
+def save(client, flow, models):
+    backend = "tela_h3" if flow == "video" else "tela_h3_image"
+    return client.post("/api/workflows", json=dict(flow=flow, backend=backend, models=models))
+
+
+def test_lan_image_int4_resolves_but_missing_2d_vae_has_specific_guidance(client, images):
+    response = client.get("/api/workflows")
+    assert response.status_code == 200
+    image = response.json["flows"]["image"]
+    fields = {f["key"]:f for f in image["fields"]}
+    assert fields["checkpoint"]["automatic"].endswith("image-int4.safetensors")
+    assert fields["image_vae"]["options"] == []
+    caps = client.get("/api/application-presets").json
+    assert caps["connected"] and caps["reference_limit"] == 9
+    assert "图片 VAE" in caps["issues"]["edit"] and "主模型" not in caps["issues"]["edit"]
+    assert "composition" not in caps["presets"]
+    with pytest.raises(ValueError, match="图片 VAE"):
+        application_presets.defaults("composition", ["场景", "顾客"])
+    images["MieTelaImage"]["input"]["required"]["image_vae"][0].append("models/minimax_h3_image_vae_fp16.safetensors")
+    spec = application_presets.defaults("composition", ["柜台", "甲", "乙", "丙"])
+    assert len(spec["images"]) == 4 and spec["graph"]["1"]["inputs"]["checkpoint"].endswith("image-int4.safetensors")
+
+
+def test_separate_generation_and_editing_use_only_registered_models(client, images):
+    settings.write({"unrelated": True})
+    opts = images["MieTelaImage"]["input"]["required"]["image_vae"][0]
+    opts.extend(["image-a.safetensors", "image-b.safetensors"])
+    assert save(client, "image", {"image_vae":"image-a.safetensors"}).status_code == 200
+    assert save(client, "edit", {"checkpoint":"other.safetensors", "image_vae":"image-b.safetensors",
+                                 "video_vae":"minimax_h3_video_vae_fp16.safetensors"}).status_code == 200
+    assert settings.get("unrelated") is True
+    plain = application_presets.defaults("scene")["graph"]["1"]["inputs"]
+    edit = application_presets.defaults("scene", ["原图"])["graph"]["1"]["inputs"]
+    assert plain["image_vae"] == "image-a.safetensors" and "video_vae" not in plain
+    assert edit["image_vae"] == "image-b.safetensors" and edit["checkpoint"] == "other.safetensors"
+    assert edit["video_vae"] == "minimax_h3_video_vae_fp16.safetensors"
+    opts.remove("image-b.safetensors")
+    with pytest.raises(ValueError, match="image-b"):
+        application_presets.defaults("scene", ["原图"])
+    assert application_presets.defaults("scene")["graph"]["1"]["inputs"] == plain
+    assert save(client, "edit", {}).status_code == 200
+    assert not client.get("/api/workflows").json["flows"]["edit"]["models"]
+
+
+def test_workflow_config_cannot_supply_graphs_paths_or_unavailable_models(client, images):
+    images["MieTelaImage"]["input"]["required"]["checkpoint"][1]["options"].append("tela-minimax-h3-ref2va-int4.safetensors")
+    for models in [{"prompt": "anything"}, {"graph":{}}, {"image_vae": "../secret"},
+                   {"checkpoint":"tela-minimax-h3-ref2va-int4.safetensors"},
+                   {"checkpoint":12}, {"text_encoder":"(select a text encoder file)"},
+                   {"image_vae":"minimax_h3_video_vae_fp16.safetensors"}]:
+        assert save(client, "image", models).status_code == 400
+    assert save(client,"tts",{}).status_code == 400
+    assert client.post("/api/workflows",json=dict(flow="video",backend="unknown",models={})).status_code == 400
+
+
+def test_workflow_choices_and_registry_follow_server_and_refresh(client, monkeypatch):
+    monkeypatch.setattr(comfy, "_registry_cache", {"at":0.0, "value":{}})
+    calls = []
+    def registry(url):
+        calls.append(url)
+        return {"MieTelaImage":{"input":{"required":{"checkpoint":[["test.safetensors"]]}}}}
+    monkeypatch.setattr(comfy, "_json", registry)
+    assert save(client, "edit", {"checkpoint":"test.safetensors"}).status_code == 200
+    assert client.get("/api/workflows").json["flows"]["edit"]["models"]
+    assert len(calls)==1
+    settings.set_value("comfyui_url","http://second.invalid:8188")
+    assert not client.get("/api/workflows").json["flows"]["edit"]["models"]
+    assert calls[-1]=="http://second.invalid:8188/object_info"
+    client.get("/api/workflows?refresh=1")
+    assert len(calls)==3
+    settings.set_value("comfyui_url","")
+    assert client.get("/api/workflows").json["flows"]["edit"]["models"]=={"checkpoint":"test.safetensors"}

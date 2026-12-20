@@ -1,40 +1,15 @@
 """Defaults for the Tela H3 Image workflow and Qwen voice design."""
 import json
-from pathlib import Path
 
 from webapp import config
-from webapp.services import comfy
+from webapp.services import comfy, workflow_config
 
 
-_IMAGE_GRAPH = Path(__file__).resolve().parents[1] / "examples" / "tela_h3_image.api.json"
+_IMAGE_GRAPH = workflow_config.IMAGE_GRAPH
 
 
 def _node(name, **inputs):
     return dict(class_type=name, inputs=inputs)
-
-
-def _model(required, field, filename):
-    spec = required.get(field, [])
-    if not spec:
-        return None
-    options = spec[0] if isinstance(spec[0], list) else spec[1].get("options", []) if len(spec)>1 else []
-    if filename in options:
-        return filename
-    basename = filename.replace("\\", "/").split("/")[-1]
-    matches = [v for v in options if v.replace("\\", "/").split("/")[-1] == basename]
-    return matches[0] if len(matches) == 1 else None
-
-
-def reference_limit(info):
-    if "LoadImage" not in info:
-        return 0
-    spec = info.get("MieTelaImage", {}).get("input", {}).get("optional", {}).get("reference_images")
-    if not spec or len(spec) < 2 or spec[0] != "COMFY_AUTOGROW_V3":
-        return 0
-    template = spec[1].get("template", {})
-    if template.get("prefix") != "ref_image_":
-        return 0
-    return min(9, int(template.get("max", 9)))
 
 
 def image(info, kind, labels):
@@ -43,17 +18,12 @@ def image(info, kind, labels):
     # Converted from Tela H3 Image.json. Each submission gets its own graph.
     graph = json.loads(_IMAGE_GRAPH.read_text("utf8"))
     inputs = graph["1"]["inputs"]
-    required = info["MieTelaImage"].get("input", {}).get("required", {})
-    for field in ("checkpoint", "text_encoder", "image_vae"):
-        name = _model(required, field, inputs[field])
-        if not name:
-            return None
-        inputs[field] = name
-    limit = reference_limit(info)
+    limit = workflow_config.reference_limit(info)
     if len(labels) > limit:
         if not limit:
             raise ValueError("本机缺少 Tela 参考图输入或 LoadImage，请检查 Tela 版本并重启 ComfyUI")
         raise ValueError(f"本次共 {len(labels)} 张图，Tela 最多支持 {limit} 张，请减少参考图")
+    workflow_config.apply("edit" if labels else "image", graph, info)
     if kind == "portrait":
         inputs["width"] = 1536
     else:
@@ -87,4 +57,10 @@ def voice(info):
 
 def defaults(kind, labels=()):
     info = comfy.object_info()
-    return voice(info) if kind=="voice" else image(info,kind,labels)
+    if kind == "voice":
+        return voice(info)
+    result = image(info,kind,labels)
+    if not result:
+        flow = "edit" if labels else "image"
+        raise ValueError("尚未配置图像工作流。" + workflow_config.describe(flow, info)["issue"])
+    return result

@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}工作流配置 · ComfyUI-Mie{% endblock %}
+{% block content %}
+<section class="wf" x-data="workflowPage()" x-cloak @hashchange.window="readTab()">
+  <header class="wf-head">
+    <div>
+      <h2>工作流配置</h2>
+      <p>从当前 ComfyUI 选择模型。每个流程单独保存，已提交的任务不受影响。</p>
+    </div>
+    <button class="btn wf-refresh" @click="load(true)" :disabled="busy">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>
+      <span x-text="busy?'处理中…':'刷新模型列表'"></span>
+    </button>
+  </header>
+  <div class="err" role="alert" x-show="error" x-text="error"></div>
+  <p x-show="!registry && busy" role="status">正在读取 ComfyUI 模型列表…</p>
+  <template x-if="registry">
+    <div class="wf-columns">
+      <aside class="wf-menu" aria-label="制作流程">
+        <template x-for="entry in catalog" :key="entry.key">
+          <button class="wf-tab" :aria-pressed="entry.key===selected" :disabled="busy" @click="choose(entry.key)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path x-show="entry.key==='video'" d="M3 6h12v12H3zM15 10l6-3v10l-6-3"/>
+              <path x-show="entry.key==='image'" d="M3 4h18v16H3zM3 16l5-5 5 5 3-3 5 5M16 8a1 1 0 1 0 .1 0"/>
+              <path x-show="entry.key==='edit'" d="M13 4H4v16h16v-9M10 14l1-4 8-8 3 3-8 8z"/>
+            </svg>
+            <span><b x-text="entry.title"></b><small x-text="entry.engine"></small></span>
+            <small class="wf-state" :class="{warn:dirty(entry.key)||registry.flows[entry.key].issue}"
+              x-text="dirty(entry.key)?'未保存':!registry.connected?'离线':registry.flows[entry.key].issue?'待配置':'就绪'"></small>
+          </button>
+        </template>
+        <div class="wf-tab wf-later">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4"/></svg>
+          <span><b>语音合成</b><small>Qwen3 TTS</small></span><small>待接入</small>
+        </div>
+        <p x-show="registry.custom.length">本机安装了独立素材工作流，对应素材优先使用本机预设。</p>
+      </aside>
+      <section class="wf-card" :aria-label="item.title">
+        <div class="wf-top">
+          <div><h3 x-text="item.title"></h3><p x-text="item.detail"></p></div>
+          <label>工作流
+            <select class="input" aria-label="工作流" :disabled="busy">
+              <option :value="flow.backend" x-text="item.engine"></option>
+            </select>
+          </label>
+        </div>
+        <div class="wf-issue" x-show="flow.issue && (!dirty(selected)||!registry.connected)" x-text="flow.issue"></div>
+        <p class="wf-limit" x-show="selected==='edit' && registry.reference_limit"
+           x-text="'本机最多接收 '+registry.reference_limit+' 张参考图，包括待修改的原图。'"></p>
+        <template x-for="group in groups" :key="selected+group.id">
+          <section class="wf-group">
+            <div class="wf-heading"><h4 x-text="group.title"></h4><small x-text="group.detail"></small></div>
+            <div class="wf-fields">
+              <template x-for="field in group.fields" :key="field.key">
+                <label class="wf-field">
+                  <span x-text="field.label"></span>
+                  <select class="input" :aria-label="group.title+' · '+field.label"
+                          :title="drafts[selected][field.key] || field.automatic || field.preferred"
+                          :disabled="busy || !registry.connected" @change="edit(field.key,$event.target.value)"
+                          :value="drafts[selected][field.key]||''">
+                    <option value="" x-text="autoLabel(field)"></option>
+                    <template x-if="drafts[selected][field.key] && !field.options.includes(drafts[selected][field.key])">
+                      <option :value="drafts[selected][field.key]" selected disabled x-text="'不可用 · '+drafts[selected][field.key]"></option>
+                    </template>
+                    <template x-for="name in field.options" :key="name">
+                      <option :value="name" :selected="name===drafts[selected][field.key]" x-text="name"></option>
+                    </template>
+                  </select>
+                  <small class="warn" x-show="registry.connected && fieldIssue(field)" x-text="fieldIssue(field)"></small>
+                </label>
+              </template>
+            </div>
+          </section>
+        </template>
+        <footer class="wf-footer">
+          <button class="btn" @click="reset()" :disabled="busy || !Object.keys(drafts[selected]).length">恢复自动选择</button>
+          <span role="status" x-text="notice || (dirty(selected)?'本页有未保存的选择':'')"></span>
+          <button class="btn primary" @click="load(false,true)" :disabled="busy || !dirty(selected)">保存配置</button>
+        </footer>
+      </section>
+    </div>
+  </template>
+</section>
+{% endblock %}

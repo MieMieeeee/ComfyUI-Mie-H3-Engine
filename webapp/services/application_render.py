@@ -5,7 +5,7 @@ import uuid
 
 from webapp import config
 from webapp.services.visual_options import DEFAULT_SIZE, dimensions
-from webapp.services import comfy, library, progress, runner, runname, history
+from webapp.services import comfy, library, progress, runner, runname, history, workflow_config
 from webapp.services import script_application as applications
 from tela_production import compile_application, validate_for_segments
 from tela_production.preflight import WEB_SEED, assess
@@ -86,6 +86,7 @@ def graph_for(document, name, info, seed=WEB_SEED, *, quality="preview", take_id
         # Use exactly the locally reviewed production plan even across plugin updates.
         graph["50"]["inputs"]["plan_json"] = json.dumps(result.plan, ensure_ascii=False)
     graph["91"]["inputs"]["filename_prefix"] = "h3_chains/"+name+"/final/"+quality
+    workflow_config.apply("video", graph, info)
     return graph
 
 
@@ -134,6 +135,7 @@ def submit(name, title, data):
                                    if b["kind"]=="portrait" and b.get("source",{}).get("name")},
                       scene_asset="",snapshot_dir="",continued=False,
                       params=dict(width=width, height=height, steps=6,
+                                  workflow="tela_h3", workflow_models=workflow_config.video_models(graph),
                                   visual_style=document["script"].get("look", ""),
                                   refine_steps=3 if quality=="standard" else 0, quality=quality,
                                   preview_job=data.get("preview_job"), input_hash=draft["input_hash"], application_title=title,

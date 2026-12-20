@@ -41,7 +41,7 @@ function scriptApplication() {
       script:"剧本默认",figure:"构图定位",media:"仅用图片",image:"肖像未附文字",
       unverified:"描述待核对",free:"H3 自由生成",pending:"素材待准备"},
     mode:"quick", sceneOpen:false, timelineOpen:false, actIndex:0, sceneIndex:0,
-    presets:[], capabilities:null, picker:null, search:"", separate:{}, large:"",
+    presets:[], capabilities:null, checkId:0, picker:null, search:"", separate:{}, large:"",
     playback:null, playing:false, job:null, jobTimer:null, checking:false, watchId:0,
     videoTimer:null, videoAttempt:0, videoState:"", videoVersion:0,
     cuts:{}, seeds:{}, quality:"preview", visualStyle:"", videoSize:"960x544",
@@ -154,7 +154,7 @@ function scriptApplication() {
         const status = ["generating","failed","pending","stale","review","ready","skipped"]
           .find(s => attempts.includes(s));
         const needed = parts.map(p => this.partName(p)).join("和");
-        const missing = parts.filter(p => !p.canGenerate).map(p => this.partName(p));
+        const unavailable = parts.map(p=>this.workflowIssue(p)).filter(Boolean);
         return {
           ...first, slot_id, parts, status,
           label: role ? this.roleName(role) : first.label,
@@ -164,7 +164,7 @@ function scriptApplication() {
           acts: [...new Set(parts.flatMap(p => p.acts))].sort((a,b) => a-b),
           reason: role ? (parts.length === 2 ? "形象与音色" :
             first.kind === "voice" ? "仅画外发声" : "仅形象") : first.reason,
-          missing: missing.join("、"), needed,
+          missing: unavailable.map(v=>v.issue).join("。"), workflow:unavailable.find(v=>v.flow)?.flow, needed,
           canApprove: parts.some(p => ["review","stale"].includes(p.status)) &&
             parts.every(p => p.choice.ref && ["review","stale","ready"].includes(p.status)),
         };
@@ -267,7 +267,7 @@ function scriptApplication() {
     recommend() {
       let count=0;
       for(const c of this.recommendations) for(const p of c.parts) {
-        if(p.canGenerate && p.choice.mode==="h3" && !this.changes[p.slot_id] && !this.data.choices[p.slot_id]) {
+        if(p.canGenerate && p.choice.mode==="h3" && !this.changes[p.slot_id] && !this.data.choices[p.slot_id] && !this.workflowIssue(p)) {
           this.edit(p,{mode:"auto"}); count++;
         }
       }
@@ -454,7 +454,7 @@ function scriptApplication() {
     },
     async init() {
       this.$watch("error", value=>{if(value)this.$nextTick(()=>this.$refs.error?.scrollIntoView({block:"nearest"}))});
-      api.get("/api/application-presets").then(c=>{this.presets=c.presets;this.capabilities=c}).catch(()=>{});
+      this.refreshWorkflows();
       const qs = new URLSearchParams(location.search);
       if(qs.get("quality")==="standard")this.quality="standard";
       this.name = qs.get("script") || "";
@@ -546,10 +546,29 @@ function scriptApplication() {
       this.error = this.notice = "";
       this.batch = false;
     },
+    async refreshWorkflows(){
+      const id=this.checkId=(this.checkId||0)+1;
+      try {
+        const data=await api.get("/api/application-presets");
+        if(this.checkId===id){this.presets=data.presets;this.capabilities=data}
+      } catch(e) {
+        if(this.checkId===id)this.capabilities={issues:{image:e.message,edit:e.message}};
+      }
+    },
+    workflowIssue(row){
+      if(this.data.presets.includes(row.kind))return null;
+      if(row.kind==="voice")return row.canGenerate?null:{issue:"未配置音色生成，可选择已有声样或改用文字音色"};
+      const count=this.pictureSources(row).length+(row.choice.base_ref?1:0);
+      const flow=count?"edit":"image";
+      const c=this.capabilities;
+      if(c?.issues?.[flow])return {flow,issue:c.issues[flow]};
+      if(c?.issues && count>c.reference_limit)return {flow,issue:"已选 "+count+" 张图，最多支持 "+c.reference_limit+" 张。"};
+      return row.canGenerate?null:{flow,issue:c?"尚未配置图像工作流":"正在检查图像工作流…"};
+    },
     hasImageEditor(row) {
       return row.kind!=="voice" && !this.data.presets.includes(row.kind) && this.capabilities?.reference_limit>0;
     },
-    pictureSources(row) {
+    sourceRows(row) {
       let deps=row.depends_on.map(id=>this.slotRow(id));
       if(["first_frame","last_frame"].includes(row.kind)){
         const local=this.slotRow("layout:"+this.act.shot_ids[0]);
@@ -558,7 +577,14 @@ function scriptApplication() {
         deps=layout.status==="skipped" ? layout.depends_on.filter(id=>id.startsWith("scene:")).map(id=>this.slotRow(id)) : [layout];
         deps.push(...actors.map(id=>this.slotRow("portrait:"+id)));
       }
-      return deps.filter(r=>r?.status==="ready" && r.choice.mode!=="text").map(r=>r.label);
+      return deps.filter(Boolean);
+    },
+    pictureSources(row) {
+      return this.sourceRows(row).filter(r=>r.status==="ready" && r.choice.mode!=="text").map(r=>r.label);
+    },
+    sourceStatus(row){
+      if(row.status==="ready")return row.choice.mode==="text"?"仅文字":"已引用";
+      return row.status==="skipped"?"未选图":this.labels[row.status]||"待准备";
     },
     setReference(row,ref,prompt="") {
       if(row.role_id)this.separate[row.role_id]=true;

@@ -89,6 +89,16 @@
 .ap-image {border:none;background:var(--bg-input);padding:0;display:block;width:100%;border-radius:9px;overflow:hidden}
 .ap-image img {width:100%;max-height:340px;display:block;object-fit:contain}
 .ap-source {margin:8px 0}
+.ap-composition-inputs {margin:14px 0}
+.ap-references {display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(109px,1fr));margin:8px 0}
+.ap-ref {min-width:0;padding:6px 6px 8px;display:grid;align-content:start;gap:4px;background:var(--bg-input);color:var(--text-primary);border:1px solid var(--border-default);border-radius:9px;font:inherit;font-size:15px;overflow-wrap:anywhere}
+.ap-ref:not(:disabled) {cursor:zoom-in}
+.ap-ref:not(:disabled):hover {border-color:var(--theme-accent-400)}
+.ap-ref:disabled {opacity:1}
+.ap-ref-image {display:grid;place-items:center;height:84px;color:var(--text-muted);border-radius:5px;background:var(--bg-panel)}
+.ap-ref-image img {width:100%;height:84px;object-fit:contain;display:block}
+.ap .ap-ref small {margin:0;font-size:14px}
+.ap-controls .warn {overflow-wrap:anywhere}
 .ap-source .ap-line {margin-top:6px}
 .ap-source .ap-image {width:84px}
 .ap-source .ap-image img {height:56px}

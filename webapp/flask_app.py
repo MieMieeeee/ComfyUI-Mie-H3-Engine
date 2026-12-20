@@ -120,6 +120,10 @@ def create_app() -> Flask:
     def index():
         return render_template("scripts.html", **page_context(active="scripts"))
 
+    @app.route("/workflows")
+    def workflow_page():
+        return render_template("workflows.html", **page_context(active="workflows"))
+
     @app.route("/llm")
     def llm_page():
         return render_template("llm.html", **page_context(active="llm"))

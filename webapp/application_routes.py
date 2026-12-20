@@ -2,6 +2,7 @@
 from flask import Blueprint, jsonify, request, send_file
 
 from webapp.services import application_media as media
+from webapp.services import comfy, workflow_config
 from webapp.services import script_application as service
 
 blueprint = Blueprint("script_application", __name__)
@@ -53,19 +54,33 @@ def description():
         return jsonify(error="未得到可用的英文描述，请检查模型配置和识图能力，也可手填或仅用素材。"), 400
 
 
+@blueprint.route("/api/workflows", methods=["GET", "POST"])
+def workflows():
+    info = comfy.refresh_registry() if request.args.get("refresh") else comfy.object_info()
+    if request.method == "POST":
+        try:
+            workflow_config.save(request.get_json(silent=True), info)
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+    return jsonify(connected=bool(info), reference_limit=workflow_config.reference_limit(info),
+                   custom=media.available(),
+                   flows={key:workflow_config.describe(key, info) for key in workflow_config.BACKENDS})
+
+
 @blueprint.get("/api/application-presets")
 def local_presets():
-    from webapp.services import application_presets as defaults, comfy
+    from webapp.services import application_presets as defaults
     info = comfy.object_info()
     supported = set(media.available())
-    image_ready = bool(defaults.image(info, "scene", []))
-    limit = defaults.reference_limit(info) if image_ready else 0
+    issues = {flow:workflow_config.describe(flow, info)["issue"] for flow in ("image","edit")}
+    limit = workflow_config.reference_limit(info)
+    image_ready = not issues["image"] or not issues["edit"]
     if image_ready:
         supported.update(("portrait","scene","composition","first_frame","last_frame"))
     if defaults.voice(info):
         supported.add("voice")
     return jsonify(presets=sorted(supported), connected=bool(info), image_backend="MieTelaImage" if image_ready else "",
-                   reference_limit=limit,
+                   reference_limit=limit, issues=issues,
                    old_segments="continuation_model" in info.get("MieH3SegmentFirstPass", {}).get("input", {}).get("optional", {}),
                    frames="use_frame_locks" in info.get("MieH3SegmentFirstPass", {}).get("input", {}).get("optional", {}))
 

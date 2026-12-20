@@ -22,6 +22,10 @@
   <script defer src="{{ url_for('static', filename='js/api.js', v=app_version) }}"></script>
   <script defer src="{{ url_for('static', filename='js/shell.js', v=app_version) }}"></script>
   <script defer src="{{ url_for('static', filename='js/llm.js', v=app_version) }}"></script>
+  {% if active == 'workflows' %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='workflows.css', v=app_version) }}">
+  <script defer src="{{ url_for('static', filename='js/workflows.js', v=app_version) }}"></script>
+  {% endif %}
   <script defer src="{{ url_for('static', filename='js/assets.js', v=app_version) }}"></script>
   <script defer src="{{ url_for('static', filename='js/scripts-intake.js', v=app_version) }}"></script>
   <script defer src="{{ url_for('static', filename='js/scripts-chat.js', v=app_version) }}"></script>
@@ -49,6 +53,8 @@
          :class="{ active: currentTab === 'history' }">生成任务</a>
       <a href="{{ url_for('llm_page') }}"
          :class="{ active: currentTab === 'llm' }">模型设置</a>
+      <a href="{{ url_for('workflow_page') }}"
+         :class="{ active: currentTab === 'workflows' }">工作流配置</a>
     </div>
     <div class="main-tabs-status" x-data="{}">
       <select class="input" data-select="theme" style="width: auto; padding: 3px 8px; font-size: 12px;"

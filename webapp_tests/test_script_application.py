@@ -681,6 +681,29 @@ def test_composition_picture_positions_and_text_only_cast(client, application, t
         ([base] if edit else []) + [scene,portrait])
 
 
+def test_counter_cast_combines_environment_and_three_portraits_with_edit_models(client, application, tela_images, pie):
+    from webapp.services import application_media
+    node = tela_images["MieTelaImage"]["input"]
+    node["required"]["checkpoint"][1]["options"].extend(["draw.safetensors","edit.safetensors"])
+    node["optional"]["video_vae"] = [["auto","ref.safetensors"]]
+    for flow, choices in [("image",dict(checkpoint="draw.safetensors")),
+                          ("edit",dict(checkpoint="edit.safetensors", video_vae="ref.safetensors"))]:
+        result = client.post("/api/workflows",json=dict(flow=flow, backend="tela_h3_image", models=choices))
+        assert result.status_code == 200
+    draft = app.describe(pie["script"])
+    keys = ["scene:bakery"] + ["portrait:character_"+str(i) for i in (1,2,3)]
+    refs = [upload(client,c) for c in ("blue","red","green","pink")]
+    app._fill(draft,{k:app._change({},dict(mode="existing",ref=v)) for k,v in zip(keys,refs)}, {})
+    slots = {s["slot_id"]:s for s in draft["slots"]}
+    bindings = {b["slot_id"]:b for b in draft["bindings"]}
+    scene,_ = application_media._prepare(slots["scene:bakery"],draft,{},bindings)
+    layout,_ = application_media._prepare(slots["composition:bakery"],draft,{},bindings)
+    assert scene["1"]["inputs"]["checkpoint"] == "draw.safetensors"
+    assert layout["1"]["inputs"]["checkpoint"] == "edit.safetensors"
+    assert layout["1"]["inputs"]["video_vae"] == "ref.safetensors"
+    assert [v["inputs"]["image"] for v in layout.values() if v["class_type"]=="LoadImage"] == refs
+
+
 def test_composition_uses_actual_opening_cast_and_scene_camera(client, application, tela_images, pie):
     from webapp.services import application_media
     d = app.describe(pie["script"])
@@ -843,6 +866,40 @@ def test_single_submit_graph_preserves_plan_and_checks_runtime(client, applicati
     assert full["52"]["inputs"]["take_id"] == ["63",0]
     assert full["63"]["inputs"]["batch"] == ["60",0]
     assert all(v[0] in full for n in full.values() for v in n["inputs"].values() if isinstance(v,list))
+
+
+def test_configured_video_models_apply_only_to_active_passes(client, application, monkeypatch):
+    from webapp.services import application_render as render, workflow_config
+    document = app.handoff(save(client,application,client.get(application).json,action="confirm").json)
+    monkeypatch.setattr(render, "validate_for_segments", lambda *args: None)
+    info = {"EmptyMiniMaxH3LatentAV":{}, "MiniMaxH3LatentUpscaleWithModel":{}}
+    templates = {}
+    for stage in ("first","second"):
+        part = json.loads((config.REPO_ROOT/"examples"/f"tela_segment_{stage}.api.json").read_text("utf8"))
+        templates.update(part)
+        info.update({n["class_type"]:{"input":{"optional":{}, "required":{}}} for n in part.values()})
+    info["MieH3SegmentFirstPass"]["input"]["optional"]["require_origin"] = ["BOOLEAN"]
+    info["MieH3TelaScriptApplication"]["description"] = "h3_origin_v1 media_hash_v1"
+    info["MieH3SegmentSecondPass"]["input"]["optional"]["expected_plan_sha256"] = ["STRING"]
+    choices = {}
+    for key, node, field, _ in workflow_config.VIDEO_FIELDS:
+        required = info[templates[node]["class_type"]]["input"]["required"]
+        choices[key] = key+".safetensors"
+        required.setdefault(field, [[]])[0].append(choices[key])
+    monkeypatch.setattr(comfy,"object_info",lambda:info)
+    assert client.post("/api/workflows",json=dict(flow="video",backend="tela_h3",models=choices)).status_code == 200
+    preview = render.graph_for(document,"demo",info)
+    both = render.graph_for(document,"demo",info,quality="standard")
+    refine = render.graph_for(document,"demo",info,quality="standard",take_id="a"*64)
+    for key, node, field, _ in workflow_config.VIDEO_FIELDS:
+        for graph in (preview,both,refine):
+            if node in graph:
+                assert graph[node]["inputs"][field] == choices[key]
+    assert preview["50"]["inputs"]["plan_json"] == both["50"]["inputs"]["plan_json"]
+    info["MieTelaH3Models"]["input"]["required"]["checkpoint"][0].remove(choices["second_checkpoint"])
+    assert render.graph_for(document,"demo",info) == preview
+    with pytest.raises(ValueError, match="二采主模型"):
+        render.graph_for(document,"demo",info,quality="standard")
 
 
 def test_confirm_cuts_and_retake_persist_and_reject_invalid_history(client,application):
