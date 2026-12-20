@@ -140,6 +140,33 @@ def test_revise_uses_the_validated_opening_instead_of_the_initial_cast(client, m
     assert playback.verify(entry)
 
 
+@pytest.mark.parametrize("audit", ["not valid", TimeoutError(), {"issue": "请修正人物"}])
+def test_optional_audit_cannot_discard_a_valid_draft_or_approve_an_unchecked_rewrite(client, monkeypatch, audit):
+    from webapp.services import material
+    text = "旅客：回家了。"
+    cue = dict(speaker="旅客", text="回家了。")
+    turn = dict(role="user", content=text, reading=material.merge(dict(lines=[cue], directives=[], question=""), [text]))
+    place = dict(name="车站", en="Station", blocking={"旅客":"站台上"})
+    line = dict(actor="旅客", type="dialogue", text=cue["text"])
+    cast = dict(roles=[dict(name="旅客")], setting=place["name"], scenes=[place])
+    replies = [cast, dict(events=[line]), audit]
+    if isinstance(audit, dict):
+        replies.extend([dict(events=[dict(actor="旅客",type="action",text="抬头"),line]), "not valid"])
+
+    class Model:
+        def invoke(self, *args, **kwargs):
+            value = replies.pop(0)
+            if isinstance(value, Exception):
+                raise value
+            return json.dumps(value)
+
+    monkeypatch.setattr(autodraft, "_connector", Model)
+    result = client.post("/api/scripts/chat", json=dict(mode="synopsis",messages=[turn]))
+    assert result.status_code == 200 and not replies
+    assert result.json["outline"]["events"] == [line]
+    assert "review_warning" not in result.json
+
+
 def test_malformed_model_output_never_shows_json_or_the_model_text(client, monkeypatch, tmp_path):
     from webapp.services import material
     text = "顾客：红豆派还有几个"

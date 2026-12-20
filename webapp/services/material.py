@@ -373,6 +373,12 @@ def merge(raw, sources, prior=None):
                 row[key] = match
             if field == "lines":
                 row[key] = " ".join(row[key].strip().splitlines())
+                if "delivery" in row:
+                    try:
+                        _text(row["delivery"], 80, True)
+                    except ValueError:
+                        # Drop only the model hint, preserving any prior reading and the author's turn.
+                        row.pop("delivery")
             elif row.get("kind") == "cut" and row.get("opening_action"):
                 action = _text(row["opening_action"])
                 if not any(action in s for s in sources):

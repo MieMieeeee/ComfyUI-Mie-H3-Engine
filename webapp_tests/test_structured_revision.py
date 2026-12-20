@@ -128,6 +128,16 @@ def test_inline_performance_keeps_dialogue_and_independent_edits():
         contract.speech_cues(dict(type="action",delivery=delivery))
 
 
+def test_unusable_tone_does_not_discard_an_edit_or_its_motion():
+    from webapp.services import story_revision
+    src = board([a,b,c,d])
+    motion = {"text":"微笑", "en":"smiling"}
+    edited, _ = story_revision.apply_plan(src, {"edits":[{"event":2, "text":"好。",
+        "delivery":{"text":"轻声"}, "during":motion}]})
+    row = contract.validate_v2(edited)["shots"][0]["events"][1]
+    assert row["text"] == "好。" and row["during"] == motion and "delivery" not in row
+
+
 def phone_plan():
     return {
         "visits": [

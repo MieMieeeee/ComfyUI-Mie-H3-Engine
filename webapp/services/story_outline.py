@@ -221,13 +221,13 @@ def _events(rows, roles, prior=(), renames=None, language="zh", require_staging=
                 raise ValueError("动作以所属人物为主语，请在 text 中只写动作谓语。")
         event = {"actor": who, "type": kind, "text": text}
         if "delivery" in row or "during" in row:
-            from mie_craft.script.contract import character_refs, speech_cues
+            from mie_craft.script.contract import character_refs
             try:
-                event.update(speech_cues(row))
+                event.update(acting.authoring_cues(row))
             except ValueError as exc:
                 number = len(events) + 1
                 field = str(exc).partition(" ")[0]
-                if field not in {"delivery", "during", "delivery.text", "delivery.en", "during.text", "during.en"}:
+                if field not in {"during", "during.text", "during.en"}:
                     field = "speech_cues"
                 story_trace.record("events", "invalid_cue", exc=exc, item=number, field=field)
                 raise ValueError(f"第 {number} 条的 {exc}") from exc
@@ -1085,73 +1085,39 @@ def understand(connector, turns, image=None):
     return dict(material=reading,image_text=source)
 
 
-def _repair_delivery(connector, rows, indices):
-    """Keep a valid edit even if an optional, newly proposed vocal cue is unusable."""
+def _translate_during(connector, rows, roles):
+    """Only a missing action translation needs a model. Do not resend speech."""
     from mie_craft.script.contract import speech_cues
-
-    def parse(data):
-        values = data.get("deliveries")
-        if not isinstance(values, list) or len(values) != len(indices):
-            raise ValueError("每条语气说明需要一个中英文短语对。")
-        return [speech_cues({"type": rows[i]["type"], "delivery": cue})["delivery"]
-                for i, cue in zip(indices, values)]
-
-    phrases = [rows[i]["delivery"] for i in indices]
-    try:
-        cues = _ask(connector, '只修正给定的语气短语，保持情绪变化。只写发声时听得出的语气，'
-                    '不写动作、先后顺序或台词。依次返回 {"deliveries":[{"text":"中文短语","en":"English phrase"}]}。',
-                    json.dumps(phrases, ensure_ascii=False), parse, stage="delivery", attempts=1, temperature=.1)
-    except (ValueError, RuntimeError, TimeoutError, OSError) as exc:
-        story_trace.record("delivery", "ignored", exc=exc, items=[i + 1 for i in indices])
-        cues = [None] * len(indices)
-    fixed = list(rows)
-    for i, cue in zip(indices, cues):
-        fixed[i] = dict(rows[i])
-        if cue is None:
-            fixed[i].pop("delivery")
-        else:
-            fixed[i]["delivery"] = cue
-    return fixed
-
-
-def _repair_cue_english(connector, rows, roles):
-    """Repair just the broken cue fields. Never pass dialogue to the repair call."""
-    from mie_craft.script.contract import speech_cues
-    fields, deliveries = [], []
+    fields = []
     for n, row in enumerate(rows):
         if not isinstance(row, dict) or "keep" in row or row.get("type") not in ("dialogue", "thought"):
             continue
-        for kind in ("delivery", "during"):
-            cue = row.get(kind)
-            if not isinstance(cue, dict) or not isinstance(cue.get("text"), str) or not cue["text"].strip():
-                continue
-            try:
-                speech_cues({"type": row["type"], kind: cue})
-            except ValueError as exc:
-                if cue.keys() == {"text"} or str(exc).startswith(kind + ".en "):
-                    fields.append((n, kind, cue["text"]))
-                elif kind == "delivery" and cue.keys() == {"text", "en"}:
-                    deliveries.append(n)
-    if deliveries:
-        rows = _repair_delivery(connector, rows, deliveries)
+        cue = row.get("during")
+        if not isinstance(cue, dict) or not isinstance(cue.get("text"), str) or not cue["text"].strip():
+            continue
+        try:
+            speech_cues({"type": row["type"], "during": cue})
+        except ValueError as exc:
+            if cue.keys() == {"text"} or str(exc).startswith("during.en "):
+                fields.append((n, cue["text"]))
     if not fields:
         return rows
 
     def parse(data):
         values = data.get("translations")
         if not isinstance(values, list) or len(values) != len(fields):
-            raise ValueError("请依次翻译每项表演说明。")
+            raise ValueError("请依次翻译每项同步动作。")
         fixed = list(rows)
-        for (n, kind, text), en in zip(fields, values):
+        for (n, text), en in zip(fields, values):
             cue = {"text": text, "en": en}
-            speech_cues({"type": rows[n]["type"], kind: cue})
-            fixed[n] = dict(fixed[n], **{kind: cue})
+            speech_cues({"type": rows[n]["type"], "during": cue})
+            fixed[n] = dict(fixed[n], during=cue)
         return fixed
 
-    return _ask(connector, '只翻译给定短语。按顺序返回 {"translations":["英文短语"]}。'
-                'delivery 为语气，during 为无主语动作，只有动作对象可引用 <Character N>。不加台词或说明。',
+    return _ask(connector, '只翻译同步动作。按顺序返回 {"translations":["英文短语"]}。'
+                '用无主语短语，只有动作对象可引用 <Character N>。不加台词或说明。',
                 json.dumps({"人物": [r["name"] for r in roles],
-                            "短语": [[kind, text] for _, kind, text in fields]}, ensure_ascii=False),
+                            "短语": [text for _, text in fields]}, ensure_ascii=False),
                 parse, stage="cue_translation", attempts=1, temperature=.1)
 
 
@@ -1186,7 +1152,7 @@ def write(connector, turns, image=None):
     reading, source = result["material"], result["image_text"]
     if source:
         context["本轮图片文字"] = source
-    mode, questions, pause = ("auto", [], False) if previous else acting.prepare(turns[0], context, source)
+    mode, questions = ("auto", []) if previous else acting.prepare(turns[0], context, source)
     narrator_scenes = set(reading["narrator_scenes"])
     context["素材理解"] = {k:v for k,v in reading.items() if k != "kept_reviews"}
     design, design_notice = None, ""
@@ -1332,7 +1298,7 @@ def write(connector, turns, image=None):
             points = intent.event_cuts(rows, points)
             if not cue_repair_attempted:
                 try:
-                    revised_rows = _repair_cue_english(connector, rows, roles)
+                    revised_rows = _translate_during(connector, rows, roles)
                 except ValueError:
                     cue_repair_attempted = True
                     raise
@@ -1345,10 +1311,8 @@ def write(connector, turns, image=None):
             cue = event["during"]
             if re.search(r"\b(?:the|a|an) (?:woman|man|girl|boy|customer|clerk|worker)\b", cue["en"], re.I):
                 raise ValueError(f"第 {i} 条 during.en 不可用性别或职业代称对象，请按人物编号引用 <Character N>。")
-            if event.get("delivery", {}).get("en", "").casefold() == cue["en"].casefold():
-                raise ValueError(f"第 {i} 条 delivery 和 during 重复，请只在 during 写动作，delivery 仅留听得到的语气。")
         if not previous:
-            acting.check_events(events, roles, mode, questions, pause, preserve=any(r["locked"] for r in reading["lines"]))
+            acting.check_events(events, roles, mode, questions)
         intent.check_locks(reading, events)
         if not previous and mode in ("auto", "scene", "dialogue"):
             replies = reading["lines"]
@@ -1396,7 +1360,7 @@ def write(connector, turns, image=None):
                      "草拟事件": dict(enumerate(events,1)), "硬切后新幕首条事件的全局序号":points}
             def read_review(answer):
                 nonlocal position_notice
-                if source and "issue" not in answer and (answer.get("positions") or answer.get("scenes")):
+                if opening is None and source and "issue" not in answer and (answer.get("positions") or answer.get("scenes")):
                     story_trace.record("audit", "ignored", reason="missing_issue_with_positions")
                     position_notice = "已沿用原来的开场站位。可以在「在场与站位」里查看人物位置。"
                     return "", (scenes, staged)
@@ -1411,7 +1375,7 @@ def write(connector, turns, image=None):
                                            expected_places=len(scenes))
                         position_notice = "未采用新的站位建议。可以在「在场与站位」里查看保留的人物位置。"
                 return issue, (scenes, staged)
-            review, (scenes, staged) = _ask(connector,
+            audit_prompt = (
                           "你是独立场记。硬切由起点序号表达，无须写成事件。只要起点的内容即指定开场动作就是正确，检查后续台词与该新幕的关系。不要采信上游对发言人的猜测。独立阅读原文后逐句核对谁对谁说、说话时对象是否已露面、是否真的有特殊演法，检查台词指代现场物品时能否在该幕认清对象，指认早于对象出现算明确问题。核对原文和有效 directives，核对每个 cut_before 对应新幕事件、道具揭示与处置先后、说话人及同一角色的情绪延续。conditions 仅是推断。只在明确违背要求时返回 JSON 字段 issue，至多两条简短意见合为字符串。合格或存在歧义填空字符串。"
                           "聊天的纯标点 dialogue 是待确认反应，按素材的发送者归属核对，不能据此断定必须念出来或改成上一人的动作。"
                           "仅提及的对象、以及对白里回顾的过去事件无需出镜。对话中的揭示不等于正在发生的动作；不要补演或提前展示反转。"
@@ -1433,8 +1397,16 @@ def write(connector, turns, image=None):
                              if performance else "要求出现在画面里的主要活动必须出现在 action、enter 或 exit 中。仅旁白提及或人物站在现场不能代替可见动作。") +
                           "两人共同活动或同步配合时检查是否在同一条 action 的 actors 中，并保留明确写出的表情、口型和反应。"
                           "核对作者指定的切换是否直接发生；删掉为切换额外编写的离场和搭建等过渡。"
-                          "有具体错误才简述原文依据、问题及如何修订对应事件。",
-                          json.dumps(audit, ensure_ascii=False), read_review, stage="audit", temperature=.2, attempts=2)
+                          "只报影响作者要求或剧情事实的错误。作者未明确要求时，语气措辞、数字读法和停顿形式不作返工理由。")
+            try:
+                review, (scenes, staged) = _ask(connector, audit_prompt, json.dumps(audit, ensure_ascii=False),
+                                                read_review, stage="audit", temperature=.2, attempts=1)
+            except (ValueError, RuntimeError, OSError) as exc:
+                # Do not regenerate a valid story when its optional audit failed.
+                # An unchecked replacement, however, must not displace the original.
+                if opening is not None:
+                    raise
+                story_trace.record("audit", "ignored", exc=exc)
         # A newly staged return can cite a set without asking to change its earlier visits.
         # Explicit restage instructions and edits to other sets still take precedence.
         returning = {_fantasy_key(row, inline[str(i)]) for i, row in enumerate(rows, 1)
@@ -1585,7 +1557,7 @@ def write(connector, turns, image=None):
                 draft = candidate
             else:
                 scenes, position_notice = original_scenes, original_notice
-        except (ValueError, RuntimeError, TimeoutError) as exc:
+        except (ValueError, RuntimeError, OSError) as exc:
             story_trace.record("revise", "ignored", exc=exc)
             scenes, position_notice = original_scenes, original_notice
     roles, events, redraw, notes, fantasy_inserts, inline, points, _ = draft

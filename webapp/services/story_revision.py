@@ -7,6 +7,7 @@ from copy import deepcopy
 
 from webapp.services import autodraft
 from webapp.services import story_outline as outline
+from webapp.services.performance import authoring_cues
 
 _PLAN = """你为已经确认的剧本做局部修改。只返回 JSON 差异，不重写全稿。用户最后的要求优先。
 按时间读讨论，助手的猜测和被否决的方案不是作者指令。若最后只点了生成，以讨论中已确定的要求为准。
@@ -196,7 +197,7 @@ def apply_plan(base, plan, target=""):
                         "text": row["text"],
                         "type": row["type"],
                         "language": board["language"],
-                        **contract.speech_cues(row),
+                        **authoring_cues(row),
                     },
                     row.get("actors"),
                     False,
@@ -253,7 +254,7 @@ def apply_plan(base, plan, target=""):
                     "text": item["text"],
                     "character": roles[item["role"]]["id"],
                     "language": item["language"],
-                    **contract.speech_cues(item),
+                    **authoring_cues(item),
                 }
             )
     if any(not shot["events"] for shot in new_shots):

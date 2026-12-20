@@ -227,6 +227,17 @@ def test_private_line_survives_review_and_performance_edit(client, monkeypatch, 
     assert updated["directives"] == [dict(id="d1", kind="action", evidence=edit)]
 
 
+@pytest.mark.parametrize("hint", [None, {"en": "softly"}, "轻声" * 50])
+def test_optional_reading_hint_cannot_invalidate_or_unlock_a_quote(hint):
+    quote = "已经来过了。"
+    line = dict(speaker="甲", text=quote, locked=True)
+    initial = material.merge(dict(lines=[dict(line, delivery=hint)]), [quote])
+    assert initial["lines"] == [dict(line, id="l1", listener="", delivery="")]
+    prior = material.merge(dict(lines=[dict(line, delivery="轻声")]), [quote])
+    change = dict(lines=[dict(replace="l1", delivery=hint)])
+    assert material.merge(change, ["保留原话，语气再无奈些。"], prior)["lines"] == prior["lines"]
+
+
 def test_revise_delivery_without_retyping_source_or_adding_dialogue():
     quote = "已经来过了。"
     prior = material.merge(dict(lines=[dict(speaker="甲", text=quote, locked=True)]), [quote])

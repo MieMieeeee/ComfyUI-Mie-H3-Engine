@@ -156,17 +156,16 @@ def test_direction_guards_keep_author_choices_and_silent_reactions():
     cast = [{"name":"甲","presence":"on_screen"},{"name":"乙","presence":"on_screen"}]
     line = {"type":"dialogue","actor":"甲","text":"为什么？"}
     beat = {"type":"action","actor":"乙","text":"沉默对视一秒"}
-    p.check_events([line,beat],cast,"duo",["为什么？"],0)
+    p.check_events([line,beat],cast,"duo",["为什么？"])
     with pytest.raises(ValueError,match="无声回应"):
-        p.check_events([line],cast,"duo",["为什么？"],0)
-    _, _, pause = p.prepare({"content":"“为什么？”........“不是…充1W…”","performance":{"mode":"dialogue"}}, {}, "")
-    assert pause == 2
-    end = dict(line,text="充1W")
-    with pytest.raises(ValueError,match="口语汉字"):
-        p.check_events([line,beat,line,beat,end],cast,"dialogue",[],pause)
-    p.check_events([line,beat,line,beat,end],cast,"dialogue",[],pause,preserve=True)
-    with pytest.raises(ValueError,match="长串句点"):
-        p.check_events([line,line,beat,end],cast,"dialogue",[],pause,preserve=True)
+        p.check_events([line],cast,"duo",["为什么？"])
+    with pytest.raises(ValueError,match="逐条提问"):
+        p.check_events([line],cast,"solo",["谁？"])
+    p.check_events([line],cast,"solo",["为什么？"])
+    context = {}
+    mode, questions = p.prepare({"content":"“为什么？”........“不是…充1W…”","performance":{"mode":"dialogue"}}, context, "")
+    assert "停顿" not in context and "结尾" not in context
+    p.check_events([line, dict(line,actor="乙",text="不是…充1W…")],cast,mode,questions)
     with pytest.raises(ValueError,match="出镜"):
         p.check_cast([{"name":"旁白","presence":"off_screen"}])
     with pytest.raises(ValueError,match="演法"):

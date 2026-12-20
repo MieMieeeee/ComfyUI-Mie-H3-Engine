@@ -713,12 +713,13 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
     # The locked source carries literal speech only. Restore performance by
     # verified event ID, independent of any camera regrouping by the planner.
     if any("delivery" in row or "during" in row for row in events):
-        from mie_craft.script.contract import speech_cues, validate_v2
+        from mie_craft.script.contract import validate_v2
+        from .performance import authoring_cues
         result = [e for shot in asset["shots"] for e in shot["events"]]
         for actual, original, row in zip(result, confirmed, events, strict=True):
             if any(actual.get(k) != original[k] for k in ("id","character","type","text","language")):
                 raise ValueError("分镜改变了对白归属或原文，无法保留表演。")
-            actual.update(speech_cues(row))
+            actual.update(authoring_cues(row))
         asset = validate_v2(asset)
     if action_participants and asset.get("action_participants") != action_participants:
         raise ValueError("分镜未保留多人动作，请检查本机 Mie Craft 是否已更新。")
