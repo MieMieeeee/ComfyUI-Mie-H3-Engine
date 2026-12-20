@@ -40,6 +40,31 @@ def test_lan_image_int4_resolves_but_missing_2d_vae_has_specific_guidance(client
     assert len(spec["images"]) == 4 and spec["graph"]["1"]["inputs"]["checkpoint"].endswith("image-int4.safetensors")
 
 
+def test_four_reference_edit_passes_registered_video_encoder_even_with_auto_default(client, images):
+    node = images["MieTelaImage"]["input"]
+    image = "minimax_h3_image_vae_fp16.safetensors"
+    fp16 = r"MiniMax-H3\minimax_h3_video_vae_fp16.safetensors"
+    int8 = "MiniMax-H3/minimax_h3_video_vae_int8_convrot.safetensors"
+    options = ["auto", image, "taeh3.safetensors", int8, fp16]
+    node["required"]["image_vae"] = ["COMBO", {"options": options}]
+    node["optional"]["video_vae"] = ["COMBO", {"default":"auto", "options":options}]
+
+    def edit():
+        return application_presets.defaults("composition", ["柜台", "甲", "乙", "丙"])["graph"]["1"]["inputs"]
+
+    assert edit().get("video_vae") == fp16 and edit()["image_vae"] == image
+    assert "video_vae" not in application_presets.defaults("scene")["graph"]["1"]["inputs"]
+    field = next(f for f in client.get("/api/workflows").json["flows"]["edit"]["fields"] if f["key"] == "video_vae")
+    assert field["automatic"] == fp16
+    assert save(client, "edit", {"video_vae":int8}).status_code == 200
+    assert edit()["video_vae"] == int8
+    assert save(client, "edit", {}).status_code == 200
+    options.remove(fp16)
+    assert edit()["video_vae"] == int8
+    options.remove(int8)
+    assert "video_vae" not in edit()  # No known full encoder. Keep Tela's own search.
+
+
 def test_separate_generation_and_editing_use_only_registered_models(client, images):
     settings.write({"unrelated": True})
     opts = images["MieTelaImage"]["input"]["required"]["image_vae"][0]

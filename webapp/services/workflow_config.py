@@ -31,6 +31,9 @@ VIDEO_FIELDS = (
     ("decode_vae", "115", "vae_name", "成片解码 VAE"),
 )
 ALTERNATIVES = {
+    # Reference editing encodes with a full video VAE. Tela's own search
+    # cannot see all custom model roots registered by ComfyUI.
+    "video_vae": ("minimax_h3_video_vae_fp16.safetensors", "minimax_h3_video_vae_int8_convrot.safetensors"),
     "checkpoint": ("tela-minimax-h3-image-int4.safetensors",),
     "text_encoder": ("tela-qwen3vl_32b_minimax_h3_int4.safetensors",),
     "second_upscaler": ("minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",),
@@ -119,7 +122,9 @@ def describe(flow, info, *, graph=None):
         options = [v for v in models._options(info, kind, field) if _allowed(v, key, field)]
         # Put named H3 weights first while still allowing locally renamed models.
         options.sort(key=lambda v: "h3" not in v.lower())
-        automatic = _automatic(key, preferred, options) if preferred != "auto" else "auto"
+        automatic = _automatic(key, preferred, options)
+        if not automatic and preferred == "auto":
+            automatic = "auto"  # No known match, leave the optional input to Tela.
         value = selected.get(key, "")
         issue = ""
         if value and value not in options:
