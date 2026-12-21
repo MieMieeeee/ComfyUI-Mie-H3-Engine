@@ -152,7 +152,7 @@ def _composition_prompt(slot, draft, choice, items, cast, names, refs, captions)
     return "".join(p if p.endswith(("。","！","？","!","?",".")) else p+"。" for p in lines)
 
 
-def _scene_prompt(scene, look, choice, prefix):
+def _scene_prompt(scene, look, choice, prefix, lighting=""):
     """An inhabited space filmed between takes. Slot labels are UI, not signage."""
     request = (choice.get("prompt") or "").strip()
     if choice.get("base_ref"):
@@ -166,7 +166,7 @@ def _scene_prompt(scene, look, choice, prefix):
             description = ""
         camera = _camera_defaults(" ".join((request, name, description)), "平视", "广角全景")
         staging = "主体陈设放在中远处，画面下半部留出开阔的活动空间" if "广角全景" in camera else ""
-        parts = [request, look, "纯环境背景，空无一人", f"{name}的空间全貌" if staging and name else name,
+        parts = [request, look, lighting, "纯环境背景，空无一人", f"{name}的空间全貌" if staging and name else name,
                  camera, staging, description, "精致的环境细节，丰富的材质和协调的配色，光影呈现前后层次",
                  "空镜，只有环境和静物，无人物，无文字"]
     lines = dict.fromkeys(p.strip() for p in parts if p and p.strip())
@@ -247,17 +247,19 @@ def _prepare(slot, draft, choice, items):
     if not spec:
         raise ValueError("尚未配置此类素材的生成工作流，可选择已有素材或交给 H3")
     if not custom and slot["kind"] in ("composition", "scene", "first_frame", "last_frame"):
-        from webapp.services.visual_options import dimensions, DEFAULT_SIZE
+        from webapp.services.visual_options import image_dimensions, DEFAULT_SIZE
         size = draft.get("video_size", DEFAULT_SIZE)
-        if size != DEFAULT_SIZE:
-            width, height = dimensions(size, standard=True)
-            spec["graph"]["1"]["inputs"].update(width=width, height=height)
+        width, height = image_dimensions(size)
+        spec["graph"]["1"]["inputs"].update(width=width, height=height)
     if slot["kind"] == "composition" and not custom:
         prompt = _composition_prompt(slot, draft, choice, items, cast_ids, role_names, refs, spec["captions"])
         return _fill_graph(spec, refs, prompt)
+    light = board.get("light_text") or board.get("execution",{}).get("light")
+    if not isinstance(light, str) or board.get("light") != "custom":
+        light = ""
     if slot["kind"] == "scene" and not custom:
         scene = next(s for s in draft["scenes"] if s["id"]==slot["scene_id"])
-        return _fill_graph(spec, refs, _scene_prompt(scene, board.get("look"), choice, spec.get("prefix")))
+        return _fill_graph(spec, refs, _scene_prompt(scene, board.get("look"), choice, spec.get("prefix"), light))
 
     context = []
     if not custom:
@@ -281,7 +283,7 @@ def _prepare(slot, draft, choice, items):
         upstream = items[key]
         desc = upstream.get("environment_en")
         if desc:
-            context.append(labels[key]+" "+desc)
+            context.append(desc)
     if slot["kind"] in ("composition","first_frame","last_frame"):
         from tela_production.reference_prompt import effective_identity
         if len(cast_ids)>1:
@@ -295,7 +297,7 @@ def _prepare(slot, draft, choice, items):
             portrait = "portrait:"+rid
             text, _ = effective_identity(board, rid, items.get(portrait), layout)
             if text:
-                context.append(labels[portrait]+" "+text)
+                context.append(role_names[rid]+" "+text)
     for i in slot["acts"]:
         act = draft["acts"][i-1]
         if slot["kind"] in ("composition", "scene", "first_frame", "last_frame"):
@@ -318,15 +320,21 @@ def _prepare(slot, draft, choice, items):
                 who = board.get("action_participants", {}).get(event["id"], [event["character"]])
                 context.append("、".join(role_names[r] for r in who)+" "+event["text"])
     if slot["kind"]=="scene":
-        context.extend([choice.get("prompt"),"纯环境空镜，画面只展示空间、陈设和光影，前后景全部空置"])
+        context.extend([choice.get("prompt"),light,"纯环境空镜，画面只展示空间、陈设和光影，前后景全部空置"])
     else:
         context.append(choice.get("prompt"))
-    prompt = "。".join(dict.fromkeys(filter(None, [spec.get("prefix"),slot["label"], *context])))
+    prompt = "。".join(dict.fromkeys(filter(None, [spec.get("prefix"), *context])))
     return _fill_graph(spec, refs, prompt)
 
 
 def _fill_graph(spec, refs, prompt):
     graph = spec["graph"]
+    from .visual_options import image_area
+    for node in graph.values():
+        if node.get("class_type") == "MieTelaImage":
+            params = node["inputs"]
+            if all(type(params.get(k)) is int for k in ("width","height")):
+                params["width"], params["height"] = image_area(params["width"],params["height"])
 
     def put(target, value):
         node, field = target
@@ -382,7 +390,17 @@ def _collect(choice, audio):
 _MEDIA_ERRORS = (KeyError, ValueError, RuntimeError, OSError, IndexError, TypeError)
 
 
-def _generate(draft, slots, items, explicit):
+def _image_record(graph):
+    for node in graph.values():
+        if node.get("class_type")=="MieTelaImage":
+            fields = ("prompt","seed","width","height","checkpoint","text_encoder","image_vae","video_vae","steps","sampler")
+            record = {k:v for k,v in node["inputs"].items() if k in fields and isinstance(v,(str,int,float))}
+            record["references"] = [n["inputs"]["image"] for n in graph.values()
+                                    if n.get("class_type")=="LoadImage" and isinstance(n.get("inputs",{}).get("image"),str)]
+            return record
+
+
+def _generate(draft, slots, items, explicit, repeat=False):
     """Check both workflows before queuing either. Retry only unfinished parts."""
     choices = draft["choices"]
     pending = []
@@ -408,6 +426,12 @@ def _generate(draft, slots, items, explicit):
         for slot in pending:
             key = slot["slot_id"]
             graph, output = _prepare(slot, draft, choices[key], items)
+            if repeat:
+                seed = choices[key].get("generation", {}).get("seed")
+                if type(seed) is not int or _image_record(graph) is None:
+                    raise ValueError("本次没有可沿用的生图种子")
+                node = next(n for n in graph.values() if n["class_type"]=="MieTelaImage")
+                node["inputs"]["seed"] = seed
             prepared.append((key, graph, output))
     except _MEDIA_ERRORS as exc:
         message = slot["label"] + " · " + (str(exc) or "请检查生成工作流")
@@ -426,6 +450,10 @@ def _generate(draft, slots, items, explicit):
                 if field.startswith(("figure_", "appearance_")) or field in ("profile_media","_attach_description"):
                     choice.pop(field)
             choice["job"] = {"id":prompt_id, "output":output, "url":comfy.base_url()}
+            choice.pop("stage", None)
+            choice.pop("generation", None)
+            if record := _image_record(graph):
+                choice["generation"] = record
         except _MEDIA_ERRORS as exc:
             choice["error"] = str(exc) or "提交工作流失败"
 
@@ -441,8 +469,11 @@ def advance(draft, action, target):
     if target and not groups:
         raise ValueError("找不到指定插槽")
     for slots in groups.values():
-        if action == "generate":
-            _generate(draft, slots, items, bool(target))
+        if action in ("generate", "repeat_seed"):
+            repeat = action=="repeat_seed"
+            if repeat and (not target or len(slots)!=1 or not draft["choices"].get(target,{}).get("generation")):
+                raise ValueError("请选择已有生图记录的一项")
+            _generate(draft, slots, items, bool(target), repeat)
             continue
         selected = [(draft["choices"].get(s["slot_id"], {}), items[s["slot_id"]]) for s in slots]
         if action=="restore_layout":

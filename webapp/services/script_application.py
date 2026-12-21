@@ -475,7 +475,7 @@ def _review_dependencies(draft, slot, choice, item, deps, words, bindings, label
             draft["layout_changes"].setdefault(key, []).append(dict(
                 label=label, image=image, text=text, before=before.get(dep), after=visual.get(dep)))
     changes = draft["picture_changes"].get(key)
-    if changes and choice.get("mode") in ("auto", "interactive") and slot["kind"] != "portrait":
+    if changes and (choice.get("stage") or choice.get("mode") in ("auto", "interactive")) and slot["kind"] != "portrait":
         changed.extend("全片画风" if field == "look" else "视频尺寸" for field in changes)
     if changed:
         draft["dependency_changes"][key] = changed
@@ -515,6 +515,14 @@ def _fill(draft, choices, times):
             item["profile_note"] = "构图已更换，请重新确认人物位置。"
         deps = {dep:media[dep] for dep in slot["depends_on"]}
         words = {dep:descriptions[dep] for dep in slot["depends_on"]}
+        if choice.get("stage"):
+            # Only the pixels actually flattened into this PNG can go stale.
+            stage = _stage(choice["stage"], slot)
+            baked = {"portrait:"+p["id"] for p in stage["layers"] if p["photo"]}
+            if stage["background"]:
+                baked.add(slot["depends_on"][0])
+            deps = {k:v for k,v in deps.items() if k in baked}
+            words = {}
         current = _picture_settings(slot["kind"], choice, draft["script"].get("look"), draft.get("video_size","960x544"))
         if current:
             baseline = choice.setdefault("picture_basis", current)
@@ -528,6 +536,8 @@ def _fill(draft, choices, times):
         visual = [item.get(k) for k in _PROFILE.values()]
         descriptions[key] = digest([[*visual, None, item.get("figures"), item.get("figure_appearances")], words])
         fingerprints[key] = digest([item, media[key], descriptions[key]])
+        if choice.get("stage"):
+            fingerprints[key] = digest([fingerprints[key], stage])
         if item["status"] not in ("ready", "skipped"):
             errors.append(slot["label"]+" · "+item.get("error", {
                 "pending":"待准备", "generating":"生成中", "stale":"依赖已变化，请重新确认",
@@ -560,6 +570,24 @@ class Conflict(ValueError):
     pass
 
 
+def _stage(raw, slot):
+    """Normalized coordinates, back to front. Never accept URLs or prompt text."""
+    try:
+        data = json.loads(raw)
+        layers = data["layers"]
+        if (slot["kind"] == "composition" and set(data)=={"background","layers"}
+                and type(data["background"]) is bool and isinstance(layers, list)
+                and len(layers)==len(slot["opening"]) and {p["id"] for p in layers}==set(slot["opening"])
+                and all(set(p)=={"id","x","y","h","flip","photo"}
+                        and type(p["flip"]) is type(p["photo"]) is bool
+                        and all(type(p[k]) in (int,float) and 0<=p[k]<=1 for k in ("x","y","h"))
+                        and .1<=p["h"]<=p["y"] for p in layers)):
+            return data
+    except (KeyError, ValueError, TypeError):
+        pass
+    raise ValueError("构图中的出场人物或位置已变化，请重新摆放。")
+
+
 def _change(previous, new):
     selection = _selection_change(previous, new)
     if selection["mode"] == "h3":
@@ -571,6 +599,10 @@ def _change(previous, new):
         if (selection.get("ref") or selection.get("name")) and not selection.get("job"):
             selection["_attach_description"] = True
     same_media = all(previous.get(k,"")==selection.get(k,"") for k in ("name","ref"))
+    if same_media and selection.get("ref"):
+        for key in ("stage","generation"):
+            if key in previous:
+                selection[key] = previous[key]
     if same_media and "picture_basis" in previous:
         selection["picture_basis"] = previous["picture_basis"]
     if same_media and selection.get("ref"):
@@ -772,6 +804,9 @@ def application(name, title, request=None):
                     choices.pop(key, None)
                 else:
                     changed = _change(choices.get(key, {}), value)
+                    if "stage" in value and changed.get("ref") and changed["mode"]=="existing":
+                        _stage(value["stage"], slots[key])
+                        changed["stage"] = value["stage"]
                     if slots[key]["kind"]=="composition" and changed["mode"] in ("interactive","auto"):
                         prior = choices.get(key, {})
                         if not changed.get("ref"):
@@ -800,7 +835,7 @@ def application(name, title, request=None):
                 if not item or item["kind"] == "voice" or not item.get("source"):
                     raise ValueError("请先选择或生成一张图片")
                 return {"ref":application_media.input_image(item)}
-            if action in ("generate", "poll", "approve","restore_layout"):
+            if action in ("generate", "repeat_seed", "poll", "approve","restore_layout"):
                 if action=="approve" and changes and request.get("slot_id") in slots:
                     slot=slots[request["slot_id"]]
                     if slot["kind"]=="composition" and set(changes).intersection(slot["depends_on"]):
@@ -874,7 +909,21 @@ def handoff(draft):
     if draft["errors"]:
         raise ValueError("存在未解决的制作要求")
     bindings = []
+    acts = [{k:v for k,v in act.items() if k != "needs_duration"} for act in draft["acts"]]
     for slot, item in zip(draft["slots"], draft["bindings"], strict=True):
+        layout = draft["choices"].get(slot["slot_id"], {}).get("stage")
+        if layout and item["status"]=="ready":
+            layers = _stage(layout, slot)["layers"]
+            for index in slot["acts"]:
+                act = acts[index-1]
+                if not slot.get("shot_id") and "layout:"+act["shot_ids"][0] in draft["choices"]:
+                    continue
+                positions = dict(act.get("blocking_en", {}))
+                for layer in layers:
+                    x = layer["x"]
+                    side = "on the left" if x < .38 else "on the right" if x > .62 else "in the center"
+                    positions[layer["id"]] = f"{side}, at {round(x*100)} percent of frame width from the left"
+                act["blocking_en"] = positions
         if slot.get("scoped") and slot.get("scene_id"):
             for i in slot["acts"]:
                 ids = draft["acts"][i-1]["shot_ids"]
@@ -893,5 +942,5 @@ def handoff(draft):
     if slow := draft.get("authoring", {}).get("slow_events"):
         canvas["slow_events"] = slow
     return dict(schema=SCHEMA, script=draft["script"], scenes=draft["scenes"], **canvas,
-                acts=[{k:v for k,v in act.items() if k != "needs_duration"} for act in draft["acts"]],
+                acts=acts,
                 bindings=bindings)

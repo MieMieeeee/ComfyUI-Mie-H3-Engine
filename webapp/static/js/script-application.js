@@ -1,6 +1,7 @@
 /* Author-facing selections only. Production consumes the confirmed document. */
 function scriptApplication() {
   return {
+    ...stageLayout(),
     names: [], name: "", title: "方案 1", data: null, changes: {}, times: {}, samples: {},
     busy: false, notice: "", error: "", timer: null, polling: null, batch: false, audit: [], auditBindings: [],
     identityPreview:null, identityTimer:null, identityError:"",
@@ -133,7 +134,7 @@ function scriptApplication() {
         const pictureWarning=same ? this.pictureWarning(previous) : "";
         let status = this.changes[key] ? (["inherit","h3"].includes(choice.mode) ? "skipped" : choice.mode==="text" ?
           (choice.description_en?.trim() || /^[A-Za-z]/.test(choice.description||"") ? "ready":"pending") : choice.name||choice.ref?"ready":"pending") : binding?.status || "skipped";
-        if(pictureWarning && s.kind!=="portrait" && ["auto","interactive"].includes(choice.mode) &&
+        if(pictureWarning && s.kind!=="portrait" && (choice.stage || ["auto","interactive"].includes(choice.mode)) &&
            ["ready","review"].includes(status)) status="stale";
         const asset=this.samples[(s.role_id?"character/":"scene/")+choice.name];
         const pending = choice.name && choice.media_only!=="yes" && !choice.description && !choice.description_en &&
@@ -443,6 +444,7 @@ function scriptApplication() {
       return acts.length ? "第 "+acts.join("、")+" 幕" : "各幕已单独设置";
     },
     layoutReview(row) {
+      if(row.choice.stage && row.status!=="stale")return "手动构图用于开场站位和相对大小，人物外观沿用选角。";
       const deps=row.choice.dependencies||{};
       if(row.status==="stale"){
         if(row.pictureWarning)return "核对构图后可保留，也可按当前设置重画。";

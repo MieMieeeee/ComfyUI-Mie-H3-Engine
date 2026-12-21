@@ -24,6 +24,13 @@
     <button class="btn" x-show="!card.role && card.options.length" @click="openPicker(card)" :disabled="card.status==='generating'">素材库</button>
     <small x-show="!['skipped','ready'].includes(card.status)" :class="card.status==='failed'?'err':'ap-accent'" x-text="labels[card.status]"></small>
   </div>
+  <template x-if="card.kind==='composition' && Object.keys(card.opening).length">
+    <div class="ap-line">
+      <button type="button" class="btn" :disabled="busy || card.status==='generating'" @click="openStage(card)"
+        x-text="card.choice.stage?'调整站位':'摆放角色'"></button>
+      <small>拖动人物制作参考图，无需生图模型</small>
+    </div>
+  </template>
   <template x-if="card.local && card.kind==='composition' && card.choice.mode==='inherit' && hasImageEditor(card) && layoutFor(act)?.choice.ref">
     <div class="ap-source">
       <div class="ap-line">
@@ -117,6 +124,17 @@
       <template x-if="!card.role && row.kind!=='voice' && preview(row)">
         <button class="ap-image" @click="large=preview(row);$refs.light.showModal()"><img :src="preview(row)" :alt="row.label"></button>
       </template>
+      <template x-if="row.choice.generation">
+        <details class="ap-profile"><summary>生图记录</summary>
+          <p x-text="row.choice.generation.prompt"></p>
+          <div x-text="row.choice.generation.width+' × '+row.choice.generation.height+' · 种子 '+row.choice.generation.seed"></div>
+          <small x-text="row.choice.generation.checkpoint"></small>
+          <small x-text="row.choice.generation.references.join(' · ')"></small>
+          <button type="button" class="btn" :disabled="busy || row.status==='generating' || !!changes[row.slot_id]"
+            @click="send('repeat_seed',row.slot_id)">沿用种子重新生成</button>
+          <small>使用当前工作流与参考素材。模型或输入变化时，结果也会变化。</small>
+        </details>
+      </template>
       <template x-if="row.kind==='voice' && preview(row)">
         <div class="ap-sample-check">
           <audio controls preload="none" :src="preview(row)" :aria-label="row.label+'试听'"></audio>
@@ -182,7 +200,7 @@
           </div>
         </details>
       </template>
-      <template x-if="row.kind==='composition' && row.choice.ref">
+      <template x-if="row.kind==='composition' && row.choice.ref && !row.choice.stage">
         <details class="ap-profile"><summary>从构图指定人物外观（可选）</summary>
           <small>核对位置后填写英文定位。留空只参考构图，已选单人图优先。</small>
           <template x-for="rid in Object.keys(row.opening||{})" :key="rid">
@@ -657,6 +675,41 @@
     </div></template>
   </section></template>
   <dialog x-ref="light" class="ap-modal" @click="$refs.light.close()"><img :src="large||null" alt="参考图预览"></dialog>
+  <dialog class="ap-modal ap-stage" x-ref="stageDialog" aria-label="摆放角色" @cancel="if(stageSaving)$event.preventDefault()">
+    <div class="ap-line"><h3>摆放角色</h3><small x-text="stage && layoutUse(slotRow(stage.key))"></small></div>
+    <p>拖动人物调整开场位置，左右站位以此图为准。参考图不锁定首帧，原剧本保持不变。</p>
+    <div class="ap-stage-grid" x-show="stage">
+      <div class="ap-stage-area"><canvas x-ref="stageCanvas" @pointerdown="moveLayer($event)" @pointermove="moveLayer($event)"></canvas></div>
+      <template x-if="stage && selectedLayer">
+        <fieldset :disabled="stageSaving">
+          <small>人物图层 · 最上方在前</small>
+          <template x-for="layer in [...stage.layers].reverse()" :key="layer.id">
+            <button class="btn" :class="{primary:layer.id===selectedLayer.id}" @click="chooseLayer(layer)">
+              <span class="ap-swatch" :style="{background:stageColor(layer.id)}" x-show="!layer.photo"></span>
+              <span x-text="roleName(layer.id)"></span>
+            </button>
+          </template>
+          <div class="ap-line">
+            <button class="btn" @click="stageOrder(true)">置于最前</button>
+            <button class="btn" @click="stageOrder(false)">置于最后</button>
+          </div>
+          <label>人物大小 <span x-text="Math.round(selectedLayer.h*100)+'%'"></span>
+            <input type="range" min=".1" max="1" step=".01" :value="selectedLayer.h" @input="selectedLayer.h=+$event.target.value;drawStage()">
+          </label>
+          <label><input type="checkbox" x-model="selectedLayer.flip" @change="$nextTick(()=>drawStage())"> 水平翻转</label>
+          <label x-show="hasStageImage(selectedLayer.id)"><input type="checkbox" x-model="selectedLayer.photo" @change="$nextTick(()=>drawStage())"> 使用完整角色图</label>
+          <label x-show="hasStageImage('background')"><input type="checkbox" x-model="stage.background" @change="$nextTick(()=>drawStage())"> 显示环境底图</label>
+          <small>默认用人形标位置。选角图会单独传给视频模型。需要贴图时建议用透明单人图。</small>
+        </fieldset>
+      </template>
+    </div>
+    <p class="err" x-show="stageError" x-text="stageError"></p>
+    <div class="ap-line">
+      <button class="btn" :disabled="stageSaving || !stage" @click="openStage(slotRow(stage.key), true)">重置站位</button>
+      <button class="btn" :disabled="stageSaving" @click="$refs.stageDialog.close()">取消</button>
+      <button class="btn primary" :disabled="stageSaving || !stage" @click="saveStage()">使用构图</button>
+    </div>
+  </dialog>
   <dialog x-ref="gallery" class="ap-modal">
     <div class="ap-line"><h3 x-text="picker?.label"></h3><input type="search" class="input" placeholder="查找素材" x-model="search"><button class="btn" @click="$refs.gallery.close()">关闭</button></div>
     <p class="muted" x-show="!picker?.options.length">素材库里还没有可选项。关闭后可选择上传或现在生成。</p>

@@ -488,6 +488,30 @@ def test_layout_ignores_sound_edits_and_checks_last_seen_card(client,application
                 expected_input_hash=d["input_hash"],expected_slot_hashes=d["slot_hashes"]).status_code==409
 
 
+def test_manual_stage_roundtrip_and_compiled_position(client, application):
+    from tela_production import compile_application
+    draft=client.get(application).get_json()
+    key="composition:bakery"
+    cast=next(s["opening"] for s in draft["slots"] if s["slot_id"]==key)
+    layers=[dict(id=rid,x=.2+.3*i,y=.9,h=.6,flip=False,photo=False) for i,rid in enumerate(cast)]
+    stage=json.dumps(dict(background=False,layers=layers))
+    choice=dict(mode="existing",ref=upload(client),stage=stage)
+    bad=save(client,application,draft,changes={key:dict(choice,stage=stage.replace("0.2","5.2"))})
+    assert bad.status_code == 400
+    result=save(client,application,draft,changes={key:choice})
+    assert result.status_code == 200, result.json
+    saved=client.get(application).get_json()
+    assert json.loads(saved["choices"][key]["stage"])["layers"]==layers
+    doc=app.handoff(saved)
+    assert "left" in doc["acts"][0]["blocking_en"][layers[0]["id"]]
+    assert "figures" not in next(b for b in doc["bindings"] if b["slot_id"]==key)
+    assert compile_application(doc).plan["shots"][0]["references"]["pictures"]
+    changed=save(client,application,saved,changes={"portrait:character_1":dict(mode="existing",ref=upload(client,"green"))})
+    assert key not in changed.json["dependency_changes"]
+    resized=save(client,application,changed.json,video_size="768x768")
+    assert "视频尺寸" in resized.json["dependency_changes"][key]
+
+
 def test_layout_candidate_can_restore_original_and_poll_after_change(client,application,tela_images,monkeypatch):
     from PIL import Image
     calls=[]
@@ -506,6 +530,9 @@ def test_layout_candidate_can_restore_original_and_poll_after_change(client,appl
     assert d["choices"][key]["previous_layout"]["ref"]==ref
     d=save(client,application,d,action="poll",changes={actor:dict(mode="text",description_en="a kitten")}).get_json()
     assert d["choices"][key]["ref"]!=ref and key in d["layout_changes"]
+    record=client.get(application).json["choices"][key]["generation"]
+    for k in ("seed","prompt","width","height","checkpoint"):
+        assert record[k]==calls[0]["1"]["inputs"][k]
     d=save(client,application,d,action="restore_layout",slot_id=key).get_json()
     assert d["choices"][key]["ref"]==ref and key in d["layout_changes"]
 
@@ -679,6 +706,36 @@ def test_composition_picture_positions_and_text_only_cast(client, application, t
         assert prompt.index("保留暖色吊灯") < prompt.index(title)
     assert [n["inputs"]["image"] for n in graph.values() if n["class_type"]=="LoadImage"] == (
         ([base] if edit else []) + [scene,portrait])
+
+
+def test_custom_scene_has_lighting_but_no_slot_label(client, application, pie):
+    from webapp.services import application_media as media
+    d=app.describe(pie["script"])
+    d["script"].update(light="custom", light_text="窗外夕阳")
+    slot=next(s for s in d["slots"] if s["slot_id"]=="scene:bakery")
+    folder = config.SETTINGS_FILE.parent/"asset_presets"
+    folder.mkdir()
+    spec={"graph":{"1":{"inputs":{"text":""}}},"prompt":["1","text"],"output":"1"}
+    (folder/"scene.json").write_text(json.dumps(spec))
+    graph,_=media._prepare(slot, d, {}, {})
+    text=graph["1"]["inputs"]["text"]
+    assert "窗外夕阳" in text and slot["label"] not in text
+
+
+def test_repeat_seed_uses_saved_job_not_client_graph(client, application, tela_images, monkeypatch):
+    from PIL import Image
+    output=config.COMFYUI_ROOT/"output"
+    output.mkdir(parents=True,exist_ok=True)
+    Image.new("RGB",(32,32),"green").save(output/"test.png")
+    calls=[]
+    monkeypatch.setattr(comfy,"submit",lambda graph:calls.append(graph) or {"prompt_id":"abc"})
+    monkeypatch.setattr(comfy,"history",lambda _:{"outputs":{"2":{"images":[{"type":"output","filename":"test.png"}]}}})
+    key="scene:bakery"
+    d=client.get(application).json
+    d=save(client,application,d,changes={key:dict(mode="interactive")},action="generate",slot_id=key).json
+    d=save(client,application,d,action="poll").json
+    again=save(client,application,d,action="repeat_seed",slot_id=key,seed=0)
+    assert again.status_code==200 and len(calls)==2 and calls[0]==calls[1]
 
 
 def test_default_scene_uses_one_furnished_view_without_bilingual_slot_labels(client, application, tela_images, pie):
@@ -1092,6 +1149,23 @@ def test_default_identity_text_figure_and_media_suppression(client,application,t
                 assert "a kitten" not in prompt
 
 
+def test_custom_tela_image_size_respects_floor():
+    from webapp.services.application_media import _fill_graph
+    values=dict(width=1024,height=576,text="")
+    spec=dict(graph={"1":dict(class_type="MieTelaImage",inputs=values)},prompt=["1","text"],output="1")
+    graph,_=_fill_graph(spec, [], "room")
+    assert values["width"]*values["height"]>=2048**2
+
+
+def test_tela_minimum_area_in_all_orientations():
+    from webapp.services import visual_options as v
+    for size in v.SIZES:
+        w,h=v.image_dimensions(size)
+        x,y=v.dimensions(size)
+        assert w*h>=2048**2 and w%32==h%32==0
+        assert abs((w/h)/(x/y)-1)<.015
+
+
 def test_tela_image_graph_isolation_and_reference_order(client, tela_images):
     from webapp.services.application_presets import image
     assert client.get("/api/application-presets").get_json()["reference_limit"] == 9
@@ -1105,6 +1179,7 @@ def test_tela_image_graph_isolation_and_reference_order(client, tela_images):
     plain = image(tela_images,"portrait",[])["graph"]
     assert list(plain) == ["1","2"]
     values = plain["1"]["inputs"]
+    assert values["width"]*values["height"]>=2048**2
     assert (values["steps"],values["sampler"],values["vram_budget"]) == (0,"euler","8gb")
     assert not any(k.startswith("reference_images") for k in values)
     assert "control_after_generate" not in values
@@ -1308,7 +1383,7 @@ def test_project_look_and_dimensions_drive_each_sampling_path(client, applicatio
         g,_ = application_media._prepare(slot,d,{}, {b["slot_id"]:b for b in d["bindings"]})
         node = g["1"]["inputs"]
         assert d["visual_style"] in node["prompt"] and "横向剧照" not in node["prompt"]
-        assert (node["width"],node["height"]) == (1152,2048)
+        assert (node["width"],node["height"]) == visual_options.image_dimensions("576x1024")
 
     monkeypatch.setattr(ar, "validate_for_segments", lambda *args: None)
     info = {"EmptyMiniMaxH3LatentAV":{}, "MiniMaxH3LatentUpscaleWithModel":{}}

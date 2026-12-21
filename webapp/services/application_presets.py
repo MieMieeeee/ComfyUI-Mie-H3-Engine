@@ -24,10 +24,8 @@ def image(info, kind, labels):
             raise ValueError("本机缺少 Tela 参考图输入或 LoadImage，请检查 Tela 版本并重启 ComfyUI")
         raise ValueError(f"本次共 {len(labels)} 张图，Tela 最多支持 {limit} 张，请减少参考图")
     workflow_config.apply("edit" if labels else "image", graph, info)
-    if kind == "portrait":
-        inputs["width"] = 1536
-    else:
-        inputs["height"] = 1152
+    from .visual_options import image_dimensions, DEFAULT_SIZE
+    inputs["width"], inputs["height"] = image_dimensions("576x768" if kind=="portrait" else DEFAULT_SIZE)
     graph["2"]["inputs"]["filename_prefix"] = "H3/preparation/" + kind
     targets = []
     for i in range(len(labels)):

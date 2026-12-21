@@ -29,6 +29,19 @@ def dimensions(size, standard=False):
     return (2*width, 2*height) if standard else (width, height)
 
 
+def image_dimensions(size=DEFAULT_SIZE):
+    """Keep Tela H3 Image over its 4 MP floor, independent of video passes."""
+    return image_area(*dimensions(size))
+
+
+def image_area(w, h):
+    from math import ceil, sqrt
+    if min(w,h)<=0:
+        raise ValueError("请检查 H3 图片工作流的宽高。")
+    scale = max(1, 2048 / sqrt(w*h))
+    return ceil(w*scale/32)*32, ceil(h*scale/32)*32
+
+
 def configure(draft, look, size):
     dimensions(size)
     if not isinstance(look, str) or (look and look not in LOOKS):

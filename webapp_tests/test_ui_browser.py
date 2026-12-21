@@ -1899,6 +1899,40 @@ def test_application_composition_shows_required_images_and_configuration(page):
     assert mode.input_value()=="interactive" and not errors
 
 
+def test_stage_canvas_without_image_workflow_can_reopen_and_edit(page):
+    asset = json.loads((PLUGIN_ROOT/"webapp/examples/red_bean.application.json").read_text("utf8"))["script"]
+    asset["name"]="手排构图回归"
+    assert page.request.post(BASE+"/api/scripts",data={"json":asset}).ok
+    errors=[]
+    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    page.set_default_timeout(4500)
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]),wait_until="networkidle")
+    button(page,"精细制作").click()
+    button(page,"摆放角色").first.click()
+    dialog=page.get_by_role("dialog",name="摆放角色")
+    area=dialog.locator("canvas").bounding_box()
+    x,y=area["x"]+area["width"]*.25,area["y"]+area["height"]*.55
+    page.mouse.move(x,y)
+    page.mouse.down()
+    page.mouse.move(x+55,y-12,steps=4)
+    page.mouse.up()
+    button(page,"置于最前").click()
+    button(page,"使用构图").click()
+    page.wait_for_function("!document.querySelector('dialog.ap-stage').open || !!document.querySelector('dialog.ap-stage .err').innerText")
+    assert not errors and not dialog.is_visible(), (errors, page.locator("dialog.ap-stage .err").text_content())
+    dialog.wait_for(state="hidden")
+    with page.expect_response("**/api/script-applications/**") as response:
+        button(page,"保存方案").click()
+    assert response.value.ok
+    page.reload(wait_until="networkidle")
+    if button(page,"精细制作").is_visible():
+        button(page,"精细制作").click()
+    button(page,"调整站位").first.click()
+    dialog.wait_for()
+    saved=page.evaluate("JSON.parse(Alpine.$data(document.querySelector('.ap')).slotRow('composition:bakery').choice.stage)")
+    assert saved["layers"][-1]["x"]>.26 and saved["layers"][-1]["y"]<.9 and not errors
+
+
 def test_short_visits_group_into_one_optional_preview_tip(page):
     from test_story_cases import load_board
     board = load_board("counter")
