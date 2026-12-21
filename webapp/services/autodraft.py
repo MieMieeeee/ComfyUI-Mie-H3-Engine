@@ -509,8 +509,8 @@ def _role_settings_line(number: int, role: dict) -> str:
     if "\n" in voice or "\r" in voice:
         raise ValueError("角色 %d 的声音说明里有换行：改成一句" % number)
     columns = [name, status]
-    if position:
-        columns.append(position)
+    if position or voice:
+        columns.append(position or "无")
     if voice:
         columns.append(voice)
     return "角色%d：%s" % (number, " | ".join(columns))
@@ -615,6 +615,13 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
     prompt = _EXECUTION_SYSTEM + _CAST_DEFAULTS
     prompt += "\n只返回英文执行描述和同级 casting_defaults。只写开场的可见状态。无需回传分镜、事件或时长。"
     payload = {"source": _mirror_prompt(board), "places": board.get("event_locations", {})}
+    cameras = [d["evidence"] for d in author_intent["directives"] if d["kind"]=="camera"]
+    if cameras:
+        payload["camera_requests"] = cameras
+        payload["shot_starts"] = [s["events"][0]["id"] for s in board["shots"]]
+        prompt += ('\n按 camera_requests 额外给顶层 camera 默认拍法和 cuts 镜内切点。'
+                   '例如 {"camera":{"framing":"medium_shot"},"cuts":[{"event":2,"framing":"close_up"}]}。'
+                   'event 为全剧条号，不在镜头开头或同拍中间切换。')
 
     def parse(data):
         source = data.get("execution", data)
@@ -622,7 +629,9 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
             raise ValueError("请返回英文执行描述。")
         mirror = {key:source.get(key) for key in ("setting","visible_state","directions")}
         mirror["look"] = ""
-        mirror["voices"] = {role["id"]:"" for role in board["roles"]}
+        voices = source.get("voices") if isinstance(source.get("voices"), dict) else {}
+        mirror["voices"] = {role["id"]:voices.get(role["id"], "") if role.get("voice") else ""
+                            for role in board["roles"]}
         if not board["setting"]:
             mirror["setting"] = ""
         actions = {e["id"] for s in board["shots"] for e in s["events"] if e["type"] != "dialogue"}
@@ -632,7 +641,14 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
             mirror["directions"] = {k:v for k,v in mirror["directions"].items() if k in actions}
         result = contract.validate_v2(dict(board, execution=mirror))
         check_execution_grounding(result)
-        return _apply_cast_defaults(result, data.get("casting_defaults"))
+        result, notes = _apply_cast_defaults(result, data.get("casting_defaults"))
+        if cameras:
+            try:
+                result = director.apply_suggestion(result, {k:data[k] for k in ("cuts","camera") if data.get(k)})
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                story_trace.record("storyboard", "camera_skipped", exc=exc)
+                notes.append("沿用当前拍法，可以在分镜表中调整景别和切点。")
+        return result, notes
 
     connector = _connector()
     if hasattr(connector, "timeout"):
@@ -692,9 +708,9 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
 
     camera = dict(camera or {})
     if (author_intent and not any((fixed_duration, shot_count, constraints, look, scene, light_text))
-            and light == "follow_image" and not any(r.get("voice") for r in roles)
+            and light == "follow_image"
             and not material_context.startswith("只提取作者对镜头连接的要求")
-            and not any(d["kind"] in ("camera","split") for d in author_intent["directives"])):
+            and not any(d["kind"]=="split" for d in author_intent["directives"])):
         from mie_craft.script.contract import parse_roles
         from .performance import authoring_cues
         rows = [dict(e, **authoring_cues(row)) for e,row in zip(confirmed, events, strict=True)]

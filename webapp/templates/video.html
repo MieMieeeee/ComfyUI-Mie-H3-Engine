@@ -336,13 +336,8 @@
       <div class="validation-box" x-show="executionStale">
         <p style="margin: 0 0 6px;" x-text="executionReason"></p>
         <p class="muted small" style="margin: 0 0 8px;">
-          去剧本页点「✨ 更新生成描述」可以让英文重新跟上中文；
-          分镜和台词不会动。
+          请到剧本页更新或确认英文生成描述。分镜和台词保持不变。
         </p>
-        <label class="muted small" style="display: flex; gap: 6px; align-items: center;">
-          <input type="checkbox" x-model="staleOverride">
-          我知道镜像过期，仍用旧版生成
-        </label>
       </div>
 
       <section class="production-check" aria-label="制作检查" x-show="script" aria-live="polite"

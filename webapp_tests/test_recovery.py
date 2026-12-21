@@ -93,6 +93,16 @@ def test_stale_execution_never_confirmed(client, confirmed):
     assert "event_001" in str(d["execution_changes"])
 
 
+def test_legacy_submit_refuses_changed_action_before_submission(client, monkeypatch):
+    data = board()
+    library.save_storyboard(data)
+    change(data)
+    library.save_storyboard(data)
+    monkeypatch.setattr(runner, "_selected_visuals", lambda *args: pytest.fail("used obsolete mirror"))
+    with pytest.raises(ValueError, match="英文"):
+        runner.submit("sample", {})
+
+
 def test_repair_interrupted_index_on_read_and_retry(client, monkeypatch):
     data = board()
     library.save_storyboard(data)

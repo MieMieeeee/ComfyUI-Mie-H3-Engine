@@ -783,7 +783,11 @@ def create_app() -> Flask:
             if data.get("stage") == "confirm_reading":
                 return jsonify(author_review.confirm_reading(data.get("outline"), data.get("choice")))
             if data.get("stage") == "repair_actions":
-                return jsonify(author_review.repair_actions(data.get("outline"), data.get("instruction"), data.get("messages")))
+                try:
+                    return jsonify(author_review.repair_actions(data.get("outline"), data.get("instruction"), data.get("messages")))
+                except ValueError as exc:
+                    story_trace.record("repair_actions", "invalid", exc=exc)
+                    return jsonify(error="未能生成动作预览，当前稿已保留。可以继续使用或自行修改。"), 400
             if data.get("stage") == "camera":
                 return jsonify(author_review.camera(data.get("json"), data.get("target", ""),
                                                     data.get("author_intent"), data.get("slow_events")))

@@ -410,6 +410,8 @@ def submit(script_name: str, role_assets: dict[str, str], run_name: str = "",
             original.get("snapshot_dir"), script_name)}
     else:
         script = library.get_storyboard(script_name)
+        if script.get("execution_changes") or script.get("execution_state") in ("changed", "edited"):
+            raise ValueError("请先在剧本页更新或确认英文生成描述，避免用旧内容制作。")
 
     shot_visuals = _selected_visuals(script_name, script["json"], shot_visuals, shot_visuals_board_hash)
     visual_params = ({"shot_visuals": shot_visuals,

@@ -163,6 +163,8 @@ def test_visible_row_address_is_bound_before_rewrite_and_review(monkeypatch):
     assert "换成毛血旺" in target["该条"] and "好。" in target["下一条"]
     assert "那我不要了" not in target["该条"]
     assert not material.row_guide("第六句之后",story_outline._reading_refs(previous))
+    spoken = material.row_guide("第六句对白",story_outline._reading_refs(previous))[key][0]["对应条目"][0]
+    assert "第9条" in spoken["该条"] and "第8条" in spoken["上一条"] and "第10条" in spoken["下一条"]
     current = dict(previous,events=rows[1:])
     messages.append(dict(role="assistant",outline=current))
     def review(system,data,parse):

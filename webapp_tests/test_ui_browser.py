@@ -1430,6 +1430,28 @@ def test_only_punctuation_requires_a_choice_even_during_a_slow_review(page):
     assert not page.get_by_text("还要说话吗？").count()
 
 
+def test_partial_review_of_timing_choice_never_says_all_passed(page):
+    story = dict(roles=[dict(name="甲")], events=[dict(actor="甲",type="dialogue",text="你好")],
+                 language="zh", setting="")
+    page.route("**/api/scripts/chat", lambda r: r.fulfill(json=dict(outline=story, reply="甲：你好",
+               timing_conflicts=["第1幕第2条已删除"])))
+    page.route("**/api/scripts/review",lambda r:r.fulfill(json=dict(stage="story",checks=[])))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.evaluate("""story => {
+        const app = Alpine.$data(document.querySelector('.script-conversation'));
+        app.turns = Array.from({length:21}, () => [{role:"user",content:"你好"},
+            {role:"assistant",content:"你好",outline:story}]).flat();
+        app.synopsis = "你好";
+    }""", story)
+    page.get_by_label("给剧本助手留言").fill("删掉第二条")
+    button(page, "修改剧情").click()
+    page.get_by_text("第1幕第2条已删除", exact=False).first.wait_for(timeout=4000)
+    page.get_by_text("本次仅核对首轮与最近 20 轮要求。",exact=False).first.wait_for(timeout=4000)
+    assert "剧情核对通过" not in page.locator(".author-review").inner_text()
+    button(page,"采纳剧情修订").click()
+    assert button(page, "先看分镜，调整拍法").is_enabled()
+
+
 def test_incomplete_review_keeps_story_and_allows_retry(page):
     story = dict(roles=[dict(name="甲")], events=[dict(actor="甲",type="dialogue",text="你好")],
                  language="zh", setting="")

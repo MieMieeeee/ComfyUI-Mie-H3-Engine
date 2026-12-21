@@ -51,7 +51,7 @@ def _reader_prompt(payload):
 
 def row_guide(text, rows, current_rows=()):
     """Resolve UI addresses against the draft visible when the author wrote this turn."""
-    if not rows or "条" not in text:
+    if not rows or not ("条" in text or "句" in text):
         return {}
     digits = "零一二三四五六七八九"
     def ordinal(n):
@@ -63,26 +63,37 @@ def row_guide(text, rows, current_rows=()):
         return str(n)
 
     # Syntax only. Never infer a scene change or rewrite the user's words.
-    numbers = {key: n for row in rows for n in (row["幕"], row["条"]) for key in (str(n), ordinal(n))}
+    numbers = {key:n for n in range(1, max(len(rows), rows[-1]["幕"])+1) for key in (str(n), ordinal(n))}
     def label(r):
         return f"第{r['幕']}幕第{r['条']}条 {r['人物']}·{r['类型']}「{r['内容'][:80]}」"
 
     hits, seen, matched = [], set(), []
     act = None
-    for ref in re.finditer(r"第\s*([\d一二三四五六七八九十]+)\s*([幕条])", text):
+    for ref in re.finditer(r"第\s*([\d一二三四五六七八九十]+)\s*(幕|条|句\s*(?:对白|台词))", text):
         value = numbers.get(ref[1])
         if ref[2] == "幕":
             act = value or -1
             continue
-        if (act, ref[1]) in seen:
+        address = (act, ref[1], ref[2][0])
+        if address in seen:
             continue
-        seen.add((act, ref[1]))
+        seen.add(address)
         targets = []
+        spoken = 0
         for i, row in enumerate(rows):
-            if row["条"] != value or act is not None and row["幕"] != act:
+            if act is not None and row["幕"] != act:
+                continue
+            if ref[2].startswith("句"):
+                if row["类型"] != "对白":
+                    continue
+                spoken += 1
+                if spoken != value:
+                    continue
+            elif row["条"] != value:
                 continue
             matched.append(row)
-            targets.append(dict(该条=label(row), 下一条=label(rows[i+1]) if i+1 < len(rows) else "已到结尾"))
+            targets.append(dict(上一条=label(rows[i-1]) if i else "已到开头", 该条=label(row),
+                                下一条=label(rows[i+1]) if i+1 < len(rows) else "已到结尾"))
         hits.append(dict(引用=ref[0], 对应条目=targets))
         if len(hits) >= len(rows):
             break

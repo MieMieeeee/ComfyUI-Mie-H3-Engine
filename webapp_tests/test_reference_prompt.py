@@ -246,7 +246,7 @@ def test_timing_order_is_compiled_from_event_beats(pie, mode):
     if mode in ("soft", "amused"):
         spoken = prompt[answer].split("<d>")[0]
         assert spoken.count("<Subject ") == 1
-        assert ("softly, keeping the original pitch and timbre" if mode == "soft" else "amused laugh") in spoken
+        assert ("softly, keeping the original pitch and timbre" if mode == "soft" else "brief, amused scoff") in spoken
         return
     laugh, = [i for i,row in enumerate(prompt) if "scoff" in row]
     if mode == "during":

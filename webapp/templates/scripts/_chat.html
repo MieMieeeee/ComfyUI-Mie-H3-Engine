@@ -149,6 +149,12 @@
           <button class="btn subtle writer-jump" type="button" @click="$refs.writerPanel.scrollIntoView()">查看助手</button>
         </div>
         {{ look_picker() }}
+        <template x-if="storyProposal?.conflicts?.length">
+          <div class="writing-notice" role="status">
+            <strong>新剧情需要调整节奏，请选择采纳修订或保留原剧情。</strong>
+            <template x-for="note in storyProposal.conflicts"><p x-text="'原稿' + note"></p></template>
+          </div>
+        </template>
         <template x-if="storyProposal || previousSynopsis">
           <details class="story-delta" :open="!!storyProposal || storyDiff.length > 0 && storyDiff.length <= 2">
             <summary x-text="(storyProposal ? '第 '+versions.length+' 版 → 建议稿' : '第 '+(versions.length-1)+' 版 → 第 '+versions.length+' 版') + (storyDiff.length ? ' · 本次 '+storyDiff.length+' 处变化' : ' · 查看改前剧情')"></summary>
@@ -394,7 +400,7 @@
             <details :open="!timingIssues.length" class="timing-review">
             <summary x-show="timingIssues.length" x-text="'查看导演核对意见（'+reviewIssues.length+'）'"></summary>
             <p class="review-result" role="status" x-show="!!reviewStatus"
-              :class="!draft && reviewIssues.some(c=>c.status==='issue' && c.source) ? 'wrong' : reviewIssues.length ? 'question' : 'passed'" x-text="reviewStatus"></p>
+              :class="!draft && reviewIssues.some(c=>c.status==='issue' && c.source) ? 'wrong' : reviewIssues.length || authorReview?.partial ? 'question' : 'passed'" x-text="reviewStatus"></p>
             <template x-for="(issue, i) in reviewIssues" :key="[i, issue.event, issue.source, issue.status].join('-')">
               <div class="author-issue" :class="{wrong:!draft && issue.status==='issue' && issue.source}">
                 <strong x-text="issue.location + (issue.shot ? ' · 第 ' + issue.shot + ' 镜' : '')"></strong>

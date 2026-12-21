@@ -362,6 +362,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
       if (issues.some(i => i.marks)) return "有台词只有标点，请先选演法。";
       if (issues.some(i => i.status === "issue" && i.source)) return "说话人与原文不一致，请核对。";
       if (issues.length) return "有 " + issues.length + " 处供核对，可按当前剧情继续。";
+      if (this.authorReview?.partial) return "已核对部分改稿记录，可以继续。";
       if (this.keptReviews.length) return "已按你的选择保留原稿，可以继续。";
       return "剧情核对通过。";
     },
@@ -448,9 +449,11 @@ function scriptConversation(looks = {}, allowReplay = false) {
         const result = await api.post("/api/scripts/review", item.json
           ? this.cameraRequest(item, this.target)
           : {...this.replayInfo, stage: "story", outline: item.outline, messages: this.reviewHistory(42)});
-        if (!item.json && this.turns.length > 42) {
+        const total = this.turns.length + (this.storyProposal?.user ? 2 : 0);
+        if (!item.json && total > 42) {
+          result.partial = true;
           for (const check of result.checks) {
-            if (check.turn > 1) check.turn += (this.turns.length - 42) / 2;
+            if (check.turn > 1) check.turn += (total - 42) / 2;
           }
           result.warning = [result.warning,"本次仅核对首轮与最近 20 轮要求。"].filter(Boolean).join(" ");
         }
@@ -514,7 +517,8 @@ function scriptConversation(looks = {}, allowReplay = false) {
         this.stashChat();
         this.reviewStoryOrBoard();
       } catch (error) {
-        this.chatError = this.draft ? error.message : "未能生成预览，原稿已保留。可以选择自行修改。"+error.message;
+        this.chatError = this.draft ? error.message : "未能生成动作预览，当前稿已保留。可以继续使用或自行修改。"
+          + (error.traceId ? "（排查编号 " + error.traceId.slice(0,12) + "）" : "");
       } finally {
         this.busy = "";
       }
@@ -983,9 +987,15 @@ function scriptConversation(looks = {}, allowReplay = false) {
           ...(this.draft ? {discussion:true, storyRequest:result.story_request} : {}),
           ...(result.material ? {material:result.material} : {}),
           ...(result.outline ? {outline:result.outline, draftNote:result.review_warning} : {})};
-        if (previewInstruction) {
+        if (previewInstruction || result.timing_conflicts?.length) {
           if (!result.outline) throw new Error("未能生成预览，原稿已保留。");
-          this.storyProposal = {user, assistant};
+          if (result.image_text) user.image_text = result.image_text;
+          if (result.image_correction) user.image_correction = true;
+          this.storyProposal = {user, assistant, conflicts:result.timing_conflicts};
+          if (!previewInstruction) {
+            this.message = "";
+            this.removeAttachment();
+          }
           this.stashChat();
           this.reviewStoryOrBoard();
           return;

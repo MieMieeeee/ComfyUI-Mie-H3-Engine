@@ -404,9 +404,7 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
                     # beat stays in event order, including after the closing </d>.
                     action = re.sub(r"^" + re.escape(actor) + r"['’]s ", "their ", action)
                     action = re.sub(r"\s+as " + re.escape(actor) + r" opens (?:their|her|his) mouth$", "", action)
-                    if re.fullmatch(re.escape(actor) + r" gives a brief, amused scoff", action, re.I):
-                        action = "speaking with an amused laugh in the voice and a wry smile"
-                    elif action.startswith(actor + " gives ") and " and " not in action and "." not in action:
+                    if action.startswith(actor + " gives ") and " and " not in action and "." not in action:
                         action = "giving " + action[len(actor + " gives "):]
                     if action.startswith(actor + " lowers their voice"):
                         rest = action[len(actor + " lowers their voice"):].lstrip(", ").removeprefix("and ")

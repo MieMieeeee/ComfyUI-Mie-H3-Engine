@@ -1560,10 +1560,12 @@ def write(connector, turns, image=None, *, arrange_beats=False):
                    intent=reading, cut_before=points)
     if design:
         outline["direction"] = design
+    conflicts = []
     if arrange_beats:
-        outline = beat_edit.arrange(outline, turns, proposal=timing)
+        outline = beat_edit.arrange(outline, turns, proposal=timing, conflicts=conflicts)
     _prune_reviews(outline)
-    return {"reply": paragraph(outline), "outline": outline, "image_text": source, "material":reading}
+    return {"reply": paragraph(outline), "outline": outline, "image_text": source, "material":reading,
+            **({"timing_conflicts":conflicts} if conflicts else {})}
 
 
 

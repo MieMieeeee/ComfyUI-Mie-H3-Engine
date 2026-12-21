@@ -43,7 +43,6 @@ function videoPage() {
     scriptJson: null,           /* 选中的剧本：摊开给作者核对 */
     executionState: "unknown",  /* 剧本的英文镜像跟不跟得上中文 */
     executionReason: "",
-    staleOverride: false,       /* 明知镜像过期，仍要用旧版生成 */
     audioPreviewState: { key: "", playing: false, position: 0, duration: 0 },
     sceneAsset: "",          /* U02：场景资产选择，接线进计划的 scene_1 */
     scenes: [],
@@ -423,7 +422,6 @@ function videoPage() {
       this.message = "";
       this.executionState = "unknown";
       this.executionReason = "";
-      this.staleOverride = false;
       this.scriptJson = null;
       if (!this.script) { this.effectiveRunName = ""; return; }
       try {
@@ -465,13 +463,12 @@ function videoPage() {
       }
     },
 
-    /* 镜像过期时不能闷头生成。要么去更新，要么明说"我知道，仍用旧版"。 */
     get executionStale() {
       return this.executionState === "changed" || this.executionState === "edited";
     },
 
     get staleBlocked() {
-      return this.executionStale && !this.staleOverride;
+      return this.executionStale;
     },
 
     /* 引擎逐字接收 run_name，所以这里显示真正会提交的那个名字。 */
@@ -678,8 +675,7 @@ function videoPage() {
         this.message = this.missingRoles.length
           ? "还有角色没接资产：" + this.missingRoles.join("、")
           : (this.staleBlocked
-            ? "英文镜像跟中文设定对不上：先去剧本页「更新生成描述」，"
-              + "或勾选下面的「仍用旧版生成」。"
+            ? "请先在剧本页更新或确认英文生成描述。"
             : "先选一个剧本。");
         return;
       }

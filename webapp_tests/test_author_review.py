@@ -151,6 +151,14 @@ def test_issue_without_an_edit_does_not_discard_the_review(monkeypatch):
     assert issue["status"] == "issue" and not issue["fix"] and not issue.get("repair")
 
 
+def test_action_error_never_leaks_model_instructions(client, monkeypatch):
+    def fail(*args):
+        raise ValueError("事件 5 请重新生成 JSON")
+    monkeypatch.setattr(review, "repair_actions", fail)
+    res = client.post("/api/scripts/review", json=dict(stage="repair_actions", outline=story(), instruction="微笑"))
+    assert res.status_code == 400 and "事件" not in res.json["error"] and "保留" in res.json["error"]
+
+
 def test_small_patch_keeps_line_and_original(client, monkeypatch):
     original = story()
     responses(monkeypatch, dict(changes=[dict(event=1, op="delete"),

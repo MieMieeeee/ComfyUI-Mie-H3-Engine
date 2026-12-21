@@ -80,6 +80,27 @@ def test_auto_budget_protects_explicit_cut_and_sustained_beats():
     assert any({"event_006","event_007","event_008"} <= {e["id"] for e in s["events"]} for s in board["shots"])
 
 
+def test_camera_and_voice_do_not_delegate_segmentation(monkeypatch):
+    from webapp.services import autodraft
+    note = "大鱼眨眼时切到特写"
+    intent = material.merge(dict(lines=[],directives=[dict(kind="camera", evidence=note)]), [note])
+    class Model:
+        def invoke(self, messages, **options):
+            data = json.loads(messages[1]["content"])
+            assert note in str(data) and "asset_header" not in data
+            return json.dumps(dict(visible_state="An underwater reef.", setting="",
+                directions={"event_002":"Character 1 blinks."}, voices={"character_1":"deep voice"},
+                cuts=[dict(event=2,framing="close_up")], shots=[]))
+    monkeypatch.setattr(autodraft, "_connector", Model)
+    result = autodraft.storyboard_script([dict(name="大鱼",voice="低沉")],
+        [dict(role=0,type="dialogue",text="等一下。"), dict(role=0,type="action",text="眨眼")],
+        author_intent=intent)
+    board = result["json"]
+    assert board["execution"]["voices"]["character_1"]=="deep voice"
+    assert len(board["shots"])==1
+    assert board["shots"][0]["camera_cuts"]==[dict(before_event="event_002",framing="close_up")]
+
+
 def test_recommended_board_only_requests_visual_fields(client, monkeypatch):
     from webapp.services import autodraft
     who, phrase = "提问者", "哈？"

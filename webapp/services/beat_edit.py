@@ -203,7 +203,51 @@ def _occupied(event):
     return set()
 
 
-def arrange(outline, messages, *, proposal=None):
+def _revision_keys(old, new):
+    mapping = {}
+    for op, a, b, c, d in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        # A one-for-one wording edit inside stable neighbours keeps its timing.
+        if op == "equal" or (op == "replace" and b-a == d-c == 1 and old[a][:2] == new[c][:2]):
+            mapping.update((eid(a+j+1), eid(c+j+1)) for j in range(b-a))
+    return mapping
+
+
+def _timing_candidate(prior, outline, keys, conflicts):
+    from .story_outline import _reading_refs
+    labels = {eid(r["事件"]):f"第{r['幕']}幕第{r['条']}条「{r['内容'][:24]}」" for r in _reading_refs(prior)}
+    old = deepcopy(prior)
+    for start, end in prior.get("sustained_actions", {}).items():
+        if start not in keys or end not in keys:
+            conflicts.append(labels[start if start not in keys else end] + " 已变化，建议取消这段动作的持续。")
+            del old["sustained_actions"][start]
+    for k, beat in prior["event_beats"].items():
+        if k not in keys and (k in prior.get("slow_events", []) or beat in prior.get("beat_pauses", {})
+                             and not any(prior["event_beats"][i] == beat for i in keys)):
+            conflicts.append(labels[k] + " 已变化，原有的慢速或停顿无法沿用。")
+    candidate = deepcopy(outline)
+    try:
+        remap(old, candidate, keys)
+        return validate(candidate)
+    except ValueError as exc:
+        # Keep the new story's validated cuts. Rebuild separate beats and retain
+        # only pauses at the last surviving member of each original beat.
+        from . import story_trace
+        story_trace.record("beats", "conflict", exc=exc)
+        candidate = deepcopy(outline)
+        for field in beats.FIELDS:
+            candidate.pop(field, None)
+        mapping = complete(candidate)
+        candidate["slow_events"] = [keys[k] for k in old.get("slow_events", []) if k in keys]
+        ends = {old["event_beats"][k]:mapping[v] for k,v in keys.items()}
+        candidate["beat_pauses"] = {ends[k]:v for k,v in old.get("beat_pauses", {}).items() if k in ends}
+        affected = [labels[k] for k,b in old["event_beats"].items()
+                    if k not in keys or k in old.get("sustained_actions", {})
+                    or list(old["event_beats"].values()).count(b)>1]
+        conflicts.append("、".join(affected[:3]) + " 与原节拍冲突，建议保留新剧情的切点，动作与对白依次进行。")
+        return validate(candidate)
+
+
+def arrange(outline, messages, *, proposal=None, conflicts=None):
     from .story_outline import checked, _reading_refs
     from .author_review import _ask
     from . import story_trace
@@ -218,18 +262,21 @@ def arrange(outline, messages, *, proposal=None):
         def signature(plan):
             return [(e["actor"],e["type"],e["text"],str(e.get("delivery")),str(e.get("during"))) for e in plan["events"]]
         old, new = signature(prior), signature(o)
-        keys = {eid(a+j+1):eid(b+j+1) for a,b,n in SequenceMatcher(None,old,new,autojunk=False).get_matching_blocks()
-                for j in range(n)}
+        keys = _revision_keys(old, new)
+        notices = []
+        candidate = _timing_candidate(prior, o, keys, notices)
+        if notices and not (isinstance(proposal, dict) and proposal.get("retime") is True):
+            if conflicts is not None:
+                conflicts.extend(notices)
+            story_trace.record("beats", "choice", count=len(notices))
+            return candidate
         previous = dict(原稿事件=prior["events"], 未变事件映射=keys, **{k:prior.get(k,{}) for k in beats.FIELDS})
         # An unchanged script can be re-staged without losing a manual pause or join.
         if old == new and isinstance(proposal,dict) and proposal.get("retime") is not True:
-            remap(prior,o,keys)
-            return validate(o)
+            return candidate
     def parse(data):
-        draft = deepcopy(o)
-        retain = previous and proposal is not None and data.get("retime") is not True
-        if retain:
-            remap(prior, draft, keys)
+        retain = previous and data.get("retime") is not True
+        draft = deepcopy(candidate if retain else o)
         m = complete(draft)
         slow = data.get("slow", [])
         if not isinstance(slow, list) or any(type(i) is not int or not 1 <= i <= len(m) for i in slow):
@@ -270,15 +317,9 @@ def arrange(outline, messages, *, proposal=None):
                     payload, parse, stage="beats")
     except Exception as exc:
         # The planner is optional. Only return a checked, complete timeline.
-        fallback = deepcopy(o)
-        if previous:
-            try:
-                remap(prior, fallback, keys)
-                validate(fallback)
-            except ValueError:
-                # Never silently erase a previously approved cut, pause or span.
-                story_trace.record("beats", "conflict", exc=exc)
-                raise ValueError("这次修改会打断原有的动作或停顿。已保留上一稿，请重试。") from None
+        fallback = candidate if previous else deepcopy(o)
+        if previous and conflicts is not None:
+            conflicts.extend(notices)
         if isinstance(proposal, dict) and isinstance(proposal.get("slow"), list):
             spoken = [eid(i) for i in proposal["slow"] if type(i) is int and 1 <= i <= len(events)
                       and events[i-1]["type"] in ("dialogue","thought")]

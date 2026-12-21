@@ -176,6 +176,30 @@ def test_arranger_retries_overlapping_dialogue(monkeypatch):
     assert list(o["event_beats"].values()) == ["b1","b2","b2"]
 
 
+def test_word_rewrite_preserves_slow_speech_and_manual_pause():
+    prior = dict(roles=[dict(name="小鱼")], events=[dict(actor="小鱼", type="dialogue", text="我造了！")],
+                 event_beats={"event_001":"b1"}, beat_pauses={"b1":1.5}, slow_events=["event_001"])
+    revised = dict(roles=prior["roles"], events=[dict(prior["events"][0], text="哦，酱，我造了！")])
+    out = beat_edit.arrange(revised, [dict(outline=prior)], proposal=dict(join_previous=[]))
+    assert out["slow_events"] == prior["slow_events"]
+    assert out["beat_pauses"] == prior["beat_pauses"]
+
+
+def test_deleted_sustain_end_keeps_candidate_and_unrelated_pause():
+    rows = [dict(actor="甲", type="action", text="望着乙"),
+            dict(actor="乙", type="dialogue", text="等一下！"),
+            dict(actor="甲", type="dialogue", text="好。")]
+    prior = dict(roles=[dict(name=n) for n in ("甲","乙")], events=rows,
+                 event_beats={f"event_00{i}":f"b{i}" for i in (1,2,3)},
+                 sustained_actions={"event_001":"event_002"}, beat_pauses={"b3":1.5})
+    conflicts = []
+    out = beat_edit.arrange(dict(roles=prior["roles"], events=rows[::2]), [dict(outline=prior)],
+                            proposal=dict(join_previous=[]), conflicts=conflicts)
+    assert "第1幕第2条" in conflicts[0]
+    assert out["events"] == rows[::2] and out["beat_pauses"] == {"b3":1.5}
+    assert not out["sustained_actions"] and prior["sustained_actions"]
+
+
 def long_exchange():
     result=board(["人物A动作：探身叫住服务员","人物A：服务员，我的干锅牛蛙不要了。",
                   "人物B：已经在做了","人物A动作：视线下垂","人物A：好吧",
