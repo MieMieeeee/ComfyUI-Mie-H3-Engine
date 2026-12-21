@@ -29,13 +29,26 @@ function stageLayout() {
     for (const p of stage.layers) {
       const {x,y,width,height}=rect(p,w,h);
       ctx.save();
-      ctx.translate(x+(p.flip?width:0),y);
-      if(p.flip) ctx.scale(-1,1);
+      const flip = !p.photo && ["left","right"].includes(p.facing) ? p.facing==="left" : p.flip;
+      ctx.translate(x+(flip?width:0),y);
+      if(flip) ctx.scale(-1,1);
       if(p.photo && images.has(p.id)) ctx.drawImage(images.get(p.id),0,0,width,height);
       else {
         ctx.scale(width/100,height/235);
         ctx.fillStyle=swatch(stage,p.id);
-        ctx.fill(new Path2D("M54 0 Q83 0 81 29 L88 40 L81 42 Q81 57 66 60 L66 68 Q96 71 94 94 L100 155 L87 155 L76 101 L80 225 L93 235 L57 235 L50 157 L43 235 L11 235 L21 225 L24 101 L13 155 L0 155 L6 94 Q7 71 36 68 L36 58 Q18 50 20 26 Q21 0 54 0"));
+        const profile = !["camera","back","counter"].includes(p.facing);
+        const head = profile ? "M54 0 Q83 0 81 29 L88 40 L81 42 Q81 57 66 60" : "M50 0 C88 0 88 48 66 60";
+        ctx.fill(new Path2D(head+" L66 68 Q96 71 94 94 L100 155 L87 155 L76 101 L80 225 L93 235 L57 235 L50 157 L43 235 L11 235 L21 225 L24 101 L13 155 L0 155 L6 94 Q7 71 36 68 L36 58 Q18 50 20 26 Q21 0 50 0 Z"));
+        if(!profile) {
+          ctx.fillStyle="rgba(0,0,0,.38)";
+          if(p.facing==="camera") {
+            ctx.beginPath();
+            for(const cx of [39,61]) { ctx.moveTo(cx+3,32);ctx.arc(cx,32,3,0,2*Math.PI); }
+            ctx.fill();
+          } else {
+            ctx.fill(new Path2D("M50 0 C87 0 84 40 66 55 Q50 51 34 55 C15 40 13 0 50 0 Z"));
+          }
+        }
       }
       ctx.restore();
     }
@@ -75,7 +88,10 @@ function stageLayout() {
       const layers=saved ? saved.layers : ids.map((id,i)=>({
         id, x:(i+1)/(ids.length+1), y:.9, h:.66, flip:false, photo:false
       }));
-      for(const p of layers) if(!images.has(p.id)) p.photo=false;
+      for(const p of layers) {
+        if(!images.has(p.id)) p.photo=false;
+        p.facing ||= "script";
+      }
       this.stage={key:row.slot_id,ids,layers,background:images.has("background") && (!saved || saved.background)};
       this.selectedLayer=layers[0];
       const [w,h]=this.videoSize.split("x").map(Number);

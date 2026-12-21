@@ -1916,6 +1916,7 @@ def test_stage_canvas_without_image_workflow_can_reopen_and_edit(page):
     page.mouse.down()
     page.mouse.move(x+55,y-12,steps=4)
     page.mouse.up()
+    dialog.get_by_label("开场朝向").select_option("counter")
     button(page,"置于最前").click()
     button(page,"使用构图").click()
     page.wait_for_function("!document.querySelector('dialog.ap-stage').open || !!document.querySelector('dialog.ap-stage .err').innerText")
@@ -1931,6 +1932,10 @@ def test_stage_canvas_without_image_workflow_can_reopen_and_edit(page):
     dialog.wait_for()
     saved=page.evaluate("JSON.parse(Alpine.$data(document.querySelector('.ap')).slotRow('composition:bakery').choice.stage)")
     assert saved["layers"][-1]["x"]>.26 and saved["layers"][-1]["y"]<.9 and not errors
+    assert saved["layers"][-1]["facing"]=="counter"
+    assert dialog.get_by_label("开场朝向").input_value()=="script"
+    dialog.locator("fieldset button").first.click()  # topmost layer is first in the list
+    assert dialog.get_by_label("开场朝向").input_value()=="counter"
 
 
 def test_short_visits_group_into_one_optional_preview_tip(page):

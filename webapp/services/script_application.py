@@ -570,6 +570,41 @@ class Conflict(ValueError):
     pass
 
 
+_FACING = {
+    "counter": "facing the counter, body and gaze toward the counter, seen from behind at a slight angle",
+    "camera": "facing the camera",
+    "back": "facing away from the camera",
+    "left": "facing screen left in profile",
+    "right": "facing screen right in profile",
+}
+
+
+def _stage_position(layer, act, roles):
+    x = layer["x"]
+    side = "on the left" if x < .38 else "on the right" if x > .62 else "in the center"
+    position = f"{side}, at {round(x*100)} percent of frame width from the left"
+    facing = layer.get("facing")
+    if facing is None:  # Preserve the compiled plans of previously saved layouts.
+        return position
+    if facing != "script":
+        return position + ", " + _FACING[facing]
+
+    from tela_production.staging import translate
+    rid = layer["id"]
+    names = {r["name"]: f"Character {i}" for i,r in enumerate(roles,1) if r["id"] in act["present"]}
+    # Inherit the direction only, never the old horizontal position.
+    for source in (act.get("blocking_en", {}).get(rid), act["blocking"].get(rid)):
+        for clause in re.split("[，,。；;]", source or ""):
+            try:
+                words = translate(clause.strip(), names, rid).split()
+            except ValueError:
+                continue
+            for i, word in enumerate(words[:-1]):
+                if word.lower()=="facing":
+                    return position + ", facing " + " ".join(words[i+1:]).rstrip(".")
+    return position
+
+
 def _stage(raw, slot):
     """Normalized coordinates, back to front. Never accept URLs or prompt text."""
     try:
@@ -578,7 +613,8 @@ def _stage(raw, slot):
         if (slot["kind"] == "composition" and set(data)=={"background","layers"}
                 and type(data["background"]) is bool and isinstance(layers, list)
                 and len(layers)==len(slot["opening"]) and {p["id"] for p in layers}==set(slot["opening"])
-                and all(set(p)=={"id","x","y","h","flip","photo"}
+                and all(set(p)-{"facing"}=={"id","x","y","h","flip","photo"}
+                        and (p.get("facing","script")=="script" or p["facing"] in _FACING)
                         and type(p["flip"]) is type(p["photo"]) is bool
                         and all(type(p[k]) in (int,float) and 0<=p[k]<=1 for k in ("x","y","h"))
                         and .1<=p["h"]<=p["y"] for p in layers)):
@@ -920,9 +956,7 @@ def handoff(draft):
                     continue
                 positions = dict(act.get("blocking_en", {}))
                 for layer in layers:
-                    x = layer["x"]
-                    side = "on the left" if x < .38 else "on the right" if x > .62 else "in the center"
-                    positions[layer["id"]] = f"{side}, at {round(x*100)} percent of frame width from the left"
+                    positions[layer["id"]] = _stage_position(layer, act, draft["script"]["roles"])
                 act["blocking_en"] = positions
         if slot.get("scoped") and slot.get("scene_id"):
             for i in slot["acts"]:

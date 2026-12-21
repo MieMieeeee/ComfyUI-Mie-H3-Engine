@@ -512,6 +512,34 @@ def test_manual_stage_roundtrip_and_compiled_position(client, application):
     assert "视频尺寸" in resized.json["dependency_changes"][key]
 
 
+def test_stage_facing_reaches_opening_without_rewriting_script(client, application):
+    from tela_production import compile_application
+    draft=client.get(application).get_json()
+    key="composition:bakery"
+    cast=next(s["opening"] for s in draft["slots"] if s["slot_id"]==key)
+    layers=[dict(id=rid,x=.24+.26*i,y=.9,h=.6,flip=False,photo=False,facing="script")
+            for i,rid in enumerate(sorted(cast))]
+    layers[1]["facing"]="counter"
+    stage=json.dumps(dict(background=False,layers=layers))
+    choice=dict(mode="existing",ref=upload(client),stage=stage)
+    bad=save(client,application,draft,changes={key:dict(choice,stage=stage.replace("counter","extra prompt"))})
+    assert bad.status_code==400
+    saved=save(client,application,draft,changes={key:choice})
+    assert saved.status_code==200, saved.json
+    doc=app.handoff(saved.json)
+    positions=doc["acts"][0]["blocking_en"]
+    assert "facing the counter" in positions["character_1"]
+    assert "facing the counter" in positions["character_2"]
+    assert "facing both customers" in positions["character_3"]
+    prompt=" ".join(compile_application(doc).plan["shots"][0]["prompt"])
+    assert prompt.count("facing the counter")>=2
+    assert saved.json["script"]==draft["script"]
+    edited=saved.json
+    edited["acts"][0]["blocking_en"]={"character_1":"on the right, facing the door"}
+    actual=app.handoff(edited)["acts"][0]["blocking_en"]["character_1"]
+    assert actual=="on the left, at 24 percent of frame width from the left, facing the door"
+
+
 def test_layout_candidate_can_restore_original_and_poll_after_change(client,application,tela_images,monkeypatch):
     from PIL import Image
     calls=[]
