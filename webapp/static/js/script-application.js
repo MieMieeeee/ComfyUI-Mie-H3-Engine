@@ -797,6 +797,29 @@ function scriptApplication() {
       return this.matchesJob && this.job.params?.quality==="preview" &&
         !!(this.job.params.first_take || this.job.texts?.["53"]);
     },
+    get canRerun(){
+      const p=this.job?.params;
+      if(this.job?.status!=="success" || !this.data?.preflight || this.edited ||
+         this.capabilities?.old_segments || !["preview","standard"].includes(p?.quality))return false;
+      // A library edit invalidates take reuse, but a fresh run can use the new inputs.
+      return this.matchesJob || (!!p.input_hash && p.input_hash!==this.data.input_hash &&
+        p.application_revision===this.data.revision);
+    },
+    async rerunVideo(){
+      if(this.busy || !this.canRerun)return;
+      const used=new Set(this.data.preflight.acts.map(a=>a.seed));
+      const seeds={};
+      for(const act of this.data.acts){
+        let seed=crypto.getRandomValues(new Uint32Array(1))[0];
+        while(used.has(seed))seed=(seed+1)>>>0;
+        used.add(seed);
+        seeds[act.id]=seed;
+      }
+      this.seeds=seeds;
+      this.audit=[];
+      this.quality=this.job.params.quality;
+      await this.start();
+    },
     async start(reuse=false) {
       if(this.busy||this.running)return;
       if(reuse && !this.canRefine)return;

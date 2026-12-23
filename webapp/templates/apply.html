@@ -625,6 +625,9 @@
     <div class="ap-line"><strong x-text="job.title"></strong>
       <span x-text="checking?'正在重新连接…':job.missing_since && job.status!=='interrupted'?'正在核对任务结果…':({queued:'已排队',running:job.params?.quality==='standard'?'正在制作成片':'正在渲染一采',success:job.params?.quality==='standard'?'成片完成':'一采完成',interrupted:'已中断',error:'制作失败'}[job.status])"></span>
       <button class="btn primary" x-show="canRefine" :disabled="busy" @click="start(true)">复用这版一采，直接二采放大</button>
+      <button class="btn" x-show="canRerun" :disabled="busy" @click="rerunVideo()"
+              x-text="matchesJob?'换种子重跑全片':'用最新素材换种子重跑全片'"
+              title="每幕都换新种子，按这版的画质重新制作。原视频保留在制作历史中。"></button>
       <small x-show="job.params?.width && job.params?.height" x-text="(job.params?.width || '')+' × '+(job.params?.height || '')"></small>
       <a href="/history">制作历史 ↗</a>
     </div>

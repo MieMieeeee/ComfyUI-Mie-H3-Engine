@@ -2237,6 +2237,17 @@ def test_application_cuts_retake_and_refine_saved_preview(page):
         button(page,"确认并开始制作").click()
     page.get_by_text("成片完成", exact=True).wait_for()
     assert sent[2]["quality"]=="standard" and "preview_job" not in sent[2]
+    again=page.locator(".ap-job").get_by_role("button",name="换种子重跑全片")
+    with page.expect_response(lambda r: "/api/render/cut-4" in r.url):
+        again.click(timeout=3500)
+    assert sent[3]["quality"]=="standard" and "preview_job" not in sent[3]
+    assert sent[3]["plan_sha256"]!=sent[2]["plan_sha256"]
+    assert sent[3]["input_hash"]==sent[2]["input_hash"]
+    saved=page.request.get(BASE+"/api/script-applications/"+urllib.parse.quote(asset["name"])).json()
+    assert set(saved["seeds"])=={a["id"] for a in saved["acts"]}
+    assert len(set(saved["seeds"].values()))==len(saved["acts"])
+    button(page,"换种子重做本幕").click()
+    playwright_api.expect(again).not_to_be_visible()
     assert not errors, errors
 
 
@@ -2259,12 +2270,22 @@ def test_application_quick_render_starts_from_unbound_script(page):
     panel = page.locator(".ap-job")
     panel.get_by_text("正在渲染一采", exact=True).wait_for(timeout=5000)
     assert panel.locator("video").count() == 0
-    status["status"] = "success"
+    status.update(status="success",params={"quality":"preview","application_revision":sent[0]["revision"],
+        "input_hash":sent[0]["input_hash"],"plan_sha256":sent[0]["plan_sha256"]})
     panel.get_by_text("一采完成").wait_for(timeout=7000)
     playwright_api.expect(panel.locator("video")).to_have_attribute("src", "/media/" + status["deliverable"]["relpath"])
     assert len(sent)==1 and all(sent[0][k] for k in ("revision","board_hash","input_hash"))
     snapshot = page.request.get(BASE+"/api/script-applications/"+urllib.parse.quote(asset["name"])+"?confirmed=1")
     assert snapshot.ok and all(row["status"]=="skipped" for row in snapshot.json()["bindings"])
+    playwright_api.expect(panel.get_by_role("button",name="换种子重跑全片")).to_be_visible()
+    # Same saved choices, but the library has been updated since this preview.
+    status["params"]["input_hash"]="old-library"
+    page.reload(wait_until="networkidle")
+    playwright_api.expect(panel.get_by_role("button",name="复用这版一采，直接二采放大")).not_to_be_visible()
+    with page.expect_response("**/api/script-applications/*/render?*"):
+        panel.get_by_role("button",name="用最新素材换种子重跑全片").click(timeout=3500)
+    assert len(sent)==2 and sent[1]["quality"]=="preview" and "preview_job" not in sent[1]
+    assert sent[1]["plan_sha256"]!=sent[0]["plan_sha256"]
 
 
 def test_saved_storyboard_displays_both_actors_in_one_numbered_action(page):
