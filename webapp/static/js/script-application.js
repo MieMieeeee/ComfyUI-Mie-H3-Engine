@@ -49,7 +49,7 @@ function scriptApplication() {
     identitySources:{manual:"本方案填写",vision:"识图",translation:"翻译",library:"角色库 · 从原描述提取",identity:"角色库 · 英文短描述",
       script:"剧本默认",figure:"构图定位",media:"仅用图片",image:"肖像未附文字",
       unverified:"描述待核对",free:"H3 自由生成",pending:"素材待准备"},
-    mode:"quick", sceneOpen:false, timelineOpen:false, actIndex:0, sceneIndex:0,
+    sceneOpen:false, timelineOpen:false, actIndex:0, sceneIndex:0,
     presets:[], capabilities:null, checkId:0, picker:null, search:"", separate:{}, large:"",
     playback:null, playing:false, job:null, jobTimer:null, checking:false, watchId:0,
     videoTimer:null, videoAttempt:0, videoState:"", videoVersion:0,
@@ -251,7 +251,7 @@ function scriptApplication() {
       const row=this.slotRow(gap.slot_id);
       if(!row)return;
       const root=this.$root;
-      this.selectMode("fine");
+      this.reveal(row);this.expanded=true;
       if(row.local)this.actIndex=gap.acts[0]-1;
       else if(gap.figure)this.sceneIndex=this.data.scenes.findIndex(s=>s.id===row.scene_id);
       else this.separate[gap.role_id]=true;
@@ -262,17 +262,7 @@ function scriptApplication() {
         if(target){target.closest("details").open=true;target.scrollIntoView({block:"center"});target.focus()}
       });
     },
-    selectMode(mode) {
-      this.mode=mode; this.stopPlayback();
-      this.sceneOpen=mode==="fine"; this.timelineOpen=mode==="fine";
-      this.notice=""; this.error="";
-      this.updateUrl();
-    },
-    updateUrl() {
-      const query=new URLSearchParams({script:this.name,title:this.title});
-      if(this.mode!=="quick")query.set("mode",this.mode);
-      history.replaceState(null, "", "/apply?"+query);
-    },
+
     recommend() {
       let count=0;
       for(const c of this.recommendations) for(const p of c.parts) {
@@ -293,6 +283,10 @@ function scriptApplication() {
     chooseAct(i) {this.stopPlayback();this.actIndex=i;this.timelineOpen=true},
     locateAct(i, eventId="") {
       if(!this.data?.acts[i])return;
+      if(this.view==="result"){
+        this.quality=this.job?.params?.quality||this.quality;
+        this.settings();
+      }
       this.chooseAct(i);
       this.$nextTick(()=>{
         const event=eventId && Array.from(this.$root.querySelectorAll(".ap-events li")).find(li=>li.dataset.event===eventId);
@@ -307,10 +301,10 @@ function scriptApplication() {
       return this.data.acts.findIndex(a=>a.shot_ids.includes(id));
     },
     marks:[], marking:null, markError:"",
-    get matchesJob(){
-      const p=this.job?.params;
-      return !!p?.plan_sha256 && !!this.data?.preflight && !this.edited && this.job?.status==="success" &&
-        p?.plan_sha256===this.data.preflight.plan_sha256 &&
+    get matchesJob(){return this.job?.status==="success" && this.matchesVersion(this.job.params)},
+    matchesVersion(p){
+      return !!p?.plan_sha256 && !!this.data?.preflight && !this.edited &&
+        (!p.board_hash||p.board_hash===this.data.board_hash) && p.plan_sha256===this.data.preflight.plan_sha256 &&
         p.application_revision===this.data.revision && p.input_hash===this.data.input_hash;
     },
     get markKey(){return "mie-h3:marks:"+this.job?.job_id},
@@ -365,7 +359,11 @@ function scriptApplication() {
       this.$refs.gallery.showModal();
     },
     pick(name) {
-      this.editCard(this.picker,{mode:"existing",name});
+      const voice=this.voicePart(this.picker);
+      const keep=this.picker.role && voice && this.picker.parts.length>1 &&
+        (this.picker.choice.mode==="legacy"||this.separate[this.picker.role]) && voice.choice.mode!=="h3" &&
+        confirm("已单独选择声音。确定保留原声音？取消将使用新演员的声音。");
+      for(const part of this.picker.parts)if(!keep||part.slot_id!==voice.slot_id)this.edit(part,{mode:"existing",name});
       if(this.picker.role) this.separate[this.picker.role]=false;
       this.$refs.gallery.close();
     },
@@ -486,6 +484,7 @@ function scriptApplication() {
       });
     },
     async init() {
+      this.$watch("quality",()=>{if(this.data)this.updateUrl()});
       this.$watch("error", value=>{if(value)this.$nextTick(()=>this.$refs.error?.scrollIntoView({block:"nearest"}))});
       this.refreshWorkflows();
       const qs = new URLSearchParams(location.search);
@@ -500,13 +499,16 @@ function scriptApplication() {
         }
       } catch(e) { this.error = e.message; }
     },
-    destroy() { this.polling=null;clearTimeout(this.identityTimer);clearTimeout(this.timer); this.resetJobWatch();this.stopPlayback(); },
+    destroy() { this.loadId++;clearTimeout(this.checkTimer);this.polling=null;clearTimeout(this.identityTimer);clearTimeout(this.timer); this.resetJobWatch();this.stopPlayback(); },
     async load(fromHistory=null) {
+      const load=++this.loadId;
+      this.view="settings";this.receipt=null;this.activeJob="";this.submitting=false;this.actorOpen={};
+      this.suggestions=false;this.expanded=false;this.checkedPlan=null;this.busy=false;
       clearTimeout(this.timer);
       this.polling=null;
       this.setIdea=null;
       this.resetJobWatch();this.job=null;this.stopPlayback();this.actIndex=0;this.sceneIndex=0;
-      this.mode="quick";this.sceneOpen=this.timelineOpen=false;this.separate={};
+      this.sceneOpen=this.timelineOpen=false;this.separate={};
       this.batch = false;
       this.data = null;
       this.error = this.notice = "";
@@ -515,13 +517,27 @@ function scriptApplication() {
       if (!this.name) return;
       this.busy = true;
       try {
-        this.adopt(await api.get(this.endpoint));
+        const fresh=await api.get(this.endpoint);
+        if(load!==this.loadId)return;
+        this.adopt(fresh);
         if(this.data.acts.some(a=>a.needs_duration && !this.seconds(a))) this.timelineOpen=true;
-        const id=fromHistory||localStorage.getItem(this.endpoint)||sessionStorage.getItem(this.endpoint);
-        if(id) this.watch(id,this.endpoint);
+        let last;
+        try{
+          last=localStorage.getItem(this.endpoint)||sessionStorage.getItem(this.endpoint);
+          this.receipt=JSON.parse(localStorage.getItem("h3:receipt:"+this.endpoint)||"null");
+        }catch{}
+        if(fresh.pending_request_id && fresh.pending_request_id!==this.receipt?.request_id)
+          this.stash({request_id:fresh.pending_request_id});
+        if(this.receipt && !fromHistory)await this.reconcile();
+        else if(fromHistory||last){
+          this.activeJob=fromHistory||last;
+          if(fromHistory)this.view="result";
+          this.checking=true;
+          this.watch(this.activeJob,this.endpoint,false,!fromHistory);
+        }
         this.updateUrl();
-      } catch(e) { this.error = e.message; }
-      finally { this.busy = false; }
+      } catch(e) { if(load===this.loadId)this.error = e.message; }
+      finally { if(load===this.loadId)this.busy = false; }
     },
     adopt(data, keepEdits=false) {
       clearTimeout(this.identityTimer);
@@ -578,6 +594,7 @@ function scriptApplication() {
     switchTo(name, title) {
       if (this.edited && !confirm("还有未保存的更改，确定切换？")) return false;
       this.name = name;
+      this.quality="preview";
       this.title = title;
       this.load();
       return true;
@@ -750,12 +767,14 @@ function scriptApplication() {
         times:this.times,cuts:this.cuts,seeds:this.seeds,action,slot_id,image_reviews:this.imageReviews};
     },
     async send(action, slot_id) {
+      const load=this.loadId;
       this.error = this.notice = "";
       this.busy = true;
       if (action === "generate") this.batch = !slot_id;
       try {
         // Collecting a finished image advances the saved revision.
         if(this.polling)await this.polling;
+        if(load!==this.loadId)return;
         const body=this.body(action,slot_id);
         if(action==="confirm"){
           if(!this.preflight){
@@ -774,11 +793,29 @@ function scriptApplication() {
           }
           body.reviewed_plan=this.preflight.review_id;
         }
-        const data = await api.post(this.endpoint,body);
+        let data;
+        try {
+          data=await api.post(this.endpoint,body);
+          if(!data?.bindings)throw new Error("没有收到完整的方案。");
+        } catch(e) {
+          if(action!=="confirm" || (e.status && e.status<500) || load!==this.loadId)throw e;
+          // A lost save reply must never start a render or pick another seed.
+          const saved=await api.get(this.endpoint).catch(()=>null);
+          if(load!==this.loadId)return;
+          if(saved?.confirmed && saved.board_hash===body.board_hash &&
+             saved.revision!==body.revision && saved.preflight?.plan_sha256===this.preflight?.plan_sha256 &&
+             saved.input_hash===(body.reviewed_input_hash||body.expected_input_hash)){
+            this.adopt(saved);
+            this.notice="已找回保存的方案，尚未提交制作任务。请核对后继续。";
+            return;
+          }
+          throw new Error("未能确认方案是否已保存。没有提交制作任务，请刷新核对方案。");
+        }
+        if(load!==this.loadId)return;
         this.adopt(data);
         return await this.afterUpdate(data);
-      } catch(e) { this.error = e.message; this.batch = false; }
-      finally { this.busy = false; }
+      } catch(e) { if(load===this.loadId){this.error = e.message;this.batch=false} }
+      finally { if(load===this.loadId)this.busy = false; }
     },
     afterUpdate(data,dirty=false) {
       const active=data.bindings.filter(b=>b.status==="generating").length;
@@ -802,11 +839,154 @@ function scriptApplication() {
       if(this.job?.status!=="success" || !this.data?.preflight || this.edited ||
          this.capabilities?.old_segments || !["preview","standard"].includes(p?.quality))return false;
       // A library edit invalidates take reuse, but a fresh run can use the new inputs.
-      return this.matchesJob || (!!p.input_hash && p.input_hash!==this.data.input_hash &&
+      return this.matchesJob || ((!p.board_hash||p.board_hash===this.data.board_hash) && !!p.input_hash && p.input_hash!==this.data.input_hash &&
         p.application_revision===this.data.revision);
     },
+    view:"settings", actorOpen:{}, suggestions:false, expanded:false, loadId:0,
+    submitting:false, receipt:null, updatedAt:"", activeJob:"", leaving:false,
+    openAdvanced() {
+      this.expanded=true;
+      this.sceneOpen=this.timelineOpen=true;
+      for(const actor of this.actors)this.actorOpen[actor.role]=true;
+    },
+    selectMode(mode) {
+      if(mode==="fine")this.openAdvanced();
+      this.suggestions=mode==="suggest";
+    },
+    updateUrl() {
+      if(!this.name)return;
+      const query=new URLSearchParams({script:this.name,title:this.title,quality:this.quality});
+      if(this.view==="result" && this.activeJob){
+        query.set("job",this.activeJob);
+        if(this.job?.params?.quality)query.set("quality",this.job.params.quality);
+      }
+      history.replaceState(null,"","/apply?"+query);
+    },
+    settings(){
+      this.$refs.resultVideo?.pause();
+      this.view="settings";
+      this.updateUrl();
+    },
+    showJob(){
+      this.stopPlayback();
+      this.view="result";
+      this.updateUrl();
+      this.$nextTick(()=>this.$refs.result?.scrollIntoView({block:"nearest"}));
+    },
+    jumpToFrame(){
+      const video=this.$refs.resultVideo;
+      if(!video || !this.matchesJob)return;
+      this.locateAct(this.actAtTime(video.currentTime,this.data.preflight.acts));
+    },
+    source(part){
+      if(!part)return "";
+      return part.choice.name || (part.choice.mode==="text"?"文字描述":part.choice.ref?"参考素材":
+        this.labels[part.status]||"由 H3 生成");
+    },
+    voicePart(card){return card.parts.find(row=>row.kind==="voice")},
+    localVoices(card){
+      return this.rows.filter(r=>r.local && r.kind==="voice" && r.role_id===card.role && r.choice.mode!=="inherit");
+    },
+    sceneSummary(scene){
+      return this.rows.filter(r=>!r.shot_id && r.scene_id===scene.id);
+    },
+    goScene(i){
+      this.sceneIndex=i;
+      this.sceneOpen=true;
+    },
+    chooseVoice(card){
+      const part=this.voicePart(card);
+      if(part)this.openPicker(this.cardsFor([part])[0]);
+    },
+    get blockers(){return this.rows.filter(r=>!["ready","skipped"].includes(r.status))},
+    get prepareCount(){return this.rows.filter(r=>r.choice.mode==="auto" && r.status==="pending" && !this.workflowIssue(r)).length},
+    get shortAct(){return this.data?.acts.findIndex(a=>!this.seconds(a))??-1},
+    get actionTitle(){
+      if(this.submitting)return "正在提交…";
+      if(this.receipt)return "再次查询";
+      if(this.checking||this.running)return "查看制作进度";
+      if(this.shortAct>=0)return "补充时长";
+      if(this.prepareCount)return "准备素材";
+      if(this.blockers.length||this.missingVisuals.length)return "查看待处理项";
+      return this.quality==="preview"?"生成预览视频":"生成标准成片";
+    },
+    reveal(row){
+      if(!row)return;
+      const root=this.$root;
+      if(row.shot_id){this.expanded=true;this.chooseAct(row.acts[0]-1)}
+      else if(row.role_id)this.actorOpen[row.role_id]=true;
+      else {
+        this.sceneIndex=Math.max(0,this.data.scenes.findIndex(s=>s.id===row.scene_id));
+        this.sceneOpen=true;
+      }
+      this.$nextTick(()=>{
+        const el=[...root.querySelectorAll("[data-slots]")].find(el=>el.dataset.slots.split("|").includes(row.slot_id));
+        if(!el)return;
+        el.closest("details")?.setAttribute("open","");
+        el.scrollIntoView({block:"center"});
+        el.querySelector("select:not(:disabled), button:not(:disabled)")?.focus({preventScroll:true});
+      });
+    },
+    primaryAction(){
+      if(this.receipt)return this.reconcile();
+      if(this.running||this.checking)return this.showJob();
+      if(this.shortAct>=0)return this.locateAct(this.shortAct);
+      if(this.prepareCount)return this.send("generate");
+      if(this.blockers.length)return this.reveal(this.blockers[0]);
+      if(this.missingVisuals.length)return this.locateAct(this.missingVisuals[0]-1);
+      return this.start();
+    },
+    stash(value){
+      this.receipt=value;
+      try {
+        if(value)localStorage.setItem("h3:receipt:"+this.endpoint,JSON.stringify(value));
+        else localStorage.removeItem("h3:receipt:"+this.endpoint);
+      } catch { /* still track in this tab */ }
+    },
+    async forgetReceipt(){
+      if(!this.receipt || this.checking || !confirm("任务可能已提交。继续制作可能重复生成，确定已核对制作历史？"))return;
+      const load=this.loadId, id=this.receipt.request_id;
+      this.checking=true;
+      try{
+        await api.del(this.endpoint.replace("?","/render/"+id+"?"));
+        if(load!==this.loadId)return;
+        this.stash(null);this.notice="";this.error="";this.settings();
+      }catch(e){if(load===this.loadId)this.error=e.message}
+      finally{if(load===this.loadId)this.checking=false}
+    },
+    async reconcile(){
+      if(!this.receipt || this.checking)return;
+      const {request_id}=this.receipt, load=this.loadId;
+      this.checking=true;
+      this.notice="正在核对是否已提交…";
+      try{
+        const record=await api.get(this.endpoint.replace("?","/render/"+request_id+"?"));
+        if(load!==this.loadId)return;
+        if(record.job_id && this.belongs(record) && record.params?.request_id===request_id){
+          this.accept(record);return;
+        }
+        this.notice="暂未找到对应任务。请稍后再次查询，或查看制作历史。";
+      }catch(e){
+        if(load===this.loadId)this.notice="暂时无法核对任务。请稍后再次查询。";
+      }finally{if(load===this.loadId && this.receipt)this.checking=false}
+    },
+    belongs(job){
+      return job.script===this.name && job.params?.application_title===this.title;
+    },
+    accept(job){
+      this.resetJobWatch();
+      this.job=job;
+      this.quality=job.params?.quality||this.receipt?.quality||this.quality;
+      this.activeJob=job.job_id;
+      try {localStorage.setItem(this.endpoint,job.job_id)} catch { /* local storage unavailable */ }
+      this.stash(null);
+      this.notice="";this.error="";
+      this.showJob();
+      this.watch(job.job_id,this.endpoint);
+    },
     async rerunVideo(){
-      if(this.busy || !this.canRerun)return;
+      if(this.busy || this.submitting || this.receipt || !this.canRerun)return;
+      const old={seeds:this.seeds,quality:this.quality,audit:this.audit,data:this.data};
       const used=new Set(this.data.preflight.acts.map(a=>a.seed));
       const seeds={};
       for(const act of this.data.acts){
@@ -819,42 +999,84 @@ function scriptApplication() {
       this.audit=[];
       this.quality=this.job.params.quality;
       await this.start();
+      if(this.data===old.data && !this.receipt){
+        this.seeds=old.seeds;this.quality=old.quality;this.audit=old.audit;
+        this.checkedPlan={key:this.planKey,report:old.data.preflight};
+      }
     },
     async start(reuse=false) {
-      if(this.busy||this.running)return;
+      if(this.busy||this.submitting||this.running||this.checking||this.receipt)return;
       if(reuse && !this.canRefine)return;
       const quality=reuse?"standard":this.quality;
       const preview_job=reuse?this.job.job_id:undefined;
-      const saved=await this.send("confirm");
-      if(!saved?.confirmed)return;
-      this.audit=[];
-      this.busy=true;this.notice="正在向 ComfyUI 提交制作任务…";
-      try {
-        const url=this.endpoint.replace("?","/render?");
-        const submitted=await api.post(url,{board_hash:saved.board_hash,revision:saved.revision,input_hash:saved.input_hash,
-          plan_sha256:saved.preflight.plan_sha256,quality,preview_job});
-        this.resetJobWatch();
-        this.job=submitted;
-        try {localStorage.setItem(this.endpoint,this.job.job_id)} catch { /* Tracking still works in this tab. */ }
-        this.$nextTick(()=>this.$refs.result?.scrollIntoView({block:"nearest"}));
-        this.notice="";this.watch(this.job.job_id,this.endpoint);
-      } catch(e) {this.error=e.message;this.notice="方案已保留"}
-      finally {this.busy=false}
+      const load=this.loadId;
+      this.submitting=true;
+      try{
+        const saved=await this.send("confirm");
+        if(load!==this.loadId)return;
+        if(!saved?.confirmed){
+          if(this.notice && !this.error)this.settings();
+          return;
+        }
+        this.audit=[];
+        this.busy=true;this.notice="正在提交制作任务…";
+        const request_id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+        const pending={request_id,board_hash:saved.board_hash,revision:saved.revision,input_hash:saved.input_hash,
+          plan_sha256:saved.preflight.plan_sha256,quality,preview_job};
+        this.stash(pending);
+        const submitted=await api.post(this.endpoint.replace("?","/render?"),pending);
+        if(load!==this.loadId)return;
+        if(!submitted.job_id)return await this.reconcile();
+        this.accept(submitted);
+      }catch(e){
+        if(load!==this.loadId)return;
+        if(this.receipt && ![400,409,422].includes(e.status))return await this.reconcile();
+        this.stash(null);this.error=e.message;this.notice="方案已保留";
+      }finally{
+        if(load===this.loadId){this.busy=false;this.submitting=false}
+      }
     },
+
     resetJobWatch() {
       this.watchId++;
       clearTimeout(this.jobTimer);
       clearTimeout(this.videoTimer);
       this.videoAttempt=0;this.videoVersion=0;this.videoState="";this.checking=false;
     },
-    async watch(id,key,refresh=false) {
+    retryWatch(){
+      if(!this.activeJob || this.checking)return;
+      this.notice="";this.checking=true;
+      this.watch(this.activeJob,this.endpoint);
+    },
+    async watch(id,key,refresh=false,cached=false) {
       const token=++this.watchId;
       clearTimeout(this.jobTimer);
       try {
         const result=await api.get("/api/render/"+encodeURIComponent(id));
         if(token!==this.watchId || key!==this.endpoint)return;
-        if(result.status==="unknown"){sessionStorage.removeItem(key);localStorage.removeItem(key);this.job=null;return}
-        this.job=result;this.checking=false;
+        this.checking=false;
+        if(result.status==="unknown" || result.job_id!==id || !this.belongs(result)){
+          this.job=null;this.activeJob="";this.settings();
+          if(!cached)this.error="未找到属于当前剧本和方案的任务，请查看制作历史。";
+          try{for(const s of [localStorage,sessionStorage])if(s.getItem(key)===id)s.removeItem(key)}catch{}
+          return;
+        }
+        const p=result.params;
+        const same=this.matchesVersion(p);
+        if(cached && !same && ["queued","running"].includes(result.status)){
+          this.activeJob="";
+          this.notice="上一版仍在制作，可从制作历史查看。";
+          this.settings();
+          return;
+        }
+        this.job=result;
+        if(this.view==="result" && !refresh && ["standard","preview"].includes(p.quality))this.quality=p.quality;
+        this.updatedAt=new Date().toLocaleTimeString();
+        if(cached && this.running && !this.edited){
+          this.quality=p.quality||this.quality;
+          this.showJob();
+          cached=false;
+        }
         if(result.status==="success"){
           this.marking=null;this.markError="";this.marks=[];
           try {
@@ -875,9 +1097,14 @@ function scriptApplication() {
       } catch(e) {
         if(token!==this.watchId || key!==this.endpoint)return;
         if(this.job?.status==="success")return this.videoFailed();
+        if(!this.job){
+          this.checking=false;
+          this.notice="暂时无法查询上次任务，可从制作历史核对，避免重复生成。";
+          return;
+        }
         this.checking=true;
       }
-      this.jobTimer=setTimeout(()=>this.watch(id,key),3500);
+      this.jobTimer=setTimeout(()=>this.watch(id,key,false,cached),3500);
     },
     videoReady(el) {
       if(!el.isConnected || el.getAttribute("src")!==this.videoUrl || !el.videoWidth)return;

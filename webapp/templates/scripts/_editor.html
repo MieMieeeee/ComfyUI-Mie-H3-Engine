@@ -19,7 +19,7 @@
               <button class="btn" type="button" @click="versionOpen = !versionOpen"
                       x-show="selected" title="这一份剧本的版本历史">🕘 版本</button>
               <a class="btn" x-show="selected && !isDirty && model?.version === 2"
-                 :href="'/apply?script=' + encodeURIComponent(selected)">应用剧本</a>
+                 :href="'/apply?script=' + encodeURIComponent(selected)">制作视频</a>
               <a class="btn" x-show="selected && !isDirty && model?.version !== 2" :href="'/video?script=' + encodeURIComponent(selected)"
                  title="带着这份剧本去制作页">🎬 用此剧本制作</a>
               <!-- U04：有未保存修改时，主动作变成“保存并制作”——

@@ -44,7 +44,7 @@
       </div>
       <div>
         <span class="step-index">3</span>
-        <div><strong>应用剧本</strong><small>选角色与场景，或直接使用默认方案</small></div>
+        <div><strong>制作视频</strong><small>选角色与场景，或直接使用默认方案</small></div>
       </div>
     </nav>
     <template x-if="series">
@@ -261,7 +261,7 @@
                 <button class="btn subtle" type="button" x-show="previousSynopsis" :disabled="!!busy"
                         @click="undoSynopsis()">撤回上次修改</button>
               </div>
-              <p class="small muted" x-text="canResume ? (parked.proposal ? '还有待采纳的拍法建议，返回分镜后可继续处理。' : '剧情未变，已保留上次的分镜和讨论。') : parked ? '剧情已修改。确认后将重新生成分镜，替换之前的拍法。' : '确认剧情后，可直接保存并应用，也可以先看分镜、调整拍法。'"></p>
+              <p class="small muted" x-text="canResume ? (parked.proposal ? '还有待采纳的拍法建议，返回分镜后可继续处理。' : '剧情未变，已保留上次的分镜和讨论。') : parked ? '剧情已修改。确认后将重新生成分镜，替换之前的拍法。' : '确认剧情后，可直接保存并去制作，也可以先看分镜、调整拍法。'"></p>
               <div class="panel-head-actions">
                 <button class="btn" type="button" :disabled="storyPending" @click="generateChatDraft()"
                         :aria-busy="busy === 'draft' && !applying">
@@ -271,7 +271,7 @@
                 <button class="btn primary" type="button" x-show="!canResume || !parked?.proposal"
                         :disabled="storyPending" @click="generateChatDraft(true)" :aria-busy="applying">
                   <span class="writer-spinner" aria-hidden="true" x-show="applying"></span>
-                  <span x-text="applying ? '正在准备剧本…' : canResume ? '沿用分镜，保存并应用' : '用推荐拍法，直接应用'"></span>
+                  <span x-text="applying ? '正在准备剧本…' : canResume ? '沿用分镜，保存并去制作' : '用推荐拍法，去制作视频'"></span>
                 </button>
               </div>
             </div>
@@ -289,7 +289,7 @@
         <div class="script-name-row">
           <label>剧本名称<input class="input writing-title" x-model="draftName" @input="stashChat()" :disabled="!!busy || !!proposal"></label>
           <button class="btn" :disabled="!!busy || !!proposal || !draftName.trim()" @click="finishDraft()">保存剧本资产</button>
-          <button class="btn primary" :disabled="!!busy || !!proposal || !draftName.trim()" @click="applyBoard()">保存并应用</button>
+          <button class="btn primary" :disabled="!!busy || !!proposal || !draftName.trim()" @click="applyBoard()">保存并去制作</button>
         </div>
         <p class="err small" x-show="deliveryError" x-text="deliveryError"></p>
         <template x-if="timingIssues.length"><div>

@@ -139,9 +139,11 @@ def test_discussion_to_application(case, tmp_path):
         with page.expect_response(
             lambda r: r.request.method == "POST" and "script-applications" in r.url
         ) as conf:
+            page.locator(".studio-menu summary").click()
             button("确认制作方案").click()
         assert conf.value.ok, conf.value.text()[:320]
         with page.expect_response(lambda r: "preview=1" in r.url) as preview:
+            page.locator(".studio-menu summary").click()
             button("核对逐幕用料").click()
         assert preview.value.ok, preview.value.text()[:320]
         audit = preview.value.json()["audit"]

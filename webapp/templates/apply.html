@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}应用剧本 · ComfyUI-Mie{% endblock %}
+{% block title %}制作视频 · ComfyUI-Mie{% endblock %}
 {% macro editor() %}
 <div class="ap-controls">
   <div class="ap-line">
@@ -236,22 +236,39 @@
 {% endmacro %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='apply.css', v=app_version) }}">
-<section class="ap" x-data="scriptApplication()" @keydown.escape="stopPlayback()" @focus.window="refreshWorkflows()">
+<section class="ap" x-data="scriptApplication()" @keydown.escape="stopPlayback()" @focus.window="refreshWorkflows()" @beforeunload.window="if(data && edited){$event.preventDefault();$event.returnValue=''}">
   <fieldset :disabled="busy">
     <div class="ap-line ap-head">
-      <h2>应用剧本</h2>
+      <h2>制作视频</h2>
+      <div class="studio-track" aria-label="当前制作阶段">
+        <template x-for="(label,i) in ['制作设置','生成视频','回看视频']">
+          <span :aria-current="(view==='settings'?0:job?.status==='success'?2:1)===i?'step':null"><i x-text="i+1"></i><b x-text="label"></b></span>
+        </template>
+      </div>
+      <a href="/history">制作历史 ↗</a>
+    </div>
+    <div class="ap-line studio-title">
       <select class="input ap-title" aria-label="选择剧本" :value="name" @change="if(!switchTo($event.target.value,'方案 1')) $event.target.value=name">
         <option value="">选择已保存的剧本</option>
         <template x-for="n in names" :key="n"><option :value="n" :selected="n===name" x-text="n"></option></template>
       </select>
       <a class="btn" href="/scripts?chat=1">创作剧本</a>
-      <a class="small" :href="name?'/video?script='+encodeURIComponent(name):'/video'">旧版制作</a>
-      <template x-if="data">
-        <div class="ap-line ap-plan">
+      <template x-if="data"><div class="ap-line ap-plan">
           <select class="input" aria-label="制作方案" :value="title" @change="if(!switchTo(name,$event.target.value)) $event.target.value=title">
             <template x-for="n in [...new Set([title,...data.titles])]" :key="n"><option :value="n" :selected="n===title" x-text="n"></option></template>
           </select>
+        <details class="studio-menu" x-ref="menu" @click.outside="$el.open=false" @keydown.escape="$el.open=false">
+          <summary class="btn">方案管理</summary>
+          <div @click="if($event.target.closest('button,a'))$refs.menu.open=false">
           <button class="btn" @click="newPlan()">新建方案</button>
+          <button class="btn" @click="send('save')">保存方案</button>
+          <button class="btn" @click="inspect()">核对逐幕用料</button>
+          <button class="btn" @click="send('confirm')">确认制作方案</button>
+          <a x-show="data.confirmed && !edited" :href="endpoint+'&confirmed=1'" :download="name+'.application.json'">下载剧本与绑定</a>
+      <a class="small" :href="name?'/video?script='+encodeURIComponent(name):'/video'">旧版制作</a>
+          <a href="/workflows#video" target="_blank" rel="noopener">视频工作流 ↗</a>
+          </div>
+        </details>
         </div>
       </template>
     </div>
@@ -267,37 +284,71 @@
         <span x-text="data.acts.some(a=>!seconds(a))?'待确认时长':'约 '+duration.toFixed(1)+' 秒'"></span>
         <a :href="'/scripts?script='+encodeURIComponent(name)">查看剧本 ↗</a>
       </div>
-      <p class="warn" x-show="data.execution_changes?.length">剧本有改动，制作前请点「查看剧本」更新或核对英文描述。变动项为 <span x-text="data.execution_changes?.join('、')"></span></p>
-      <div class="ap-line ap-mode">
-        <div class="ap-tabs">
-          <template x-for="m in [['quick','极速制作'],['suggest','推荐制作'],['fine','精细制作']]" :key="m[0]">
-            <button :aria-pressed="mode===m[0]" @click="selectMode(m[0])" x-text="m[1]"></button>
-          </template>
-        </div>
-        <span class="muted" x-text="mode==='quick'?'不选素材即可全部交给 H3，跨镜形象、音色和站位可能变化。已有选择会保留。':mode==='suggest'?'所有建议都可跳过。可选已有素材、上传或临时生成图片和声样。':'可分别设置形象、音色和场景，临时生成的素材无需入库。未指定的部分交给 H3。'"></span>
+    <div class="studio-feedback">
+  <p class="ap-notice" role="status" x-show="busy||notice" x-text="busy?'正在处理…':notice"></p>
+  <p x-ref="error" class="ap-alert" role="alert" x-show="error" x-text="error"></p>
+      <div class="ap-alert" x-show="receipt && !submitting">
+        提交结果尚未确认，请先核对制作历史，避免重复生成。
+        <button class="btn" :disabled="checking" @click="reconcile()">查询原任务</button>
+        <button class="ap-link" :disabled="checking" @click="forgetReceipt()">已核对，返回设置</button>
       </div>
+      <button class="ap-link" x-show="view==='settings' && !job && activeJob && !checking" @click="retryWatch()">重新查询上次任务</button>
+      <button x-show="view==='settings' && job && !running" class="ap-link" @click="showJob()" x-text="'查看上次制作 · '+(job?.title||name)"></button>
+    </div>
+    <div class="studio-grid" x-show="view==='settings'">
+     <div class="studio-main">
+      <p class="warn" x-show="data.execution_changes?.length">剧本有改动，制作前请点「查看剧本」更新或核对英文描述。变动项为 <span x-text="data.execution_changes?.join('、')"></span></p>
       <p class="err" x-show="missingVisuals.length" x-text="'第 '+missingVisuals.join('、')+' 幕选了声样但没有画面参考。请补一张角色图、场景图或构图，或改用文字音色或自由生成。'"></p>
-      <details class="ap-suggest ap-identities" x-ref="identities" @toggle="if ($el.open) reviewIdentities()">
-        <summary>本次角色外貌 · 查看实际使用的描述和来源</summary>
-        <small class="err" x-show="identityError" x-text="identityError"></small>
-        <small x-show="!identityRows.length && !identityError" x-text="data.acts.some(a=>a.present.length)?'正在核对外貌…':'本剧本没有出镜角色'"></small>
-        <template x-for="(profile,i) in identityRows" :key="profile.role_id+'-'+i">
-          <div>
-            <b x-text="roleName(profile.role_id)"></b>
-            <small x-text="'第 '+profile.acts.join('、')+' 幕 · '+identitySources[profile.source]"></small>
-            <p x-text="profile.identity_en || (profile.source==='pending'?'待素材就绪后核对':profile.source==='free'?'由 H3 决定外貌':'仅使用图片，未附加外貌文字')"></p>
-          </div>
+      <section class="ap-cast" aria-label="选择演员">
+        <div class="ap-line ap-section"><h3>演员与声音</h3>
+          <small class="muted">不选演员也能直接制作，由 H3 生成形象与声音</small>
+          <button class="ap-link" @click="openAdvanced()">展开全部设置</button>
+        </div>
+      <p class="small warn" x-show="data.restored_portraits?.length" x-text="'已恢复使用整张角色图，请核对' + (data.restored_portraits || []).join('、') + '的形象与构图。'"></p>
+      <div class="ap-actors">
+        <template x-for="card in actors" :key="card.slot_id">
+          <article class="apply-slot ap-actor" :data-slots="card.parts.map(r=>r.slot_id).join('|')">
+              <button class="ap-face" :aria-label="'为'+card.label+'挑选演员'" @click="openPicker(card)" :disabled="card.status==='generating'">
+                <template x-if="card.kind==='portrait' && preview(card.parts[0])">
+                  <img :src="preview(card.parts[0])" :alt="card.label">
+                </template>
+              <span x-show="card.kind!=='portrait'||!preview(card.parts[0])" x-text="card.kind==='voice'?'选择声音':card.choice.mode==='h3'?'＋ 选择演员':'查看演员库'"></span>
+              </button>
+            <div class="ap-line"><strong x-text="card.label"></strong>
+              <button class="ap-link" x-show="card.kind!=='voice' && card.parts[0].choice.mode!=='h3'" @click="openPicker(card)" :disabled="card.status==='generating'">换演员</button>
+            </div>
+            <small x-text="(card.kind==='voice'?'画外发声':source(card.parts[0]))+' · 第 '+card.acts.join('、')+' 幕'"></small>
+            <template x-if="voicePart(card)"><div>
+              <div class="ap-line">
+                <small x-text="'声音 · '+source(voicePart(card))"></small>
+                <button class="ap-link" :disabled="card.status==='generating'" @click="chooseVoice(card)" x-text="voicePart(card).choice.mode==='h3'?'选声音':'换声音'"></button>
+              </div>
+              <template x-if="preview(voicePart(card)) && !actorOpen[card.role]">
+                <audio controls preload="none" :src="preview(voicePart(card))" :aria-label="card.label+'试听'"></audio>
+              </template>
+            </div></template>
+            <small x-show="!voicePart(card)">无对白</small>
+            <template x-for="part in localVoices(card)" :key="part.slot_id">
+              <button class="ap-link" @click="reveal(part)" x-text="'第 '+part.acts.join('、')+' 幕单独配音 · '+source(part)+' ›'"></button>
+            </template>
+            <button class="ap-link studio-more" :aria-expanded="!!actorOpen[card.role]" @click="actorOpen[card.role]=!actorOpen[card.role]" x-text="actorOpen[card.role]?'收起设置':'更多设置'"></button>
+            <div x-show="actorOpen[card.role]">
+            <template x-if="!separate[card.role] && card.choice.mode!=='legacy'"><div>{{ editor() }}</div></template>
+            <button class="ap-link" x-show="card.parts.length>1 && card.choice.mode!=='legacy'" @click="separate[card.role]=!separate[card.role]"
+              x-text="separate[card.role]?'合并选择':'分别设置形象和音色'"></button>
+            <small class="muted" x-show="card.choice.mode==='legacy'">分别指定中 · 点击头像可重新选角</small>
+            <template x-if="separate[card.role] || card.choice.mode==='legacy'"><div>
+              <template x-for="card in cardsFor(card.parts)" :key="card.slot_id"><div class="ap-sub">
+                <small x-text="partName(card)"></small>{{ editor() }}
+              </div></template>
+            </div></template>
+            </div>
+          </article>
         </template>
-      </details>
-      <details class="ap-suggest" x-show="profileGaps.length">
-        <summary x-text="'有 '+profileGaps.length+' 项外貌或声线未指定，可直接制作，也可补文字减少跨幕变化和串声'"></summary>
-        <template x-for="gap in profileGaps" :key="gap.slot_id+gap.role_id">
-          <p><span x-text="'第 '+gap.acts.join('、')+' 幕 · '+gap.name"></span>　
-            <button class="ap-link" @click="fillProfile(gap)" x-text="gap.figure?'补构图人物外貌':gap.kind==='voice'?'补文字音色':'补文字形象'"></button>
-          </p>
-        </template>
-      </details>
-      <template x-if="mode==='suggest'"><div class="ap-suggest">
+      </div>
+      </section>
+      <button class="ap-link" @click="suggestions=!suggestions" :aria-expanded="suggestions">素材建议</button>
+      <template x-if="suggestions"><div class="ap-suggest">
         <h3>这部剧本建议先准备</h3>
         <template x-for="note in (!edited ? data.review_notes||[] : [])" :key="note">
           <p class="muted" x-text="note"></p>
@@ -309,61 +360,22 @@
         <div class="ap-line"><button class="btn" x-show="recommendations.length" @click="recommend()">按建议选择</button>
           <button class="btn" @click="selectMode('quick')">跳过建议</button></div>
       </div></template>
-      <section class="ap-picture" aria-label="全片画面设置">
-        <label>全片画风
-          <select class="input" x-model="visualStyle" aria-label="全片画风">
-            <option value="" x-text="data.original_look?'沿用剧本 · '+data.original_look:'沿用剧本与参考图'"></option>
-            {% for name in visual_styles %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
-          </select>
-        </label>
-        <label>视频尺寸
-          <select class="input" x-model="videoSize" aria-label="视频尺寸">
-            {% for size,label in video_sizes.items() %}<option value="{{ size }}">{{ label }} · {{ size|replace('x',' × ') }}</option>{% endfor %}
-          </select>
-        </label>
-        <div><small>快速预览</small><b x-text="previewSize"></b></div>
-        <div><small>标准成片</small><b x-text="finalSize"></b></div>
-        <small class="muted">只影响本制作方案。切换画风或尺寸不会自动重画。</small>
-        <template x-for="row in pictureNotices" :key="row.slot_id">
-          <small role="status"><span class="ap-accent" x-text="row.label+' · '+row.pictureWarning"></span>
-            <span x-text="row.status==='stale'?'请核对后保留或重新生成。':'请留意参考图与新设置是否匹配，可继续使用。'"></span>
-          </small>
-        </template>
-      </section>
-      <section class="ap-cast" aria-label="选择演员">
-      <div class="ap-line ap-section"><h3>选择演员</h3><small class="muted">可选 · 点击头像挑选演员</small></div>
-      <p class="small warn" x-show="data.restored_portraits?.length" x-text="'已恢复使用整张角色图，请核对' + (data.restored_portraits || []).join('、') + '的形象与构图。'"></p>
-      <div class="ap-actors">
-        <template x-for="card in actors" :key="card.slot_id">
-          <article class="apply-slot ap-actor">
-            <div class="ap-line">
-              <button class="ap-face" :aria-label="'为'+card.label+'挑选演员'" @click="openPicker(card)" :disabled="card.status==='generating'">
-                <template x-if="card.kind==='portrait' && preview(card.parts[0])">
-                  <img :src="preview(card.parts[0])" :alt="card.label">
-                </template>
-                <span x-show="card.kind!=='portrait'||!preview(card.parts[0])" x-text="card.kind==='voice'?'♫':'＋'"></span>
-              </button>
-              <div class="ap-name"><strong x-text="card.label"></strong>
-                <small x-text="'第 '+card.acts.join('、')+' 幕'"></small>
-                <small x-text="card.reason"></small></div>
-            </div>
-            <template x-if="!separate[card.role] && card.choice.mode!=='legacy'"><div>{{ editor() }}</div></template>
-            <button class="ap-link" x-show="card.parts.length>1 && card.choice.mode!=='legacy'" @click="separate[card.role]=!separate[card.role]"
-              x-text="separate[card.role]?'合并选择':'分别设置形象和音色'"></button>
-            <small class="muted" x-show="card.choice.mode==='legacy'">分别指定中 · 点击头像可重新选角</small>
-            <template x-if="separate[card.role] || card.choice.mode==='legacy'"><div>
-              <template x-for="card in cardsFor(card.parts)" :key="card.slot_id"><div class="ap-sub">
-                <small x-text="partName(card)"></small>{{ editor() }}
-              </div></template>
-            </div></template>
-          </article>
-        </template>
-      </div>
-      </section>
       <section class="ap-fold">
         <button class="ap-toggle" :aria-expanded="sceneOpen" @click="sceneOpen=!sceneOpen">
           <span>场景与构图</span><small x-text="data.scenes.length+' 个场景'"></small>
         </button>
+        <div class="studio-scenes" x-show="!sceneOpen">
+          <template x-for="(place,i) in data.scenes" :key="place.id">
+            <button @click="goScene(i)" :aria-label="'设置场景 '+place.name">
+              <strong x-text="place.name+' · 第 '+(sceneSummary(place).find(r=>r.kind==='scene')?.acts||[]).join('、')+' 幕'"></strong>
+              <template x-for="part in sceneSummary(place)" :key="part.slot_id">
+                <span><template x-if="preview(part)"><img :src="preview(part)" alt=""></template>
+                  <small x-text="(part.kind==='scene'?'环境':'构图')+' · '+source(part)"></small>
+                </span>
+              </template>
+            </button>
+          </template>
+        </div>
         <div x-show="sceneOpen" class="ap-body">
           <div class="ap-line ap-strip">
             <template x-for="(place,i) in data.scenes" :key="place.id">
@@ -377,7 +389,7 @@
             </template>
           </div>
           <template x-for="card in sceneCards" :key="card.slot_id">
-            <article class="apply-slot ap-design">
+            <article class="apply-slot ap-design" :data-slots="card.slot_id">
               <div><strong x-text="card.kind==='scene'?'环境底图':'构图与站位'"></strong>
                 <small x-text="layoutUse(card)"></small>
                 <small x-text="card.kind==='scene'?'已有场景可直接复用，也可以只用剧本里的场景描述。':'用演员和布景生成一张参考图，固定人物位置和相对大小。'"></small>
@@ -483,11 +495,11 @@
               <small x-text="'返工范围 · '+rerunRange+'，其余未改动的幕可复用存档。'"></small>
             </div>
           </div>
-          <details class="ap-adjust" :open="mode==='fine'">
+          <details class="ap-adjust" :open="expanded">
             <summary>单独调整这一幕</summary>
             <p class="muted">只修改本幕，不改变其他幕。选择「沿用全片」恢复原有构图或音色。</p>
             <template x-for="card in actCards" :key="card.slot_id">
-              <article class="apply-slot ap-design">
+              <article class="apply-slot ap-design" :data-slots="card.slot_id">
                 <div><strong x-text="card.label"></strong>
                   <small x-text="card.reason"></small>
                   <small class="err" x-show="['first_frame','last_frame'].includes(card.kind) && capabilities?.connected && !capabilities.frames && card.choice.mode!=='h3'">当前实例需重启加载首尾帧支持</small>
@@ -497,6 +509,26 @@
           </details>
         </div>
       </section>
+      <details class="ap-suggest ap-identities" x-ref="identities" @toggle="if ($el.open) reviewIdentities()">
+        <summary>本次角色外貌 · 查看实际使用的描述和来源</summary>
+        <small class="err" x-show="identityError" x-text="identityError"></small>
+        <small x-show="!identityRows.length && !identityError" x-text="data.acts.some(a=>a.present.length)?'正在核对外貌…':'本剧本没有出镜角色'"></small>
+        <template x-for="(profile,i) in identityRows" :key="profile.role_id+'-'+i">
+          <div>
+            <b x-text="roleName(profile.role_id)"></b>
+            <small x-text="'第 '+profile.acts.join('、')+' 幕 · '+identitySources[profile.source]"></small>
+            <p x-text="profile.identity_en || (profile.source==='pending'?'待素材就绪后核对':profile.source==='free'?'由 H3 决定外貌':'仅使用图片，未附加外貌文字')"></p>
+          </div>
+        </template>
+      </details>
+      <details class="ap-suggest" x-show="profileGaps.length">
+        <summary x-text="'有 '+profileGaps.length+' 项外貌或声线未指定，可直接制作，也可补文字减少跨幕变化和串声'"></summary>
+        <template x-for="gap in profileGaps" :key="gap.slot_id+gap.role_id">
+          <p><span x-text="'第 '+gap.acts.join('、')+' 幕 · '+gap.name"></span>　
+            <button class="ap-link" @click="fillProfile(gap)" x-text="gap.figure?'补构图人物外貌':gap.kind==='voice'?'补文字音色':'补文字形象'"></button>
+          </p>
+        </template>
+      </details>
       <div x-ref="audit" x-effect="scheduleCheck(planKey)">
         <template x-if="data?.authoring?.camera || data?.authoring?.intent"><section class="ap-check">
           <h3>剧本保存时的分镜核对</h3>
@@ -527,7 +559,7 @@
           <small class="muted" x-show="preflight.target_seconds && Math.abs(preflight.target_seconds*24-preflight.delivered_frames)>=0.5"
                  x-text="'剧本目标 '+Number(preflight.target_seconds).toFixed(2)+' 秒，制作时长按本次各幕交付帧数计算。'"></small>
           <template x-for="(risk,j) in productionRisks" :key="j">
-            <p><button type="button" class="ap-link" :aria-label="'定位制作提醒 '+risk.act" @click="chooseAct(risk.act-1);timelineOpen=true" x-text="'第 '+risk.act+' 幕'"></button>
+            <p><button type="button" class="ap-link" :aria-label="'定位制作提醒 '+risk.act" @click="locateAct(risk.act-1)" x-text="'第 '+risk.act+' 幕'"></button>
               <span x-text="risk.message"></span></p>
           </template>
           <small class="muted" x-show="productionRisks.length">可按原方案继续。确认后将记录本版的提醒及选择。</small>
@@ -594,45 +626,75 @@
           </template>
         </section></template>
       </div>
-      <div class="ap-actions">
+     </div>
+     <aside class="studio-output" aria-label="输出设置">
+       <div class="studio-scroll">
+        <h3>输出设置</h3>
+      <section class="ap-picture" aria-label="全片画面设置">
+        <label>全片画风
+          <select class="input" x-model="visualStyle" aria-label="全片画风">
+            <option value="" x-text="data.original_look?'沿用剧本 · '+data.original_look:'沿用剧本'"></option>
+            {% for name in visual_styles %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>画幅
+          <select class="input" x-model="videoSize" aria-label="视频尺寸">
+            {% for size,label in video_sizes.items() %}<option value="{{ size }}">{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        </section>
+        <div class="studio-quality">
+         <strong>这次生成</strong>
+         <button :aria-pressed="quality==='preview'" @click="quality='preview'"><b>快速预览</b><span x-text="previewSize"></span><small>先看表演和声音，满意后再放大</small></button>
+         <button :aria-pressed="quality==='standard'" @click="quality='standard'"><b>标准成片</b><span x-text="finalSize"></span><small>直接生成高清版，等待时间更长</small></button>
+        </div>
+        <template x-for="row in pictureNotices" :key="row.slot_id">
+          <small role="status"><span class="ap-accent" x-text="row.label+' · '+row.pictureWarning"></span>
+            <span x-text="row.status==='stale'?'请核对后保留或重新生成。':'请留意参考图与新设置是否匹配，可继续使用。'"></span>
+          </small>
+        </template>
         <p class="err" x-show="capabilities?.old_segments && (Object.keys(cuts).length || Object.keys(seeds).length)">当前 ComfyUI 仍使用旧版 H3 节点。可先保存方案，重启 ComfyUI 后再使用续接或返工。</p>
-        <div class="ap-line ap-quality">
-          <strong>输出</strong>
-          <div class="ap-tabs">
-            <button :aria-pressed="quality==='preview'" @click="quality='preview'">快速预览</button>
-            <button :aria-pressed="quality==='standard'" @click="quality='standard'">标准成片</button>
-          </div>
-          <small x-text="quality==='preview'?previewSize+' · 6 步一采，保存后可单独放大':finalSize+' · 6 步一采 + 3 步二采，保留一采音轨'"></small>
-          <a href="/workflows#video" target="_blank" rel="noopener">视频工作流 ↗</a>
-        </div>
-        <div class="ap-line">
-          <button class="btn" @click="send('save')">保存方案</button>
-          <button class="btn" @click="inspect()">核对逐幕用料</button>
-          <button class="btn" @click="send('confirm')">确认制作方案</button>
-          <a x-show="data.confirmed && !edited" :href="endpoint+'&confirmed=1'" :download="name+'.application.json'">下载剧本与绑定</a>
-          <button class="btn" x-show="rows.some(s=>s.choice.mode==='auto' && s.status==='pending')" @click="send('generate')">准备素材</button>
-          <button class="btn" x-show="unfinished.length" @click="skipUnfinished()" x-text="'跳过未完成项（'+unfinished.length+'）'"></button>
-          <button class="btn primary ap-start" :disabled="running" @click="start()" x-text="running?'正在制作…':mode==='quick'?'直接开始制作':'确认并开始制作'"></button>
-        </div>
         <p class="ap-accent" x-show="!edited && data.errors.length" x-text="data.errors.join(' · ')"></p>
-        <small class="muted">开始制作时保存方案，自动复用匹配的分幕存档。</small>
+        <template x-for="row in blockers" :key="row.slot_id">
+          <button class="ap-link" @click="reveal(row)" x-text="row.label+' · '+labels[row.status]+' ›'"></button>
+        </template>
+          <small x-show="unfinished.length" x-text="'可跳过 · '+unfinished.map(r=>r.label).join('、')"></small>
+          <button class="btn" x-show="unfinished.length" @click="skipUnfinished()" x-text="'跳过未完成项（'+unfinished.length+'）'"></button>
+        <button class="ap-link" x-show="productionRisks.length" @click="$refs.audit.scrollIntoView({block:'start'})" x-text="'查看 '+productionRisks.length+' 项制作提醒'"></button>
+       </div>
+       <div class="studio-submit">
+         <button class="btn primary ap-start" :disabled="submitting || (checking && !!receipt)" @click="primaryAction()" x-text="actionTitle"></button>
+         <small x-text="running?'可离开本页，稍后从制作历史查看':prepareCount?'只准备素材，完成后再生成视频':'开始时自动保存方案 · 可在制作历史中找回'"></small>
+       </div>
+     </aside>
+    </div>
+    <section x-show="view==='result'" class="studio-result">
+      <div class="ap-line"><button class="btn" @click="settings()">返回制作设置</button>
+        <a :href="'/scripts?script='+encodeURIComponent(name)">修改剧情</a>
+        <small x-show="checking&&!job">正在核对原任务…</small>
+       <button class="btn" x-show="!checking && !job && activeJob" @click="retryWatch()">重新查询上次任务</button>
       </div>
-    </div></template>
-  </fieldset>
-  <p class="ap-notice" role="status" x-show="busy||notice" x-text="busy?'正在处理…':notice"></p>
-  <p x-ref="error" class="ap-alert" role="alert" x-show="error" x-text="error"></p>
   <template x-if="job"><section x-ref="result" class="ap-job" aria-live="polite">
     <div class="ap-line"><strong x-text="job.title"></strong>
       <span x-text="checking?'正在重新连接…':job.missing_since && job.status!=='interrupted'?'正在核对任务结果…':({queued:'已排队',running:job.params?.quality==='standard'?'正在制作成片':'正在渲染一采',success:job.params?.quality==='standard'?'成片完成':'一采完成',interrupted:'已中断',error:'制作失败'}[job.status])"></span>
-      <button class="btn primary" x-show="canRefine" :disabled="busy" @click="start(true)">复用这版一采，直接二采放大</button>
-      <button class="btn" x-show="canRerun" :disabled="busy" @click="rerunVideo()"
-              x-text="matchesJob?'换种子重跑全片':'用最新素材换种子重跑全片'"
-              title="每幕都换新种子，按这版的画质重新制作。原视频保留在制作历史中。"></button>
       <small x-show="job.params?.width && job.params?.height" x-text="(job.params?.width || '')+' × '+(job.params?.height || '')"></small>
       <a href="/history">制作历史 ↗</a>
     </div>
-    <progress x-show="running"></progress>
-    <small x-show="edited||data?.revision!==job.params?.application_revision">上次提交的版本</small>
+      <div class="studio-result-grid">
+       <div class="studio-screen">
+         <div x-show="running" class="studio-wait">
+           <h3 x-text="checking?'正在重新连接…':job.progress?.message||job.progress?.node_label||(job.status==='queued'?'等待开始制作':'正在制作视频')"></h3>
+           <progress aria-label="任务进度" :value="job.progress?.percent??null" max="100"></progress>
+           <small x-text="(job.progress?.shot?'第 '+job.progress.shot+' 幕 · ':'')+'上次查询 '+updatedAt+' · 可离开页面，稍后从制作历史查看'"></small>
+         </div>
+    <template x-if="running && matchesVersion(job.params)">
+          <div class="studio-references">
+            <template x-for="part in rows.filter(r=>r.kind!=='voice' && r.status==='ready' && preview(r))" :key="part.slot_id">
+              <figure><img :src="preview(part)" :alt="part.label"><figcaption x-text="part.label"></figcaption></figure>
+            </template>
+          </div>
+        </template>
+        <small x-show="!matchesVersion(job.params) && job.params?.application_revision">上次提交的版本</small>
     <p class="err" x-text="job.error"></p>
     <template x-if="job.status==='success'"><div class="ap-result">
       <div class="ap-line" x-show="videoState!=='ready'">
@@ -676,7 +738,30 @@
         </template>
       </div></template>
     </div></template>
+       </div>
+       <aside class="studio-output studio-result-actions">
+         <h3 x-text="job.status==='success'?'回看与调整':'制作信息'"></h3>
+         <span x-text="name+' · '+title"></span>
+         <small x-text="(job.params?.quality==='standard'?'标准成片':'快速预览')+' · '+(job.title||job.job_id)"></small>
+         <template x-if="job.status==='success'"><div class="studio-review">
+           <a class="btn" x-show="videoUrl" :href="videoUrl" target="_blank" rel="noopener">打开视频 ↗</a>
+           <button class="btn primary" x-show="canRefine" :disabled="busy||!!receipt" @click="start(true)">放大为标准成片</button>
+           <small x-show="canRefine">沿用预览的表演和原声音轨。</small>
+      <button class="btn" x-show="canRerun" :disabled="busy||!!receipt" @click="rerunVideo()"
+              x-text="matchesJob?'换种子重跑全片':'用最新素材换种子重跑全片'"
+              title="每幕都换新种子，按这版的画质重新制作。原视频保留在制作历史中。"></button>
+           <small x-show="canRerun">重跑将按原画质重新生成全部幕，保留原视频。</small>
+           <button class="btn" x-show="matchesJob && videoState==='ready'" @click="jumpToFrame()">调整这一幕</button>
+           <small x-show="!matchesJob">与当前方案不同，可回看原视频。修改请返回设置。</small>
+         </div></template>
+       </aside>
+      </div>
   </section></template>
+    </section>
+   </div></template>
+   <p role="alert" class="ap-alert" x-show="!data && error" x-text="error"></p>
+   <p role="status" x-show="!data && busy">正在加载制作方案…</p>
+  </fieldset>
   <dialog x-ref="light" class="ap-modal" @click="$refs.light.close()"><img :src="large||null" alt="参考图预览"></dialog>
   <dialog class="ap-modal ap-stage" x-ref="stageDialog" aria-label="摆放角色" @cancel="if(stageSaving)$event.preventDefault()">
     <div class="ap-line"><h3>摆放角色</h3><small x-text="stage && layoutUse(slotRow(stage.key))"></small></div>

@@ -58,6 +58,7 @@ const jobView = {
     if (!job || !job.script) return;
     const params = job.params || {};
     if (params.backend === "segment-v1") {
+      if(!params.application_title){window.location.href="/apply?script="+encodeURIComponent(job.script);return;}
       const query = new URLSearchParams({script:job.script, title:params.application_title,
         quality:params.quality||"preview",job:job.job_id});
       window.location.href = "/apply?" + query;
