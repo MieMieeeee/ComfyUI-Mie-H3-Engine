@@ -1502,3 +1502,63 @@ def test_legacy_picture_checks_saved_options_before_first_new_save(client,applic
     assert changed["dependency_changes"][key] == ["视频尺寸"]
     restored = save(client,application,changed,action="save",video_size="768x768").get_json()
     assert restored["dependency_changes"] == {} and restored["picture_changes"] == {}
+
+
+def test_submission_receipt_recovers_lost_comfy_response(client, application, monkeypatch):
+    from webapp.services import application_render as ar, runner
+    state = save(client, application, client.get(application).get_json(), action="confirm").get_json()
+    request = {k: state[k] for k in ("revision", "board_hash", "input_hash")}
+    request.update(quality="preview", request_id="b"*32)
+    monkeypatch.setattr(ar, "graph_for", lambda *a, **kw: {})
+    monkeypatch.setattr(comfy, "object_info", lambda: {})
+    monkeypatch.setattr(runner, "_jobs", {})
+    accepted = []
+    def lose_reply(graph, client_id):
+        accepted.append(client_id)
+        raise comfy.ComfyUnavailable("timeout")
+    monkeypatch.setattr(comfy, "submit", lose_reply)
+    url = application + "/render"
+    receipt = url + "/" + request["request_id"]
+    assert client.post(url, json=request).status_code == 503
+    assert client.post(url, json=request).status_code == 503
+    assert len(accepted) == 1
+    monkeypatch.setattr(comfy, "find_submission", lambda key: None)
+    assert client.get(receipt).get_json()["status"] == "unconfirmed"
+    monkeypatch.setattr(comfy, "find_submission", lambda key: "queued-1" if key == accepted[0] else None)
+    assert client.get(application).get_json()["pending_request_id"] == request["request_id"]
+    # A new browser has lost its local storage. Adopt the matching outstanding
+    # job even if it posts a fresh key before reloading the application.
+    recovered = client.post(url, json=dict(request, request_id="c"*32)).get_json()
+    assert recovered["job_id"] == "queued-1"
+    assert "pending_request_id" not in client.get(application).get_json()
+    assert client.get(receipt).get_json()["job_id"] == "queued-1"
+    assert client.post(url, json=request).get_json()["job_id"] == "queued-1"
+    assert client.post(url, json=dict(request, quality="standard")).status_code == 409
+    assert client.get(receipt+"?title=other").status_code == 409
+    assert len(accepted) == 1
+
+
+def test_find_submission_requires_unique_client_match(monkeypatch):
+    def prompt(key, who):
+        return [1, key, {}, {"client_id": who}, []]
+    queue = {"queue_running": [prompt("other", "elsewhere")]}
+    recent = {"done": {"prompt": prompt("done", "mine")}}
+    monkeypatch.setattr(comfy, "_json", lambda url, **kw: queue if url.endswith("/queue") else recent)
+    assert comfy.find_submission("mine") == "done"
+    recent.clear()
+    assert comfy.find_submission("mine") is None
+    queue["queue_pending"] = [prompt("first", "mine")]
+    assert comfy.find_submission("mine") == "first"
+    queue["queue_running"].append(prompt("second", "mine"))
+    assert comfy.find_submission("mine") is None
+
+
+def test_submission_beyond_first_history_page(monkeypatch):
+    def page(url, **kwargs):
+        if url.endswith("/queue"):
+            return {}
+        if "max_items=100" in url:
+            return {"previous": {"prompt":[1, "older", {}, {"client_id":"mine"}]}}
+        return {str(i): {"prompt":[1, str(i), {}, {"client_id":"other"}]} for i in range(20)}
+    monkeypatch.setattr(comfy, "_json", page)
+    assert comfy.find_submission("mine") == "older"

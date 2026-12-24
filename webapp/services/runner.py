@@ -800,6 +800,12 @@ def stop(job_id: str = "") -> dict:
                      "（可能刚跑完，或已经被清掉）。"}
 
 
+def submission_record(request_id: str):
+    with _jobs_lock:
+        return next((dict(job) for job in _jobs.values()
+                     if (job.get("params") or {}).get("request_id") == request_id), None)
+
+
 def find_record(job_id: str) -> dict:
     """One job record of this workbench, or {}.
 

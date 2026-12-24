@@ -5,7 +5,7 @@ import uuid
 
 from webapp import config
 from webapp.services.visual_options import DEFAULT_SIZE, dimensions
-from webapp.services import comfy, library, progress, runner, runname, history, workflow_config
+from webapp.services import jsonfile, comfy, library, progress, runner, runname, history, workflow_config
 from webapp.services import script_application as applications
 from tela_production import compile_application, validate_for_segments
 from tela_production.preflight import WEB_SEED, assess
@@ -90,8 +90,95 @@ def graph_for(document, name, info, seed=WEB_SEED, *, quality="preview", take_id
     return graph
 
 
-def submit(name, title, data):
+class Unconfirmed(RuntimeError):
+    """A submission may have reached Comfy, but we have no prompt id yet."""
+
+
+def _receipt(key):
+    if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
+        raise ValueError("无效的制作请求编号")
+    return config.JOBS_FILE.parent / "pending-renders" / (key + ".json")
+
+
+def _check(record, name, title, data=None):
+    p = record["params"]
+    if record["script"] != name or p["application_title"] != title or (data and (
+            p["application_revision"] != data.get("revision") or p["input_hash"] != data.get("input_hash")
+            or p["quality"] != data.get("quality", "preview") or p.get("preview_job") != data.get("preview_job")
+            or p["plan_sha256"] != data.get("plan_sha256", p["plan_sha256"])
+            or p.get("board_hash") != data.get("board_hash"))):
+        raise applications.Conflict("此制作编号已用于其他方案或版本，请先核对制作历史。")
+    return record
+
+
+def _accepted(record, client, prompt_id, number=None):
+    record.update(job_id=prompt_id, number=number)
+    shots, classes = record.pop("_shots"), record.pop("_classes")
+    runner._remember(record)
+    progress.register(prompt_id, client, run_name=record["run_name"], script=record["script"],
+                      title=record["title"], shot_total=shots, nodes=classes)
+    _receipt(record["params"]["request_id"]).unlink(missing_ok=True)
+    return record
+
+
+def pending_request(name, title):
+    """Discover an unresolved submission even when the browser lost its key."""
+    for path in (config.JOBS_FILE.parent / "pending-renders").glob("*.json"):
+        try:
+            pending = json.loads(path.read_text("utf8"))
+            record = pending["record"]
+            if (not pending.get("dismissed") and record["script"] == name and
+                    record["params"]["application_title"] == title and
+                    record["params"]["request_id"] == path.stem and not runner.submission_record(path.stem)):
+                return path.stem
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+
+
+def _recover(name, title, key):
+    path = _receipt(key)
+    accepted = runner.submission_record(key)
+    if accepted:
+        return _check(accepted, name, title)
+    if path.exists():
+        pending = json.loads(path.read_text("utf8"))
+        record = _check(pending["record"], name, title)
+        if pending["server"] == comfy.base_url():
+            found = comfy.find_submission(pending["client"])
+            if found:
+                return _accepted(record, pending["client"], found)
+    return {"status": "unconfirmed"}
+
+
+def reconcile(name, title, key, dismiss=False):
     with runner._submit_lock:
+        path = _receipt(key)
+        if dismiss and path.exists():
+            pending = json.loads(path.read_text("utf8"))
+            _check(pending["record"], name, title)
+            jsonfile.write_json(path, dict(pending, dismissed=True))
+            return {"status": "dismissed"}
+        return _recover(name, title, key) if not dismiss else {"status": "dismissed"}
+
+
+def submit(name, title, data):
+    key = data.get("request_id", uuid.uuid4().hex)
+    path = _receipt(key)
+    with runner._submit_lock:
+        accepted = runner.submission_record(key)
+        if accepted:
+            return _check(accepted, name, title, data)
+        if path.exists():
+            raise Unconfirmed("正在核对上一次提交，请勿重复制作。")
+        previous = pending_request(name, title)
+        if previous:
+            try:
+                recovered = _recover(name, title, previous)
+            except (RuntimeError, OSError, ValueError) as exc:
+                raise applications.Conflict("上次制作还没有回执，请刷新后查询原任务。") from exc
+            if recovered.get("job_id"):
+                return _check(recovered, name, title, data)
+            raise applications.Conflict("上次制作还没有回执，请刷新后查询原任务。")
         draft = applications.application(name, title)
         if draft.get("execution_changes"):
             raise applications.Conflict("剧本有改动，请先核对英文执行描述。变动项为" + "、".join(draft["execution_changes"]))
@@ -125,16 +212,15 @@ def submit(name, title, data):
             raise applications.Conflict("一采计划已变化，无法直接复用。")
         graph = graph_for(document, effective, info, quality=quality, take_id=take_id,
                           accepted_review=report["review_id"])
-        client = "mie-web-"+uuid.uuid4().hex[:12]
-        history.claim_attempt(name, attempt)
-        result = comfy.submit(graph, client_id=client)
-        record = dict(job_id=result["prompt_id"],number=result.get("number"),script=name,
+        client = "mie-web-"+uuid.uuid4().hex
+        record = dict(script=name, _shots=len(document["acts"]),
+                      _classes={k:v["class_type"] for k,v in graph.items()},
                       title=runname.work_title(name,attempt),run_name=effective,attempt=attempt,
                       submitted_at=runner._now(),status="queued",error="",nodes=len(graph),
                       role_assets={b["role_id"]:b["source"]["name"] for b in document["bindings"]
                                    if b["kind"]=="portrait" and b.get("source",{}).get("name")},
                       scene_asset="",snapshot_dir="",continued=False,
-                      params=dict(width=width, height=height, steps=6,
+                      params=dict(request_id=key, board_hash=draft["board_hash"], width=width, height=height, steps=6,
                                   workflow="tela_h3", workflow_models=workflow_config.video_models(graph),
                                   visual_style=document["script"].get("look", ""),
                                   refine_steps=3 if quality=="standard" else 0, quality=quality,
@@ -143,7 +229,16 @@ def submit(name, title, data):
                                   accepted_review=report["review_id"],
                                   image_reviews=draft.get("image_reviews", {}),
                                   application_revision=draft["revision"],backend="segment-v1"))
-        runner._remember(record)
-        progress.register(record["job_id"],client,run_name=effective,script=name,title=record["title"],
-                          shot_total=len(document["acts"]),nodes={k:v["class_type"] for k,v in graph.items()})
-        return record
+        history.claim_attempt(name, attempt)
+        jsonfile.write_json(path, dict(client=client, server=comfy.base_url(), record=record))
+        try:
+            result = comfy.submit(graph, client_id=client)
+        except comfy.PromptRejected:
+            path.unlink(missing_ok=True)
+            raise
+        except (RuntimeError, OSError) as exc:
+            raise Unconfirmed("未收到制作回执，请先查询原任务。") from exc
+        try:
+            return _accepted(record, client, result["prompt_id"], result.get("number"))
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise Unconfirmed("任务已提交，正在核对制作记录。") from exc

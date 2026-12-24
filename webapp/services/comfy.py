@@ -42,7 +42,8 @@ def _request(url: str, payload=None, method=None, timeout=TIMEOUT):
             return response.read()
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", "replace")
-        raise ComfyUnavailable("HTTP %s %s: %s" % (exc.code, exc.reason, body[:400]))
+        error = PromptRejected if url.endswith("/prompt") and exc.code in (400, 401, 403, 404, 422) else ComfyUnavailable
+        raise error("HTTP %s %s: %s" % (exc.code, exc.reason, body[:400]))
     except Exception as exc:  # noqa: BLE001 - transport failures are one bucket
         raise ComfyUnavailable("%s: %s" % (type(exc).__name__, exc))
 
@@ -107,15 +108,42 @@ def queue() -> dict:
     }
 
 
+class PromptRejected(ComfyUnavailable):
+    """The server explicitly refused this request before enqueue."""
+
+
+def find_submission(client_id):
+    """Reconcile a lost /prompt response against Comfy's own client_id."""
+    def matches(items):
+        return {row[1] for row in items if isinstance(row, (list, tuple)) and len(row) >= 4
+                and isinstance(row[3], dict) and row[3].get("client_id") == client_id
+                and isinstance(row[1], str) and row[1]}
+    queue_data = _json(base_url() + "/queue", timeout=5) or {}
+    ids = matches(queue_data.get("queue_running", []) + queue_data.get("queue_pending", []))
+    # ComfyUI counts explicit offsets from the oldest job. Widen the tail
+    # only when full, and never download an unbounded history of workflows.
+    for limit in (20, 100, 300):
+        if ids:
+            break
+        recent = _json(base_url() + "/history?max_items=%d" % limit, timeout=5) or {}
+        ids = matches(item.get("prompt") for item in recent.values() if isinstance(item, dict))
+        if len(recent) < limit:
+            break
+    return next(iter(ids)) if len(ids) == 1 else None
+
+
 def submit(prompt: dict, client_id: str = "") -> dict:
     """Queue a prompt. Returns {prompt_id, number}."""
     url = base_url()
-    registry = object_info()
+    try:
+        registry = object_info()
+    except ComfyUnavailable as exc:
+        raise PromptRejected(str(exc)) from exc
     if not registry:
-        raise ComfyUnavailable("ComfyUI returned an invalid node registry")
+        raise PromptRejected("ComfyUI returned an invalid node registry")
     missing = sorted({node["class_type"] for node in prompt.values()} - registry.keys())
     if missing:
-        raise ComfyUnavailable("ComfyUI 缺少工作流节点: " + ", ".join(missing))
+        raise PromptRejected("ComfyUI 缺少工作流节点: " + ", ".join(missing))
     body = {"prompt": prompt, "client_id": client_id}
     result = _json(url + "/prompt", body, timeout=180)
     if not result or "prompt_id" not in result:

@@ -1,6 +1,7 @@
 """Script application drafts and the compiler-facing confirmed snapshot."""
 from flask import Blueprint, jsonify, request, send_file
 
+from webapp import config
 from webapp.services import application_media as media
 from webapp.services import comfy, workflow_config
 from webapp.services import script_application as service
@@ -85,6 +86,18 @@ def local_presets():
                    frames="use_frame_locks" in info.get("MieH3SegmentFirstPass", {}).get("input", {}).get("optional", {}))
 
 
+@blueprint.route("/api/script-applications/<name>/render/<key>", methods=["GET", "DELETE"])
+def check_submission(name, key):
+    from webapp.services import application_render
+    try:
+        return jsonify(application_render.reconcile(name, request.args.get("title", "方案 1").strip(), key,
+                                                    dismiss=request.method == "DELETE"))
+    except service.Conflict as exc:
+        return jsonify(error=str(exc)), 409
+    except (ValueError, RuntimeError, OSError) as exc:
+        return jsonify(error=str(exc)), 503
+
+
 @blueprint.post("/api/script-applications/<name>/render")
 def render_application(name):
     from webapp.services import application_render
@@ -93,6 +106,8 @@ def render_application(name):
         return jsonify(error="需要已确认的制作方案"), 400
     try:
         return jsonify(application_render.submit(name, request.args.get("title","方案 1").strip(), data))
+    except application_render.Unconfirmed as exc:
+        return jsonify(error=str(exc)), 503
     except service.Conflict as exc:
         return jsonify(error=str(exc)), 409
     except (ValueError, RuntimeError, OSError) as exc:
@@ -131,6 +146,11 @@ def application(name):
                 result = compile_application(snapshot, base_seed=WEB_SEED)
                 return jsonify(audit=result.audit, preflight=draft["preflight"])
             return jsonify(snapshot)
+        if request.method == "GET" and (config.JOBS_FILE.parent / "pending-renders").exists():
+            from webapp.services import application_render
+            pending = application_render.pending_request(name, draft["title"])
+            if pending:
+                draft["pending_request_id"] = pending
         return jsonify(draft)
     except service.Conflict as exc:
         return jsonify(error=str(exc)), 409
