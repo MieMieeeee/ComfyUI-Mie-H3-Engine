@@ -94,8 +94,8 @@ Do not add events, invented gestures, speaker tags or these instructions to the 
 
 
 _CAST_NEUTRAL = """
-Keep execution.directions independent of casting. Use Character N for each actor and
-neutral body language. Avoid the man, her hair, paws, fur or wardrobe in actions
+Use Character N for actors AND targets of gaze or movement, including listeners. Never
+rename them by occupation. Keep execution.directions independent of casting. Avoid the man, her hair, paws, fur or wardrobe in actions
 unless that exact feature is essential to the author's explicit action. Keep appearance
 in the character profile. Track the last emotional turn through cuts and fantasy returns.
 Do not reset a resolved reaction or add an event to explain a change.
@@ -107,13 +107,21 @@ _CAST_DEFAULTS = """
 给出 voice 和 voice_en。每对字段为对应的中文短语和英文短语，空缺的职责省略。
 英文外貌以可区分的名词短语起头。声线只写音区、音色和年龄感，逐句语速和情绪留给 delivery。每项最多 160 字。
 配饰只写实际佩戴的物品、材质、颜色和位置。单侧按角色自身左右标注，证据不足时不猜方向。
-已明确性别或声音设定的角色，中英文声线同时写明对应的声音特征（如女声 female voice）。
+先按 cast_context.identity_cues 对应到角色 ID，结合叙述视角、说话人、听者和对白中的称谓，辨清被指的人。把明确的性别、年龄线索一致写入该角色的中英文外貌和声线，现实和幻想沿用同一设定。
 没有明确线索时允许中性声线，不按职业猜测性别。换角时以本次应用方案为准。
-尊重原有物种、年龄和性别线索，未指定的普通人物给可替换的朴素基线，勿把站位、表演、
-台词、专名或素材编号写进默认值。亲属同种时也应区分体型和衣着。无声者不配音，旁白不画人。
+尊重原有物种、年龄和性别线索，未指定时给可替换的朴素基线，同类人物用不同衣色或发型区分。
+外貌只写稳定特征，不写站位、动作、表情、台词、专名或素材编号。无声者不配音，旁白不画人。
 这是供应用阶段选用的默认值。原 asset_header、locked_events 和已有作者设定保持原样，
 其余 V2 字段仍遵守原契约。不要在 execution 中抢先写入与源字段不配对的值。
 """
+
+
+def _cast_context(intent):
+    intent = intent or {}
+    return dict(viewpoint=intent.get("viewpoint", ""), identity_cues=intent.get("identity_cues", {}),
+                # Only a cue for speaker/listener attribution. Full lines are in the locked script.
+                lines=[dict(speaker=row.get("speaker", ""), listener=row.get("listener", ""),
+                            text=row.get("text", "")[:80]) for row in intent.get("lines", [])])
 
 
 def _apply_cast_defaults(board, defaults):
@@ -194,7 +202,7 @@ class _StoryboardConnector:
         self.board_attempt = 0
         self.retry_format = False
 
-    def complete_cast(self, board):
+    def complete_cast(self, board, intent=None):
         if self.defaults is None:
             return board, []
         result, notes = _apply_cast_defaults(board, self.defaults)
@@ -216,17 +224,19 @@ class _StoryboardConnector:
         if not required:
             return result, notes
         request = dict(mode="casting_defaults", roles=result["roles"], source=result["source_script"],
-                       designs=result.get("character_designs", {}), required=required)
+                       designs=result.get("character_designs", {}), required=required, cast_context=_cast_context(intent))
         system = ("仅补齐可替换的角色描述，素材只作参考。按 required 的角色 ID 和字段逐一填写并只输出该对象，"
                   "不要外层包装，不返回剧本。voice 只描述音色、音区和年龄感，不含语速和情绪，未指定声样也要填写。"
-                  "同一人的中英文含义一致，英语仅用 ASCII。区分不同人物的外形和音色，保留原物种、年龄线索。"
+                  "同一人的中英文含义一致，英语仅用 ASCII。结合称谓和听者区分人物，保留原物种、性别与年龄线索。"
                   "每项最多 160 字，使用短语，不写姓名、动作、站位或对白。")
         try:
             raw = self.connector.invoke([dict(role="system",content=system),
                                          dict(role="user",content=json.dumps(request,ensure_ascii=False))],
                                         max_tokens=2048, temperature=0.2)
             return _apply_cast_defaults(result, _json_object(raw))
-        except (ValueError, RuntimeError, OSError, TypeError):
+        except (ValueError, RuntimeError, OSError, TypeError) as exc:
+            from . import story_trace
+            story_trace.record("storyboard", "cast_incomplete", exc=exc)
             return result, notes
 
     @property
@@ -614,7 +624,9 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
     beat_edit.fill_positions(board)
     prompt = _EXECUTION_SYSTEM + _CAST_DEFAULTS
     prompt += "\n只返回英文执行描述和同级 casting_defaults。只写开场的可见状态。无需回传分镜、事件或时长。"
-    payload = {"source": _mirror_prompt(board), "places": board.get("event_locations", {})}
+    payload = {"source": _mirror_prompt(board), "places": board.get("event_locations", {}),
+               "cast_context": _cast_context(author_intent)}
+    writer = _StoryboardConnector(_connector())
     cameras = [d["evidence"] for d in author_intent["directives"] if d["kind"]=="camera"]
     if cameras:
         payload["camera_requests"] = cameras
@@ -641,7 +653,8 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
             mirror["directions"] = {k:v for k,v in mirror["directions"].items() if k in actions}
         result = contract.validate_v2(dict(board, execution=mirror))
         check_execution_grounding(result)
-        result, notes = _apply_cast_defaults(result, data.get("casting_defaults"))
+        writer.defaults = data.get("casting_defaults") or {}
+        notes = []
         if cameras:
             try:
                 result = director.apply_suggestion(result, {k:data[k] for k in ("cuts","camera") if data.get(k)})
@@ -650,7 +663,7 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
                 notes.append("沿用当前拍法，可以在分镜表中调整景别和切点。")
         return result, notes
 
-    connector = _connector()
+    connector = writer.connector
     if hasattr(connector, "timeout"):
         connector.timeout = max(connector.timeout or 0, 90)
     asset, notes = story_outline._ask(connector, prompt, json.dumps(payload, ensure_ascii=False),
@@ -658,6 +671,8 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
     attempt = story_trace.current_attempt("storyboard")
     beat_edit.repair_directions(asset)
     asset = contract.validate_v2(asset)
+    asset, gaps = writer.complete_cast(asset, author_intent)
+    notes.extend(gaps)
     story_trace.record("storyboard", "planned", attempt=attempt,
                        events_per_shot=[len(s["events"]) for s in asset["shots"]],
                        duration_seconds=[s["duration_seconds"] for s in asset["shots"]])
@@ -763,6 +778,7 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
     if author_intent:
         material_context += "\n当前有效的作者原话、单独推断的条件和硬切起点：" + json.dumps(
             dict(directives=author_intent["directives"], conditions=author_intent["conditions"],
+                 cast_context=_cast_context(author_intent),
                  cut_before=cut_before),ensure_ascii=False)
         planner_rules += "\n只用 directives 作为作者拍法要求，conditions 是推断。cut_before 中的序号是必须另起一镜硬切的全局事件序号，不以镜内景别替代。"
     writer = _StoryboardConnector(_connector(), planner_rules)
@@ -790,7 +806,7 @@ def storyboard_script(roles: list, events: list, *, name: str = "新剧本",
         light=str(light or "follow_image"), light_text=str(light_text or ""),
         critic="off" if author_intent or critic == "off" else "on",
         seed=0)
-    asset, profile_notes = writer.complete_cast(asset)
+    asset, profile_notes = writer.complete_cast(asset, author_intent)
     from mie_craft.script.contract import tag_cast
     # The locked source carries literal speech only. Restore performance by
     # verified event ID, independent of any camera regrouping by the planner.

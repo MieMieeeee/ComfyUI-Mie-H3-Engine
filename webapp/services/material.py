@@ -12,7 +12,7 @@ from webapp.services.visual_options import LOOKS
 
 _READ = """你是剧本素材分析员。只还原资料，不续写。返回精简 JSON
 {"form":"idea","viewpoint":"","conditions":[],"mentioned":[],"lines":[],"directives":[],"narrator_scenes":[],"question":""}
-form 为 idea（仅有点子，不编台词和要求）、story 或 dialogue。viewpoint 简述叙述视角。结合问答、称谓和代词分清讲述者、发言人和听者。发言标签只管当轮，转述中的“我”未必是上一位说话人。仅被提及的人物道具列入 mentioned，不安排出场。conditions 最多三条关键因果推断，不能冒充作者要求。
+form 为 idea（仅有点子，不编台词和要求）、story 或 dialogue。viewpoint 简述叙述视角，指出第一人称的固定身份及原文称谓依据。结合问答、称谓和代词分清讲述者、发言人和听者。发言标签只管当轮，转述中的“我”未必是上一位说话人。仅被提及的人物道具列入 mentioned，不安排出场。conditions 最多三条关键因果推断，不能冒充作者要求。
 lines 按发言顺序逐条填 {speaker,listener,text,delivery,locked}，人物用固定身份，不用代词。text 逐字摘录连续原话，保留标点，去掉叙述标记。delivery 只说明本人演法。独立标点也归发送者，暂不决定是否念出。仅作者明确要求逐字保留时 locked 为 true。指定旁白转述时不额外分配引语。归属不确定时先给最可能的读法，question 只问影响剧情的歧义。
 directives 只列作者明确要求 {kind,evidence}，evidence 逐字引用原文。kind 为 speech、action、order、camera、split（异地同时入画）或 cut（硬切新幕）。仅当作者指定切入后先做具体动作时填 opening_action（动作原话）和 after_opening（动作之后的台词原文数组）。切换场景或进入心声本身不填动作。narrator_scenes 只列明确要求仅旁白出声的场次序号。
 作者明确指定全片画风才另填 visual_style 和 style_evidence（逐字引用作者要求）。画风仅选匹配的预设，不能从对白、现实场景或题材推断。仅改全片画风时另填 style_only=true。预设为""" + "、".join(LOOKS)
@@ -34,7 +34,7 @@ def _reader_prompt(payload):
     prior = payload.get("当前有效清单")
     if prior:
         parts.append(_DELTA)
-        parts.append("普通增量仅涉及既有人物的事件，且人物表、现实地点、开场站位和发声方式都不变时，可附 reuse_cast:true。单字段快捷操作仍只交该字段。")
+        parts.append("普通增量仅涉及既有人物的事件，且人物身份及其依据、现实地点、开场站位和发声方式都不变时，可附 reuse_cast:true。单字段快捷操作仍只交该字段。")
         if payload.get("当前剧情条目") and not payload.get("图片原文"):
             parts.append('若只替换已有一句台词，且作者已给出完整新原话，只交 {"line_edit":{"event":旧事件号,"old":"原台词","new":"新原话"}}。'
                          '包括幻想内对白、画外心声。纠正识图、另加台词、换人、改变演法或场景均不走此项。')
@@ -160,7 +160,7 @@ def checked(data):
                     "id": rid,
                     "speaker": who,
                     "text": _text(row.get("text"), 1800),
-                    "listener": _text(row.get("listener", ""), 40, True),
+                    "listener": role_name(_text(row.get("listener", ""), 40, True)),
                     "delivery": _text(row.get("delivery", ""), 80, True),
                     "locked": row.get("locked") is True,
                 }
@@ -210,6 +210,10 @@ def checked(data):
         nums if any(d["kind"] == "speech" for d in result["directives"]) else []
     )
     result["viewpoint"] = _text(data.get("viewpoint", ""), 500, True)
+    cues = data.get("identity_cues")
+    if isinstance(cues, dict) and 0 < len(cues) <= 8:
+        result["identity_cues"] = {k:v for k,v in cues.items() if isinstance(k,str) and 0 < len(k) <= 40
+                                   and isinstance(v,str) and 0 < len(v) <= 200}
     result["question"] = _text(data.get("question", ""), 180, True)
     if isinstance(data.get("visual_style"), str) and data["visual_style"] in LOOKS:
         result["visual_style"] = data["visual_style"]
@@ -318,7 +322,7 @@ def merge(raw, sources, prior=None):
         raise ValueError("请返回素材理解 JSON，含 lines 和 directives 数组。")
     if prior and (removed or raw.get("directives") or raw.get("lines")):
         # Inferences about the retired version cannot be treated as still current.
-        for key in ("conditions", "viewpoint", "question"):
+        for key in ("conditions", "viewpoint", "question", "identity_cues"):
             if key not in raw:
                 data.pop(key, None)
     if (

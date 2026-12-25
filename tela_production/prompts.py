@@ -61,7 +61,7 @@ def _narrated_order(events, beats, cuts, roles, visible, script):
 
 
 def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video, context,
-                   entering, visible_at_line, *, cards=None, notes=None, multi_scene=False):
+                   entering, visible_at_line, *, cards=None, notes=None, multi_scene=False, inherited=()):
     cards = cards or {}
     notes = [] if notes is None else notes
     referenced = bool(portraits or scenery or video or voices)
@@ -154,7 +154,7 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
                       or (names[name] if staging.HAN.search(name) else name))
             description = direction(design, role)
             identity = subject if description == subject else f"{subject}: {description.rstrip('.')}"
-        position = None if role in entering else act.get("blocking_en", {}).get(role) or act["blocking"].get(role)
+        position = None if role in entering or role in inherited else act.get("blocking_en", {}).get(role) or act["blocking"].get(role)
         if position:
             position = staging.translate(position, names, f"{act['id']}.{role}")
             if animals:
@@ -388,6 +388,7 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
             others = [r for r in visible if offscreen or r != who]
             listeners = [subjects[r] for r in others if r not in active]
             diners = [subjects[r] for r in others if r in active]
+            listener = act.get("listeners", {}).get(eid)
             if mode == "offscreen":
                 phrase += " speaks from off-screen"
             elif offscreen:
@@ -395,6 +396,7 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
                     phrase += " as an internal off-screen voice"
                 phrase += " " + VOICEOVER
             else:
+                speech_start = len(phrase)
                 phrase += " speaks aloud"
                 if performance:
                     action = performance.rstrip(".")
@@ -468,8 +470,11 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
                     and ordered_events[i-1] == shot["events"][i-1]
                     and (not beat or beats.get(ordered_events[i-1]["id"]) != beat)):
                 target = _held_facing(ordered_events[i-1], who, script, visible, role_ids)
-                if target:
+                if target and (not listener or target == listener):
                     phrase += f" while still facing {subjects[target]}"
+            if mode != "offscreen" and not offscreen and not stage and listener != who and listener in visible:
+                speech = phrase[speech_start:].replace(" speaks", f" speaks to {subjects[listener]}", 1)
+                phrase = phrase[:speech_start] + speech
             if stage.get("scene_shift_en"):
                 shift = direction(stage["scene_shift_en"], eid).rstrip(".")
                 if prefix and shift.startswith(("The ", "A ", "An ")):

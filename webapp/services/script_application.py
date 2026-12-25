@@ -961,11 +961,38 @@ def application(name, title, request=None):
                     presets=application_media.available(), characters=library.list_characters(), environments=library.list_scenes())
 
 
+def _listeners(draft):
+    """Only project unambiguous, unchanged source dialogue onto this revision."""
+    from collections import defaultdict
+    script = draft["script"]
+    roles = {r["name"]:r["id"] for r in script["roles"]}
+    lines = draft.get("authoring", {}).get("intent", {}).get("lines", [])
+    targets, matches = defaultdict(list), defaultdict(list)
+    for line in lines:
+        key = (roles.get(line["speaker"]), line["text"])
+        targets[key].append(roles.get(line.get("listener")))
+    for shot in script["shots"]:
+        for e in shot["events"]:
+            if e["type"] == "dialogue" and e["id"] not in script.get("thought_staging", {}):
+                matches[e["character"], e["text"]].append(e["id"])
+    result = {}
+    for key, ids in matches.items():
+        receivers = targets.get(key, [])
+        if len(receivers) == len(ids) and len(set(receivers)) == 1 and receivers[0] not in (None, key[0]):
+            result.update(dict.fromkeys(ids, receivers[0]))
+    return result
+
+
 def handoff(draft):
     if draft["errors"]:
         raise ValueError("存在未解决的制作要求")
     bindings = []
     acts = [{k:v for k,v in act.items() if k != "needs_duration"} for act in draft["acts"]]
+    listeners = _listeners(draft)
+    for act in acts:
+        addressed = {k:listeners[k] for k in act["event_ids"] if k in listeners}
+        if addressed:
+            act["listeners"] = addressed
     for slot, item in zip(draft["slots"], draft["bindings"], strict=True):
         choice = draft["choices"].get(slot["slot_id"], {})
         layout = choice.get("stage")
@@ -987,6 +1014,8 @@ def handoff(draft):
                                      f"about {height} percent of frame height")
                     positions[layer["id"]] = position
                 act["blocking_en"] = positions
+                # Explicit layouts apply to their whole scope, including a shared scene.
+                act["position_overrides"] = [layer["id"] for layer in layers]
         if slot.get("scoped") and slot.get("scene_id"):
             for i in slot["acts"]:
                 ids = draft["acts"][i-1]["shot_ids"]

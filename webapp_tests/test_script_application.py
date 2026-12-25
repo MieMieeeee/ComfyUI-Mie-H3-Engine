@@ -562,6 +562,7 @@ def test_manual_stage_roundtrip_and_compiled_position(client, application):
     assert json.loads(saved["choices"][key]["stage"])["layers"]==layers
     doc=app.handoff(saved)
     assert "left" in doc["acts"][0]["blocking_en"][layers[0]["id"]]
+    assert set(doc["acts"][0]["position_overrides"]) == set(cast)
     assert "figures" not in next(b for b in doc["bindings"] if b["slot_id"]==key)
     assert compile_application(doc).plan["shots"][0]["references"]["pictures"]
     changed=save(client,application,saved,changes={"portrait:character_1":dict(mode="existing",ref=upload(client,"green"))})
@@ -1119,6 +1120,23 @@ def test_return_from_insert_compiles_source_and_preserves_story(client,applicati
     doc=app.handoff(current)
     result=compile_application(doc)
     shots=result.plan["shots"]
+    assert "Opening position:" in str(shots[0]["prompt"])
+    assert "Opening position:" not in str(shots[2]["prompt"])
+    from copy import deepcopy
+    # Adjacent video continuation must inherit the fantasy cast, not the returning cast.
+    adjacent = deepcopy(doc)
+    adjacent["acts"][2].pop("continue_from")
+    implicit_prompt = compile_application(adjacent).plan["shots"][2]["prompt"]
+    adjacent["acts"][2]["continue_from"] = "act_02"
+    assert implicit_prompt == compile_application(adjacent).plan["shots"][2]["prompt"]
+    assert "Opening position:" in str(implicit_prompt)
+    explicit = deepcopy(doc)
+    explicit["acts"][2]["position_overrides"] = ["character_1"]
+    assert str(compile_application(explicit).plan["shots"][2]["prompt"]).count("Opening position:") == 1
+    audio = deepcopy(doc)
+    audio["acts"][2].pop("continue_from")
+    audio["acts"][2].update(transition="audio_only")
+    assert "Opening position:" in str(compile_application(audio).plan["shots"][2]["prompt"])
     assert [s.get("continue_from") for s in shots]==[None,None,*[s["id"] for s in shots[:3]]]
     assert [s["audio_context_length"] for s in shots]==[0,0,0,0,39]
     assert [a.get("continue_from") for a in result.audit]==[None,None,"act_01","act_02","act_03"]
@@ -1618,6 +1636,11 @@ def test_submission_receipt_recovers_lost_comfy_response(client, application, mo
     # job even if it posts a fresh key before reloading the application.
     recovered = client.post(url, json=dict(request, request_id="c"*32)).get_json()
     assert recovered["job_id"] == "queued-1"
+    params = runner._jobs["queued-1"]["params"]
+    assert params["profile_gaps"] == state["profile_gaps"]
+    assert params["review_notes"] == state["review_notes"]
+    assert params["acceptance"]["plan_sha256"] == state["preflight"]["plan_sha256"]
+    assert all(item["status"]=="pending" for item in params["acceptance"]["items"])
     assert "pending_request_id" not in client.get(application).get_json()
     assert client.get(receipt).get_json()["job_id"] == "queued-1"
     assert client.post(url, json=request).get_json()["job_id"] == "queued-1"
@@ -1691,3 +1714,38 @@ def test_only_expired_dismissed_receipts_are_removed(client):
     ar.reconcile("sample","plan","b"*32,dismiss=True)
     assert not ar._receipt("a"*32).exists()
     assert ar._receipt("b"*32).exists() and ar._receipt("c"*32).exists()
+
+def test_film_requires_matching_complete_evidence():
+    from tools.film_acceptance import assess
+    frozen = dict(plan_sha256="hash", items=[dict(kind=k,text=k,status="pending")
+                                             for k in ("cast","listener")])
+    job = dict(job_id="first",status="success",params=dict(plan_sha256="hash",acceptance=frozen))
+    report = assess(job)
+    assert report["film"]=="pending"
+    report["items"][0].update(status="pass",evidence="第 1、3 幕同一人")
+    assert assess(job,report)["film"]=="pending"
+    report["items"][1].update(status="fail",evidence="结尾仍朝向柜台")
+    assert assess(job,report)["film"]=="fail"
+    with pytest.raises(ValueError):
+        assess(dict(job,job_id="rerun"),report)
+    report["items"][1].update(status="pass",evidence="")
+    with pytest.raises(ValueError):
+        assess(job,report)
+    report["items"][1]["evidence"]="已回头"
+    assert assess(job,report)["film"]=="pass"
+    assert assess(dict(job,status="failed"),report)["film"]=="pending"
+    assert assess(job)["film"]=="pending"
+
+def test_film_cli_rejects_stale_review_without_output(tmp_path, monkeypatch, capsys):
+    import sys
+    from tools.film_acceptance import main
+    jobs, review, output = (tmp_path / name for name in ("jobs.json", "review.json", "out.json"))
+    frozen = dict(plan_sha256="hash", items=[dict(kind="cast", text="cast", status="pending")])
+    job = dict(job_id="first", status="success", params=dict(plan_sha256="hash", acceptance=frozen))
+    jobs.write_text(json.dumps([job]), encoding="utf8")
+    review.write_text(json.dumps(dict(job_id="other")), encoding="utf8")
+    monkeypatch.setattr(sys, "argv", ["film", str(jobs), "first", "--review", str(review), "--out", str(output)])
+    with pytest.raises(SystemExit) as err:
+        main()
+    assert err.value.code == 2 and not output.exists()
+    assert "验收记录与任务不匹配" in capsys.readouterr().err

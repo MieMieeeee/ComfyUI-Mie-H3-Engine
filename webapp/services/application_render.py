@@ -12,6 +12,42 @@ from tela_production import compile_application, validate_for_segments
 from tela_production.preflight import WEB_SEED, assess
 
 
+def _acceptance(draft, document, report):
+    """Freeze the checks for this take, independently of render success."""
+    items = []
+
+    def add(kind, text):
+        items.append(dict(kind=kind, text=text, status="pending"))
+
+    add("cast", "人物外貌、身份与台词中的称谓一致，跨幕没有换人。")
+    add("speech", "逐句核对台词、口型、音色和发言人。")
+    add("acting", "关键动作、视线和对白对象符合剧情。")
+    names = {r["id"]:r["name"] for r in document["script"]["roles"]}
+    descriptions = {}
+    for row in draft.get("identities", []):
+        if row.get("source") == "script" and row.get("identity_en"):
+            descriptions.setdefault(row["identity_en"].strip(" .").casefold(), set()).add(names[row["role_id"]])
+    for group in descriptions.values():
+        if len(group) > 1:
+            add("cast", "、".join(sorted(group)) + "使用同一外貌描述，检查人物是否混淆。")
+    speakers = {e["id"]:names[e["character"]] for s in document["script"]["shots"]
+                for e in s["events"] if e["type"] == "dialogue"}
+    for i, act in enumerate(document["acts"], 1):
+        for j, eid in enumerate(act["event_ids"], 1):
+            target = act.get("listeners", {}).get(eid)
+            if target:
+                add("listener", f"第 {i} 幕第 {j} 条，{speakers[eid]}对{names[target]}说。")
+    for gap in draft.get("profile_gaps", []):
+        acts = "、".join(map(str, gap["acts"]))
+        field = "声线" if gap["kind"] == "voice" else "外貌"
+        add("profile", f"第 {acts} 幕，{gap['name']}未指定{field}，核对实际表现。")
+    for text in draft.get("review_notes", []):
+        add("review", text)
+    for check in report.get("checks", []):
+        add("preflight", f"第 {check['act']} 幕，{check['message']}")
+    return dict(plan_sha256=report["plan_sha256"], items=items)
+
+
 def graph_for(document, name, info, seed=WEB_SEED, *, quality="preview", take_id=None, accepted_review=None):
     if not info:
         raise ValueError("未连接 ComfyUI。请启动服务并检查工作台连接地址。")
@@ -257,6 +293,9 @@ def submit(name, title, data):
                                   preview_job=data.get("preview_job"), input_hash=draft["input_hash"], application_title=title,
                                   plan_sha256=report["plan_sha256"], preflight=report,
                                   accepted_review=report["review_id"],
+                                  profile_gaps=draft.get("profile_gaps", []),
+                                  review_notes=draft.get("review_notes", []),
+                                  acceptance=_acceptance(draft, document, report),
                                   image_reviews=draft.get("image_reviews", {}),
                                   application_revision=draft["revision"],backend="segment-v1"))
         history.claim_attempt(name, attempt)

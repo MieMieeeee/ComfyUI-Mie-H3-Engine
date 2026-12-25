@@ -90,6 +90,7 @@ def test_camera_and_voice_do_not_delegate_segmentation(monkeypatch):
             assert note in str(data) and "asset_header" not in data
             return json.dumps(dict(visible_state="An underwater reef.", setting="",
                 directions={"event_002":"Character 1 blinks."}, voices={"character_1":"deep voice"},
+                casting_defaults=dict(character_1=dict(appearance="大鱼",appearance_en="a large fish")),
                 cuts=[dict(event=2,framing="close_up")], shots=[]))
     monkeypatch.setattr(autodraft, "_connector", Model)
     result = autodraft.storyboard_script([dict(name="大鱼",voice="低沉")],
@@ -118,7 +119,8 @@ def test_recommended_board_only_requests_visual_fields(client, monkeypatch):
             assert "asset_header" not in data and "locked_events" not in data
             return json.dumps(dict(visible_state="A table.", setting="Character 1 on the left.",
                                    directions={"event_001":"Character 1 looks up.", "event_002":"Extra speech."},
-                                   shots=[], events=[], casting_defaults=None))
+                                   shots=[], events=[], casting_defaults=dict(character_1=dict(
+                                       appearance="成人",appearance_en="adult",voice="低音",voice_en="low voice"))))
 
     monkeypatch.setattr(autodraft, "_connector", Model)
     response = client.post("/api/scripts/auto", json=dict(mode="outline",outline=draft))
@@ -137,7 +139,7 @@ def test_recommended_board_logs_json_retry_as_second_attempt(client, monkeypatch
     draft = dict(roles=[dict(name="甲")], events=[line], setting="室内", language="zh",
                  intent=material.merge(dict(lines=[]), ["打招呼"]),
                  scenes=[dict(name="家", en="Living room", blocking={"甲":"左侧"}, blocking_en={"甲":"left"})])
-    replies = iter(["{", json.dumps(dict(visible_state="A table.", setting="Character 1 on the left."))])
+    replies = iter(["{", json.dumps(dict(visible_state="A table.", setting="Character 1 on the left.")), "{}"])
 
     class Model:
         def invoke(self, *args, **options):
@@ -157,6 +159,7 @@ def test_local_revision_retains_cast_and_pauses_with_two_calls(client, monkeypat
                  setting="海底", intent=material.merge({"lines":[]},["一条小鱼"]),
                  events=[dict(actor="小鱼",type="dialogue",text="哦，酱，我造了！")],
                  event_beats={"event_001":"b1"}, beat_pauses={"b1":1.5}, slow_events=["event_001"])
+    prior["intent"]["identity_cues"] = {"小鱼":"自述是幼鱼"}
     cue = "小鱼听完之后摆摆尾巴"
     movement = dict(actor="小鱼", type="action", text="摆摆尾巴")
     turns = [dict(role="user",content="一条小鱼"),dict(role="assistant",content="好的",outline=prior),
@@ -180,6 +183,7 @@ def test_local_revision_retains_cast_and_pauses_with_two_calls(client, monkeypat
     assert draft["beat_pauses"] == prior["beat_pauses"]
     assert draft["slow_events"] == prior["slow_events"]
     assert "reuse_cast" not in draft["intent"]
+    assert draft["intent"]["identity_cues"] == prior["intent"]["identity_cues"]
     assert next(steps, None) is None
 
 
@@ -207,3 +211,67 @@ def test_reuse_scene_copies_the_set_but_not_the_previous_reaction():
     assert result[9]["during"] == after["during"]
     assert "performance" not in result[9]["staging"]
     assert result[6]["staging"]["performance"] == source["performance"]
+
+def test_cast_repair_and_listener_survive_pie_submission(client, monkeypatch):
+    from webapp.services import autodraft, script_application as app
+    from tela_production import compile_application
+    roles = ["排队顾客", "插队大姐", "服务员"]
+    lines = [dict(speaker=roles[i],listener=roles[j],text=t) for i,j,t in [
+        (2,1,"不好意思 是这位女士先来的 请您排队"), (0,1,"听见没有还有这么多急什么")]]
+    intent = material.merge(dict(lines=lines,viewpoint="排队顾客自述",
+                                 identity_cues={"排队顾客":"服务员称其为这位女士"}),[l["text"] for l in lines])
+    draft = dict(roles=[dict(name=r) for r in roles], setting="柜台", language="zh", intent=intent,
+                 scenes=[dict(name="柜台",en="Bakery",blocking=dict.fromkeys(roles,"柜台前"),
+                              blocking_en=dict.fromkeys(roles,"at counter"))],
+                 events=[dict(actor=l["speaker"],type="dialogue",text=l["text"]) for l in lines])
+    calls = []
+    class Model:
+        def invoke(self, messages, **options):
+            data = json.loads(messages[1]["content"])
+            calls.append(data)
+            if len(calls)==2:
+                return json.dumps(dict(character_1=dict(voice="清亮女声",voice_en="clear female voice")))
+            return json.dumps(dict(visible_state="A counter.",setting="Bakery.",casting_defaults={
+                "character_1":dict(appearance="女顾客",appearance_en="A female customer"),
+                "character_2":dict(appearance="大姐",appearance_en="A middle-aged woman"),
+                "character_3":dict(appearance="店员",appearance_en="A clerk",voice="低音",voice_en="low voice")}))
+    monkeypatch.setattr(autodraft,"_connector",Model)
+    response=client.post("/api/scripts/auto",json=dict(mode="outline",outline=draft))
+    assert response.status_code==200,response.json
+    assert len(calls)==2
+    assert calls[0]["cast_context"]["viewpoint"]=="排队顾客自述"
+    assert calls[0]["cast_context"]["identity_cues"]=={"排队顾客":"服务员称其为这位女士"}
+    assert calls[0]["cast_context"]["lines"][-1]["listener"]=="插队大姐"
+    assert list(calls[1]["required"])==["character_1"]
+    board=response.json["json"]
+    assert board["execution"]["voices"]["character_1"]=="clear female voice"
+    board["name"]="pie-listener"
+    saved=client.post("/api/scripts",json=dict(json=board,authoring=dict(intent=intent),on_exists="create"))
+    assert saved.status_code in (200,201),saved.json
+    plan=client.get("/api/script-applications/pie-listener").json
+    assert plan["authoring"]["intent"]["identity_cues"]==intent["identity_cues"]
+    doc=app.handoff(plan)
+    assert doc["acts"][0]["listeners"]["event_002"]=="character_2"
+    assert "speaks to Character 2" in str(compile_application(doc).plan["shots"][0]["prompt"])
+    plan["authoring"]["intent"]["lines"][-1]["text"]="已经修改"
+    assert "event_002" not in app.handoff(plan)["acts"][0].get("listeners",{})
+
+def test_listener_never_guessed_for_ambiguous_replies():
+    from webapp.services.script_application import _listeners
+    roles = [dict(id=f"character_{i}", name=name) for i, name in enumerate("甲乙丙", 1)]
+    events = [dict(id=str(i), character="character_1", type="dialogue", text="好") for i in range(2)]
+    lines = [dict(speaker="甲", listener=name, text="好") for name in "乙丙"]
+    draft = dict(script=dict(roles=roles,shots=[dict(events=events)]),authoring=dict(intent=dict(lines=lines)))
+    assert _listeners(draft) == {}
+    lines[1]["listener"] = "乙"
+    assert _listeners(draft) == {"0":"character_2","1":"character_2"}
+    draft["script"]["thought_staging"] = {"0":{"mode":"fantasy"}}
+    assert _listeners(draft) == {}
+    assert material.checked(dict(directives=[],lines=[dict(lines[0],id="l1",listener="乙（我）")]))["lines"][0]["listener"]=="乙"
+
+def test_cast_context_limits_duplicate_text_only():
+    from webapp.services.autodraft import _cast_context
+    line = dict(speaker="甲",listener="乙",text="很长的对白"*100)
+    brief = _cast_context(dict(lines=[line]))["lines"][0]
+    assert brief["listener"] == "乙" and len(brief["text"]) <= 80
+    assert len(line["text"]) == 500

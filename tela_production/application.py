@@ -239,7 +239,7 @@ def _cast(act, events, roles, script):
             raise ValueError(f"{label}.{eid}: invalid event type")
     if present - speakers.keys() != set(act["silent"]) or set(offscreen.values()) != set(act["offscreen_speakers"]):
         raise ValueError(f"{label}: silent/offscreen_speakers disagree with dialogue events")
-    return vocal_order(events, script), entering, visible_at_line
+    return vocal_order(events, script), entering, visible_at_line, visible
 
 
 def timing_for_act(act, first):
@@ -340,6 +340,7 @@ def compile_application(application: dict, *, base_seed: int = 0) -> Production:
     places = {event["id"]: place for _, event, place, _, _ in event_places(script)}
     plan = {"shots": []}
     audit = []
+    ending_cast = {}
     for i, (label, act) in enumerate(acts.items()):
         ids = act.get("shot_ids")
         if not isinstance(ids, list) or not ids or ids != remaining[:len(ids)]:
@@ -360,7 +361,7 @@ def compile_application(application: dict, *, base_seed: int = 0) -> Production:
                              or location["name"] != scene["name"]):
                 raise ValueError(f"{label}.{eid}: event location {location['name']!r} "
                                  f"disagrees with scene {scene['id']!r}")
-        speakers, entering, visible_at_line = _cast(act, events, roles, script)
+        speakers, entering, visible_at_line, ending = _cast(act, events, roles, script)
         refs, portraits, voices, scenery = _selection(act, slots, speakers)
         timing = timing_for_act(act, i == 0)
         if "continue_from" in act:
@@ -368,12 +369,17 @@ def compile_application(application: dict, *, base_seed: int = 0) -> Production:
             if source not in list(acts)[:i]:
                 raise ValueError(f"{label}.continue_from: expected an earlier act")
             timing["continue_from"] = acts[source]["shot_ids"][0]
+        inherited = set()
+        if timing.get("continuation_mode") in ("video_only", "audio_video"):
+            parent = act.get("continue_from") or next(reversed(ending_cast))
+            inherited = ending_cast[parent].difference(act.get("position_overrides", []))
+        ending_cast[label] = ending
         notes = []
         cards, scene = _profiles(application.get("bindings", []), act, scene, refs, portraits, voices, scenery, script)
         prompt, lines = compile_prompt(script, act, scene, sources, portraits, voices,
                                        scenery, bool(refs["videos"]), timing["context_length"],
                                        entering, visible_at_line, cards=cards, notes=notes,
-                                       multi_scene=len(scenes) > 1)
+                                       multi_scene=len(scenes) > 1, inherited=inherited)
         plan["shots"].append(dict(id=ids[0], prompt=prompt, seed=act.get("seed", base_seed+i),
                                   references=refs, **timing))
         locks = {}

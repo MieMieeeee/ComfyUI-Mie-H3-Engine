@@ -20,10 +20,11 @@ _IMAGE_TEXT = """只识读这张素材图，不写剧本。
 
 
 _CAST = """按素材理解和作者要求确定人物和现实场景，暂不写事件。只交 JSON
-{"roles":[{"name":"固定称呼","presence":"on_screen","initially_visible":true}],"setting":"开场现实地点","language":"zh","relationships":"谁回应谁、起因与结果","scenes":[{"name":"地点名","en":"English setting","blocking":{"固定称呼":"开场位置和朝向"},"blocking_en":{"固定称呼":"opening position"}}]}
+{"roles":[{"name":"固定称呼","presence":"on_screen","initially_visible":true}],"setting":"开场现实地点","language":"zh","identity_cues":{"固定称呼":"从哪句称谓或自述确定的身份、性别、年龄或物种"},"relationships":"谁回应谁、起因与结果","scenes":[{"name":"地点名","en":"English setting","blocking":{"固定称呼":"开场位置和朝向"},"blocking_en":{"固定称呼":"opening position"}}]}
+先分清第一人称是谁，第三方称谓指谁（可能既非说话人也非听者）。identity_cues 只写有明确依据的特征，不能按职业猜。
 按出场顺序列出发声者和可见人物，包括沉默者。用素材理解 lines 的固定身份，代词改称呼。至少一名 on_screen。画外人或旁白为 off_screen。仅被提及的人物道具不出场，不能把回忆、打算或结局提前画进场景。语言随素材用 zh 或 en。
 只声明现实地点，按首次出现排序，回切复用。幻想布景属于心声，不列入现实地点。en 限120个 ASCII 字符，只写环境和作者指定的画面条件，不写人物职业、造型。各场时间、光照、必要道具分别交代。关键操作须有清晰可达的目标。
-blocking 与 blocking_en 键完全相同，按人物名列开场已在场者的位置、朝向和空间关系，晚到和画外者省略。首次站位不包含后续移动，英文引用他人用 Character N。initially_visible 与第一场名单一致。"""
+blocking 与 blocking_en 键完全相同，按人物名列开场已在场者的位置、朝向和空间关系，晚到和画外者省略。开场取第一项动作发生前的位置，不能写成移动后的落点，英文引用他人用 Character N。initially_visible 与第一场名单一致。"""
 
 _CAST_EDIT = """沿用未变的人物顺序、地点名和站位。改名用 was。按改稿重核开场名单。speech_mode_changes 只列明确从现场对白改为心声的旧事件编号，否则为空数组。"""
 _CAST_SPLIT = """异地同时入画时用一个分屏场景，name 含分屏，en 写 split-screen 和两侧环境，站位标明左右。只在作者指定时机切入，切换画面不算进出场。"""
@@ -47,7 +48,7 @@ _JOINT_ACTION = """一条动作代表同一时刻的表演。多人共同做一�
 _EVENTS = """按人物表和事件发生顺序编排剧情。返回 JSON {"events":[{"actor":"人物确切称呼","type":"action","text":"动作谓语"}]}。
 action 只写可见动作。""" + _JOINT_ACTION + """
 dialogue 的 text 只放本人原话，去掉叙述标签和外层引号。问答直接说出，不转述成动作。明确指定的沉默、手势或转述优先。只有点子时可补成完整故事。已经给出的事实、因果、说话人、数量、关键原话与揭示顺序都要保留。
-thought 表达可念的内心话。想做不等于已经做过，不把心声演成当众宣布。幻想画面另行设计，无需添加转场动作。情绪用可见的反应表达。避免重复表演，保留关键回应对象和转折。
+thought 表达可念的内心话。想做不等于已经做过，不把心声演成当众宣布。幻想画面另行设计，无需添加转场动作。情绪用可见的反应表达。保留发言对象和转折。先前已转向听者时保持朝向，不再重复转身或添加分散指向的手势。
 先做后说或说完才做分开写。本人边说边做只在 dialogue 或 thought 内写一次。例 {"actor":"甲","type":"dialogue","text":"明白。","delivery":{"text":"轻声","en":"softly"},"during":{"text":"转向乙","en":"turning toward <Character 2>"}}。
 delivery 仅可听到的语气，during 仅同步动作。均可省略，画外声不用 during。提供时必须有 text 和 en，en 是简短英文无主语短语，不含中文、引号、台词。只允许 during.en 用 <Character N> 指明对象，不用职业、性别代称。
 真实进入或离开画面才用 enter、exit，遵循场景初始名单，换景不补走路。只按先后和同时关系写，不估时。语言跟随素材。"""
@@ -1224,7 +1225,8 @@ def write(connector, turns, image=None, *, arrange_beats=False):
             raise ValueError("speech_mode_changes 必须是数组。")
         allowed = {i for i in allowed if type(i) is int and i in context.get("上一稿现场对白", {}) and i not in insertions}
         _check_split(reading, data.get("scenes"))
-        return roles, origins, setting, language, relationships, allowed, data.get("scenes"), data.get("direction")
+        cues = data.get("identity_cues", {})
+        return roles, origins, setting, language, relationships, allowed, data.get("scenes"), data.get("direction"), cues
 
     cast_prompt = _cast_prompt(reading, previous)
     if direct:
@@ -1232,11 +1234,14 @@ def write(connector, turns, image=None, *, arrange_beats=False):
     if (result.get("reuse_cast") and previous.get("scenes") and not source
             and {r["speaker"] for r in reading["lines"]} <= {r["name"] for r in previous["roles"]}
             and reading["narrator_scenes"] == previous.get("intent", {}).get("narrator_scenes")):
-        cast = read_cast(previous)
+        cast = read_cast(dict(previous, identity_cues=previous.get("intent", {}).get("identity_cues", {})))
         story_trace.record("cast", "reused")
     else:
         cast = _ask(connector, cast_prompt, json.dumps(context, ensure_ascii=False), read_cast, stage="cast")
-    roles, origins, setting, language, relationships, mode_changes, proposed, suggestion = cast
+    roles, origins, setting, language, relationships, mode_changes, proposed, suggestion, cues = cast
+    if isinstance(cues, dict) and cues:
+        reading = dict(reading, identity_cues={r["name"]: cues[r["name"]] for r in roles
+                       if isinstance(cues.get(r["name"]), str) and 0 < len(cues[r["name"]]) <= 200})
     if direct and suggestion is not None:
         try:
             design = acting.checked_design(suggestion)

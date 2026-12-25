@@ -281,7 +281,7 @@ def _authoring(data, board):
     result = {}
     if data.get("intent"):
         intent = material.checked(data["intent"])
-        result["intent"] = {k:intent[k] for k in ("lines","directives","version","kept_reviews") if k in intent}
+        result["intent"] = {k:intent[k] for k in ("lines","directives","version","kept_reviews","viewpoint","identity_cues") if k in intent}
     speech = {e["id"] for s in board["shots"] for e in s["events"] if e["type"] == "dialogue"}
     slow = data.get("slow_events", [])
     if not isinstance(slow,list) or any(not isinstance(e,str) or e not in speech for e in slow):
