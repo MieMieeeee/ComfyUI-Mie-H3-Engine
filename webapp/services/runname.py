@@ -41,17 +41,21 @@ def safe_run_name(value: str) -> str:
 def base_run_name(script_name: str) -> str:
     """The technical name a script's first run gets."""
     from_script = safe_run_name(script_name)
-    if from_script:
-        return ("sb_web_" + from_script)[:96].strip("._-") or "sb_web"
-    digest = hashlib.sha1(str(script_name or "").encode("utf-8")).hexdigest()[:8]
-    return "sb_web_" + digest
+    original = str(script_name or "")
+    # Keep room for the version suffix. A date or episode number can be
+    # the only ASCII left after cleaning many unrelated titles.
+    if from_script and from_script == original and len(from_script) <= 76:
+        return "sb_web_" + from_script
+    digest = hashlib.sha1(original.encode("utf-8")).hexdigest()[:8]
+    stem = from_script[:67].rstrip("._-")
+    return "sb_web_" + (stem + "_" if stem else "") + digest
 
 
 def effective_run_name(requested: str, script_name: str, attempt: int = 0) -> str:
     """The run name the web app will actually submit.
 
     A typed name wins (cleaned); otherwise the name is derived from the
-    script, and a script whose name is entirely non-ASCII gets a digest
+    script, and a script whose name loses information gets a digest
     so its run is still unique.
 
     ``attempt`` is the version number of this generation. From the

@@ -198,3 +198,38 @@ def test_late_history_recovers_take_after_restart(clean_jobs, monkeypatch):
     job = runner.job("job-1")
     assert job["status"] == "success" and not job.get("missing_since")
     assert runner._load_jobs()["job-1"]["params"]["first_take"] == "take-id"
+
+
+def test_segment_delivery_follows_the_prompt_across_restart(clean_jobs, monkeypatch):
+    folder = "h3_chains/sb_web_1225_v1/final/"
+    files = [dict(relpath=folder + name, role="deliverable", kind="video", name=name)
+             for name in ("preview_00001_.mp4", "preview_00002_.mp4")]
+    monkeypatch.setattr(runner.comfy, "collect_artifacts", lambda *args: list(files))
+    output = {"filename": files[1]["name"], "subfolder": folder[:-1].replace("/", "\\"), "type": "output"}
+    entry = {"status": {"status_str": "success", "completed": True},
+             "outputs": {"91": {"images": [output]}}}
+    monkeypatch.setattr(runner.comfy, "history", lambda job_id: entry)
+    rec = _record(run_name="sb_web_1225_v1", params={"backend": "segment-v1", "quality": "preview"})
+    runner._remember(rec)
+    assert runner.job(rec["job_id"])["deliverable"] == files[1]
+    runner._jobs.clear()
+    runner._jobs.update(runner._load_jobs())
+    monkeypatch.setattr(runner.comfy, "history", lambda job_id: pytest.fail("read cached output"))
+    assert runner.job(rec["job_id"])["deliverable"] == files[1]
+    files.pop()
+    assert runner.job(rec["job_id"])["deliverable"] is None
+
+
+def test_legacy_segment_collision_requires_exact_history(clean_jobs, monkeypatch):
+    folder = "h3_chains/sb_web_1225_v1/final"
+    films = [dict(relpath=f"{folder}/{name}.mp4", role="deliverable", kind="video")
+             for name in ("preview_00001_", "preview_00002_")]
+    rec = _record(run_name="sb_web_1225_v1", status="success", params={"backend": "segment-v1"})
+    runner._remember(rec)
+    monkeypatch.setattr(runner.comfy, "collect_artifacts", lambda *args: list(films))
+    monkeypatch.setattr(runner.comfy, "history", lambda job_id: {})
+    assert runner.job(rec["job_id"])["deliverable"] is None
+    output = {"type": "output", "filename": "preview_00002_.mp4", "subfolder": folder}
+    monkeypatch.setattr(runner.comfy, "history", lambda job_id: {"outputs": {"91": {"images": [output]}}})
+    assert runner.job(rec["job_id"])["deliverable"] == films[1]
+    assert runner._load_jobs()[rec["job_id"]]["video_output"] == films[1]["relpath"]

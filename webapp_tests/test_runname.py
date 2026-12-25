@@ -47,8 +47,18 @@ def test_the_same_script_always_gets_the_same_run():
 def test_the_ascii_part_of_a_mixed_name_is_kept():
     # The engine's rule: every run of illegal characters becomes ONE
     # underscore, so "Claude的千层套路001-系列版" keeps "Claude" and "001".
-    assert runname.effective_run_name("", "Claude的千层套路001-系列版") == \
-        "sb_web_Claude_001"
+    assert runname.effective_run_name("", "Claude的千层套路001-系列版").startswith(
+        "sb_web_Claude_001_")
+
+
+def test_mixed_titles_and_truncated_titles_keep_distinct_version_folders():
+    for a, b in (("大鱼小鱼回归1225", "怕你听不懂回归1225"),
+                 ("a" * 110 + "A", "a" * 110 + "B")):
+        left, right = (runname.effective_run_name("", name, 1) for name in (a, b))
+        assert left != right
+        for name in (left, right):
+            assert name.endswith("_v1")
+            assert_acceptable(name)
 
 
 def test_a_typed_name_wins():

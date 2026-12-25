@@ -96,7 +96,7 @@ _JOB_RECORD_KEYS = (
     "continued", "submitted_at",
     "status", "error", "nodes", "role_assets", "asset_hashes",
     "script_hash", "params", "snapshot_dir", "scene_asset", "scene_hash",
-    "review_opt_in", "assembly", "missing_since",
+    "review_opt_in", "assembly", "missing_since", "video_output",
 )
 
 #: Serializes the "read the table, write the document" round, so two
@@ -218,7 +218,10 @@ def _remember(record: dict) -> bool:
         if previous and previous.get("status") == "success" and record.get("status") != "success":
             record.update(previous)
             return False
+        if previous and previous.get("video_output"):
+            record.setdefault("video_output", previous["video_output"])
         changed = (previous is None
+                   or previous.get("video_output") != record.get("video_output")
                    or previous.get("missing_since") != record.get("missing_since")
                    or previous.get("status") != record.get("status")
                    or previous.get("error") != record.get("error"))
@@ -956,10 +959,24 @@ def _apply_status(record: dict, queued: tuple = None) -> dict:
                 p if isinstance(p, str) else str(p) for p in pieces)
     record["texts"] = texts
     params = record.get("params") or {}
+    if params.get("backend") == "segment-v1" and record["status"] == "success":
+        _pin_video(record, outputs)
     if params.get("backend") == "segment-v1" and params.get("quality") == "preview" and texts.get("53"):
         # Persist the one preview token in the slim job record, not all ComfyUI output text.
         record["params"] = dict(params, first_take=texts["53"])
     return outputs
+
+
+def _pin_video(record, outputs):
+    """The segment graph's SaveVideo output identifies this exact attempt."""
+    for item in (outputs.get("91") or {}).get("images") or []:
+        name = item.get("filename") or ""
+        folder = (item.get("subfolder") or "").replace("\\", "/").strip("/")
+        if (item.get("type") == "output" and name.lower().endswith(".mp4")
+                and folder == f"h3_chains/{record['run_name']}/final"
+                and "/" not in name and "\\" not in name):
+            record["video_output"] = folder + "/" + name
+            return
 
 
 def _attach_artifacts(record: dict, outputs: dict = None,
@@ -975,6 +992,21 @@ def _attach_artifacts(record: dict, outputs: dict = None,
     # this run its files (one pass instead of one walk per run).
     artifacts = (list(prepared) if prepared is not None
                  else comfy.collect_artifacts(run_name, index))
+    if (record.get("params") or {}).get("backend") == "segment-v1":
+        # Old versions could share a folder across titles. Resolve ambiguous
+        # records only on a direct lookup, never scan ComfyUI for each list row.
+        films = [a for a in artifacts if a.get("role") == "deliverable"]
+        if (len(films) > 1 and not record.get("video_output") and outputs is not None
+                and record.get("status") == "success"):
+            try:
+                _pin_video(record, (comfy.history(record["job_id"]) or {}).get("outputs") or {})
+            except comfy.ComfyUnavailable:
+                pass
+        target = record.get("video_output")
+        if target or len(films) > 1 or record.get("status") != "success":
+            artifacts = [a for a in artifacts if a.get("role") != "deliverable"
+                         or a.get("relpath") == target]
+        outputs = None
     for node_out in (outputs or {}).values():
         if node_out.get("images"):
             artifacts = artifacts + [
