@@ -2190,6 +2190,39 @@ def test_application_image_edit_preserves_voice_and_reopens(page):
     assert not errors
 
 
+def test_application_return_after_insert(page):
+    errors=[]
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    page.set_default_timeout(7000)
+    asset=json.loads((PLUGIN_ROOT/"webapp/examples/red_bean.application.json").read_text("utf8"))["script"]
+    asset["name"]="回到上一场景"
+    assert page.request.post(BASE+"/api/scripts",data={"json":asset}).ok
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]))
+    button(page,"接第 1 幕的画面").click()
+    button(page,"接第 3 幕的画面").click()
+    button(page,"展开全部设置").click()
+    assert "第 1、3、5 幕" in page.locator(".ap-continuity").inner_text()
+    button(page,"第 2 幕").click()
+    assert "仅第 2 幕" in page.locator(".ap-continuity").inner_text()
+    button(page,"第 3 幕 · 画面续接 · 接第 1 幕").click()
+    source=page.get_by_label("续接来源")
+    assert source.input_value()=="act_01"
+    page.get_by_label("连接方式").select_option("audio_video")
+    assert source.input_value()=="act_01"
+    source.select_option("act_02")
+    assert page.get_by_role("button",name="第 3 幕 · 音画续接",exact=True).get_attribute("aria-pressed")=="true"
+    source.select_option("act_01")
+    with page.expect_response("**/api/script-applications/**") as response:
+        button(page,"保存方案").click()
+    assert response.value.json()["cuts"]["act_03"]==dict(transition="audio_video",continue_from="act_01",context_length=39)
+    page.reload(wait_until="networkidle")
+    button(page,"展开全部设置").click()
+    button(page,"第 3 幕 · 音画续接 · 接第 1 幕").click()
+    assert source.input_value()=="act_01"
+    page.get_by_label("连接方式").select_option("hard_cut")
+    assert not source.is_visible() and not errors
+
+
 def test_application_cuts_retake_and_refine_saved_preview(page):
     errors, sent = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -2221,7 +2254,7 @@ def test_application_cuts_retake_and_refine_saved_preview(page):
     button(page,"恢复剧本建议").click()
     assert page.get_by_label("连接方式").input_value()=="hard_cut"
     page.get_by_label("连接方式").select_option("audio_only")
-    button(page,"第 3 幕").click()
+    page.get_by_role("button",name="第 3 幕",exact=True).click()
     page.get_by_label("连接方式").select_option("audio_video")
     page.locator(".ap-continuity summary").click()
     correction = page.get_by_label("画面色调与纹理校正")

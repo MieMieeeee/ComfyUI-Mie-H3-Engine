@@ -7,7 +7,9 @@ def runs(items):
     run = []
     for item in items:
         shot = item["record"]["shot"]
-        if run and (not video_history(shot) or shot.get("video_blend_frames", 0)):
+        # A return shot contains its own lead-in from an earlier source. Decode
+        # that prefix for continuity, then trim it without touching the insert.
+        if run and ("continue_from" in shot or not video_history(shot) or shot.get("video_blend_frames", 0)):
             yield run
             run = []
         run.append(item)

@@ -14,6 +14,24 @@ def video_history(shot):
     return 0 if shot.get("continuation_mode") == "audio_only" else shot["context_length"]
 
 
+def parent_index(shots, i):
+    """History defaults to the playback predecessor. Explicit edges point backwards."""
+    shot = shots[i]
+    if "continue_from" not in shot:
+        return i - 1
+    source = shot["continue_from"]
+    for j in range(i):
+        if shots[j]["id"] == source:
+            return j
+    raise ValueError(f"{shot['id']}.continue_from: expected an earlier shot")
+
+
+def anchor_index(shots, i):
+    while i > 0 and video_history(shots[i]):
+        i = parent_index(shots, i)
+    return i
+
+
 TAG = re.compile(r"<(Picture|Audio|Video|Subject)\s+([+-]?\d+)\s*>|\(S(\d+)\)", re.I)
 
 
@@ -99,8 +117,6 @@ def validate_plan(plan, *, capabilities=None):
         raise ValueError("Tela requires 1..100 shots")
     prefix = _text(plan["prompt_prefix"], "prompt_prefix") if "prompt_prefix" in plan else ""
     seen = set()
-    previous = 0
-    anchor_length = 0
     for i, shot in enumerate(shots):
         if not isinstance(shot, dict):
             raise ValueError(f"shots[{i}] must be an object")
@@ -117,6 +133,15 @@ def validate_plan(plan, *, capabilities=None):
         length, context, audio = shot["length"], shot["context_length"], shot["audio_context_length"]
         if not 5 <= length <= 3592 or length % 17 != 5:
             raise ValueError(f"{scene}.length: {length} must be 5 + 17k, at most 3592")
+        previous = 0
+        if "continue_from" in shot:
+            if not video_history(shot) or shot["video_blend_frames"]:
+                raise ValueError(f"{scene}.continue_from: expected picture history without crossfade")
+            if capabilities is not None and "continue_from" not in capabilities:
+                raise ValueError("当前渲染入口不支持跨幕续接")
+        if context and i:
+            parent = shots[parent_index(shots, i)]
+            previous = parent["length"] - parent["context_length"]
         if context and (context >= length or context > min(previous, 243) or context % 17 != 5):
             raise ValueError(f"{scene}.context_length: invalid previous tail {context}")
         if shot["video_blend_frames"] > video_history(shot):
@@ -141,11 +166,8 @@ def validate_plan(plan, *, capabilities=None):
                 or type(strength) not in (float, int) or not 0 <= strength <= 1
                 or ("anchor_strength" in shot and drift not in ("anchor", "dynamic_anchor"))):
             raise ValueError(f"{scene}: invalid drift control or anchor strength")
-        if not video_history(shot):
-            anchor_length = length
-        elif "anchor" in drift and context >= anchor_length:
+        if "anchor" in drift and context >= shots[anchor_index(shots, i)]["length"]:
             raise ValueError(f"{scene}: overlap must be shorter than the anchor shot")
-        previous = length - context
         if "frame_locks" in shot:
             locks = shot["frame_locks"]
             if ("references" not in shot or not isinstance(locks, dict) or not locks

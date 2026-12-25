@@ -34,7 +34,7 @@ python -m tela_production webapp/examples/red_bean.application.json --seed 19261
 }
 ```
 
-重新提交整份一采图。保留前四幕，重采第五幕，发布新版本。涉及画面续接时，缓存依赖会沿续接段传递，遇到硬切停止。替换全局声样会影响所有实际使用该声样的幕。参考语音按发言顺序分配，原始 PCM 在二采时逐样本复用，建议在一采阶段听检额外语气声。
+重新提交整份一采图。保留前四幕，重采第五幕，发布新版本。涉及续接时，缓存依赖沿选定来源传递，可跨过独立插入幕。替换全局声样会影响所有实际使用该声样的幕。参考语音按发言顺序分配，原始 PCM 在二采时逐样本复用，建议在一采阶段听检额外语气声。
 
 ## 网页制作和连接方式
 
@@ -45,13 +45,17 @@ python -m tela_production webapp/examples/red_bean.application.json --seed 19261
 | 应用方案 transition | 默认重叠 | 一采 | 二采与解码 |
 |---|---:|---|---|
 | start / hard_cut | 0 | 无历史 | 独立 |
-| video_only | 22 | 继承画面 | 接上一幕二采画面，连续解码 |
+| video_only | 22 | 继承画面 | 接来源幕二采画面 |
 | audio_only | 39 | 继承声音 | 不传 previous，独立解码并裁掉引导帧 |
-| audio_video | 39 | 继承画面和声音 | 接上一幕二采画面，连续解码 |
+| audio_video | 39 | 继承画面和声音 | 接来源幕二采画面 |
 
-旧方案的 continue_video 仍可读取。Production JSON 的 continuation_mode 对应后三种枚举。context_length 是时间轴裁掉的公共前缀，只扣一次。audio_context_length 是声音历史长度。audio_only 的画面历史为零，其余方式的画面历史等于 context_length。重叠可选 5、22、39 等，按 17 帧增加，最多 243 帧，不超过前一幕实际交付长度。所有二采均复用各自的一采原声。仅音频续接含多个声样时需使用已修复该问题的 Tela 版本。
+旧方案的 continue_video 仍可读取。Production JSON 的 continuation_mode 对应后三种枚举。context_length 是时间轴裁掉的公共前缀，只扣一次。audio_context_length 是声音历史长度。audio_only 的画面历史为零，其余方式的画面历史等于 context_length。重叠可选 5、22、39 等，按 17 帧增加，最多 243 帧，不超过来源幕实际交付长度。所有二采均复用各自的一采原声。仅音频续接含多个声样时需使用已修复该问题的 Tela 版本。
 
-漂移控制默认关闭。anchor 以本组连续画面的首幕为基准，默认强度 0.25。硬切或仅声音续接会重置基准。dynamic 和 dynamic_anchor 仅在相关幕的一采使用 Euler，耗时会增加。重新抽取一幕的种子会让该幕以及下一个硬切之前的依赖幕失效。按「换种子重做本幕」后需保存或提交才生效。
+制作方案 `cuts.act_03` 可写 `{"transition":"video_only","continue_from":"act_01","context_length":22}`。编译后 `continue_from` 指向来源幕的首个镜头 ID。省略时仍接上一幕。仅画面或音画续接允许显式选择更早的幕，禁止向前引用未生成的幕，禁止跨插入幕混帧。来源以实际产物校验，锚点沿来源链追溯。
+
+一采和二采都按指定来源取历史画面。跨幕返回时从带历史前缀的片段独立解码，裁掉引导画面和等长音频，按原时间轴放回。普通相邻画面续接仍连续解码。制作页会检查 ComfyUI 是否已加载支持跨幕续接的节点。
+
+漂移控制默认关闭。anchor 以本组连续画面的首幕为基准，默认强度 0.25。硬切或仅声音续接会重置基准。dynamic 和 dynamic_anchor 仅在相关幕的一采使用 Euler，耗时会增加。重新抽取一幕的种子会让该幕以及直接或间接依赖它的幕失效。按「换种子重做本幕」后需保存或提交才生效。
 
 音画续接（`audio_video`）时，如果本幕实际发言者使用了独立声样，漂移控制只能选关闭（`off`）或首段约束（`anchor`）。预检按本幕最终的 `references.voices` 判断，沉默角色的全局音色绑定不会触发冲突。仅画面续接仍可同时使用动态遮罩和声样。
 

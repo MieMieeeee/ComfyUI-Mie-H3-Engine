@@ -207,7 +207,11 @@ def application_notes(draft):
         if act["transition"] in ("continue_video","video_only","audio_video") and act.get("context_length", 22) > 0:
             speakers = set(act["present"]) - set(act["silent"])
             if len(speakers) == 1 and not act["offscreen_speakers"]:
-                notes.append(f"第 {i} 幕续接上幕画面，只有一位画内角色发言，请检查接点处人物是否保持在画面内。")
+                source = "上幕"
+                if "continue_from" in act:
+                    number = next(n for n, a in enumerate(draft["acts"], 1) if a["id"] == act["continue_from"])
+                    source = f"第 {number} 幕"
+                notes.append(f"第 {i} 幕续接{source}画面，只有一位画内角色发言，请检查接点处人物是否保持在画面内。")
         layout = "layout:"+shot
         if layout not in draft["choices"]:
             layout = next((s["slot_id"] for s in draft.get("slots", []) if s["kind"]=="composition"

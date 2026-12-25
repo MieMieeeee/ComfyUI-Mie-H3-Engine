@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from . import takes
-from .checks import validate_plan, video_history, _text
+from .checks import validate_plan, video_history, parent_index, anchor_index, _text
 
 SAMPLER = "MieTelaSegmentSamplerV1"
 MODEL = "MIE_TELA_MODEL"
@@ -35,7 +35,7 @@ def validate_for_segments(plan, object_info):
         spec = optional.get(name, ())
         return spec[1].get("options", ()) if len(spec) > 1 and isinstance(spec[1], dict) else ()
 
-    validate_plan(plan, capabilities={"references", "frame_locks", "video_only", *choices("continuation_mode")})
+    validate_plan(plan, capabilities={"references", "frame_locks", "video_only", "continue_from", *choices("continuation_mode")})
     for shot in plan["shots"]:
         drift = shot.get("drift_control", "off")
         if drift != "off" and (drift not in choices("drift_control") or
@@ -169,10 +169,10 @@ class SegmentStore:
         # The graph cannot know the identity of an unsampled parent.
         # Resolve it against the actual batch before publishing or loading.
         if record.get("previous"):
-            _bind_parent(record, "previous", batch[-1]["entry"])
-        if record.get("anchor"):
-            start = next(it for it in reversed(batch) if not video_history(it["record"]["shot"]))
-            _bind_parent(record, "anchor", start["entry"])
+            shots = [it["record"]["shot"] for it in batch] + [record["shot"]]
+            _bind_parent(record, "previous", batch[parent_index(shots, len(batch))]["entry"])
+            if record.get("anchor"):
+                _bind_parent(record, "anchor", batch[anchor_index(shots, len(batch))]["entry"])
         if cached:
             entry = json.loads(cached)
             av, track = takes.load(record, entry)
@@ -206,7 +206,7 @@ class FirstPass:
     FUNCTION = "run"
     RETURN_TYPES = (BATCH,)
     RETURN_NAMES = ("segments",)
-    DESCRIPTION = "Generate or reuse each shot. Connect to Mie H3 Finish Take to publish the saved version."
+    DESCRIPTION = "Generate or reuse each shot (continue_from_v1). Connect to Mie H3 Finish Take to publish the saved version."
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
@@ -236,7 +236,7 @@ class FirstPass:
 
 
 class SecondPass(FirstPass):
-    DESCRIPTION = "Restore a saved first-pass version, upscale and refine it without re-running generation."
+    DESCRIPTION = "Restore a saved first-pass version (continue_from_v1), upscale and refine it without re-running generation."
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {"take_id": ("STRING", {"default": ""}), "model": (MODEL,),
@@ -298,12 +298,13 @@ def build(shots, model, options, config, *, groups=None, prefix="",
     base = dict(format=takes.FORMAT, stage="refine" if refine else "first", width=width, height=height,
                 model=weights(model), options=fingerprint(options), revision=config.pop("revision"),
                 sampling=config)
-    previous = batch = prior_key = anchor = anchor_key = None
-    prior_entry = anchor_entry = None
+    batch = None
+    outputs = []
     for i, shot in enumerate(shots):
         name = f"segment_{i+1}"
         # Audio-only cuts use the prior AV for first-pass sound, never for refinement.
         history = video_history(shot) if refine else shot["context_length"]
+        previous, prior_key, prior_entry = outputs[parent_index(shots, i)] if history else (None, None, None)
         prompt = (sources[i]["record"]["prompt"] if refine else
                   "\n\n".join(filter(None, (prefix, _text(shot["prompt"], "prompt").strip()))))
         record = dict(base, shot=shot, prompt=prompt, previous=prior_key if history else None)
@@ -329,6 +330,7 @@ def build(shots, model, options, config, *, groups=None, prefix="",
                     params["sampler"] = "euler"
                     record["sampling"] = dict(config, sampler="euler")
                 if "anchor" in drift:
+                    anchor, anchor_key, anchor_entry = outputs[anchor_index(shots, i)]
                     params.update(anchor_latent=anchor, anchor_strength=shot.get("anchor_strength", 0.25))
                     record["anchor"] = anchor_key
         can_reuse = not history or prior_entry is not None
@@ -340,7 +342,6 @@ def build(shots, model, options, config, *, groups=None, prefix="",
                 _bind_parent(record, "anchor", anchor_entry)
         prior_key = takes.digest(record)
         entry = takes.lookup(record) if can_reuse else None
-        prior_entry = entry
         store = dict(metadata=takes.encode(record), batch=batch)
         if entry:
             store["cached"] = takes.encode(entry)
@@ -360,9 +361,8 @@ def build(shots, model, options, config, *, groups=None, prefix="",
             sampled = graph.node(SAMPLER, name+"_sample", **params)
             store.update(av=sampled.out(2), audio=sampled.out(1))
         saved = graph.node("MieH3SegmentStore", name+"_store", **store)
-        previous, batch = saved.out(0), saved.out(1)
-        if not video_history(shot):
-            anchor, anchor_key, anchor_entry = previous, prior_key, entry
+        batch = saved.out(1)
+        outputs.append((saved.out(0), prior_key, entry))
     return {"result": (batch,), "expand": graph.finalize()}
 
 

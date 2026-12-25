@@ -406,6 +406,14 @@
           </template>
         </div>
       </section>
+      <template x-for="r in returns" :key="r.index">
+        <div class="ap-line ap-suggest">
+          <b x-text="'第 '+(r.index+1)+' 幕回到'+r.name"></b>
+          <span x-text="r.active?'已接第 '+actNumber(r.source)+' 幕的'+(cuts[data.acts[r.index].id]?.transition==='audio_video'?'画面和声音':'画面'):'想延续幻想前的人物和布景？'"></span>
+          <button class="btn" :disabled="running" @click="setCut(r.active?'hard_cut':'video_only',r.index,r.source)"
+            x-text="r.active?'改为独立生成':'接第 '+actNumber(r.source)+' 幕的画面'"></button>
+        </div>
+      </template>
       <section class="ap-fold">
         <button x-ref="timeline" class="ap-toggle" :aria-expanded="timelineOpen" @click="timelineOpen=!timelineOpen;stopPlayback()">
           <span>逐幕预览与调整</span><small>动作 · 对白 · 续接 · 首尾帧 · 返工</small>
@@ -413,7 +421,7 @@
         <div x-show="timelineOpen" class="ap-body">
           <div class="ap-line ap-strip">
             <template x-for="(part,i) in data.acts" :key="part.id">
-              <button :aria-pressed="actIndex===i" @click="chooseAct(i)" x-text="'第 '+(i+1)+' 幕'+(!seconds(part)?' · 待定':'')+(cuts[part.id]?' · '+transitions[cuts[part.id].transition]:'')+(seeds[part.id]!==data.seeds?.[part.id]?' · 待返工':'')"></button>
+              <button :aria-pressed="actIndex===i" @click="chooseAct(i)" x-text="'第 '+(i+1)+' 幕'+(!seconds(part)?' · 待定':'')+(cuts[part.id]?' · '+transitions[cuts[part.id].transition]+sourceNote(cuts[part.id]):'')+(seeds[part.id]!==data.seeds?.[part.id]?' · 待返工':'')"></button>
             </template>
             <button class="ap-link" :disabled="data.acts.some(a=>!seconds(a))" @click="play()" x-text="playing?'暂停':'▶ 播放分镜'"></button>
           </div>
@@ -463,7 +471,7 @@
           </div>
           <div class="ap-continuity">
             <div class="ap-line">
-              <strong x-text="actIndex?'与上一幕的连接':'开场'"></strong>
+              <strong x-text="actIndex?'本幕如何开始':'开场'"></strong>
               <template x-if="actIndex>0">
                 <select class="input" aria-label="连接方式" :value="cut.transition" @change="setCut($event.target.value)">
                   <template x-for="(label,id) in transitions" :key="id">
@@ -471,9 +479,22 @@
                   </template>
                 </select>
               </template>
-              <button class="ap-link" x-show="recommendation && cut.transition!==recommendation?.mode" @click="setCut(recommendation.mode)">恢复剧本建议</button>
+              <button class="ap-link" x-show="recommendation && (cut.transition!==recommendation?.mode || cut.continue_from)" @click="setCut(recommendation.mode,actIndex,'')">恢复剧本建议</button>
             </div>
-            <div x-show="recommendation">
+            <template x-if="actIndex>1 && usesVideo">
+              <div class="ap-line">
+                <label>接哪一幕
+                  <select class="input" aria-label="续接来源" @change="setSource(actIndex,$event.target.value)">
+                    <template x-for="(a,i) in data.acts.slice(0,actIndex)" :key="a.id">
+                      <option :value="a.id" :selected="(cut.continue_from||data.acts[actIndex-1]?.id)===a.id"
+                        x-text="'第 '+(i+1)+' 幕 · '+actScene(a)?.name+(i===actIndex-1?'（上一幕）':'')"></option>
+                    </template>
+                  </select>
+                </label>
+                <small x-show="cut.continue_from">只改变本幕接续的内容，播放顺序不变。</small>
+              </div>
+            </template>
+            <div x-show="recommendation && !cut.continue_from">
               <strong class="ap-accent" x-text="'剧本建议 · '+(transitions[recommendation?.mode]||'')"></strong>
               <span x-text="recommendation?.reason"></span>
             </div>
@@ -617,7 +638,7 @@
             <div class="ap-design">
               <div>
                 <button class="ap-link" x-text="'第 '+(i+1)+' 幕 · '+part.delivered_frames+' 帧'" @click="chooseAct(i)"></button>
-                <small x-text="!i?'开场':part.overlap?transitions[part.continuation_mode]+' · 重叠 '+part.overlap+' 帧':'硬切'"></small>
+                <small x-text="!i?'开场':part.overlap?transitions[part.continuation_mode]+sourceNote(part)+' · 重叠 '+part.overlap+' 帧':'硬切'"></small>
                 <small x-text="'画面　'+materialList(part,i,'pictures')"></small>
                 <small x-text="'音色　'+materialList(part,i,'voices')"></small>
                 <small x-show="part.silent.length" x-text="'沉默　'+part.silent.map(id=>roleName(id)).join('、')"></small>

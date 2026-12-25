@@ -54,6 +54,11 @@ def graph_for(document, name, info, seed=WEB_SEED, *, quality="preview", take_id
     missing = needed - info.keys()
     if missing:
         raise ValueError("缺少节点，请更新 H3 Engine 后重启 ComfyUI · " + "、".join(sorted(missing)))
+    if any("continue_from" in s for s in result.plan["shots"]):
+        stages = ([] if take_id else ["MieH3SegmentFirstPass"]) + (
+            ["MieH3SegmentSecondPass"] if quality == "standard" else [])
+        if any("continue_from_v1" not in (info[node].get("description") or "") for node in stages):
+            raise ValueError("跨幕续接需要新版 H3 节点。请更新并重启 ComfyUI，或在逐幕设置中改为硬切。")
     if take_id:
         if "expected_plan_sha256" not in info["MieH3SegmentSecondPass"].get("input", {}).get("optional", {}):
             raise ValueError("独立二采需要校验一采存档，请更新 H3 Engine 并重启 ComfyUI。")

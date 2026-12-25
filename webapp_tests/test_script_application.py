@@ -1102,6 +1102,36 @@ def test_configured_video_models_apply_only_to_active_passes(client, application
         render.graph_for(document,"demo",info,quality="standard")
 
 
+def test_return_from_insert_compiles_source_and_preserves_story(client,application,monkeypatch):
+    from tela_production import compile_application
+    from webapp.services import application_render as render
+    before=client.get(application).json
+    link=dict(transition="video_only",continue_from="act_01",context_length=22)
+    for bad in [dict(link,continue_from="act_04"),dict(link,continue_from="act_03"),
+                dict(link,transition="audio_only"),dict(link,transition="hard_cut")]:
+        assert save(client,application,before,cuts={"act_03":bad},action="confirm").status_code==400
+    cuts={"act_03":link,"act_04":dict(link,continue_from="act_02"),
+          "act_05":dict(link,transition="audio_video",continue_from="act_03",context_length=39)}
+    ok=save(client,application,before,cuts=cuts,action="confirm")
+    assert ok.status_code==200,ok.json
+    current=client.get(application).json
+    assert current["confirmed"] and current["cuts"]==cuts and current["script"]==before["script"]
+    doc=app.handoff(current)
+    result=compile_application(doc)
+    shots=result.plan["shots"]
+    assert [s.get("continue_from") for s in shots]==[None,None,*[s["id"] for s in shots[:3]]]
+    assert [s["audio_context_length"] for s in shots]==[0,0,0,0,39]
+    assert [a.get("continue_from") for a in result.audit]==[None,None,"act_01","act_02","act_03"]
+    monkeypatch.setattr(render,"validate_for_segments",lambda *_:None)
+    info={"EmptyMiniMaxH3LatentAV":{},"MiniMaxH3LatentUpscaleWithModel":{}}
+    for stage in ("first","second"):
+        graph=json.loads((config.REPO_ROOT/"examples"/f"tela_segment_{stage}.api.json").read_text("utf8"))
+        info.update({node["class_type"]:{} for node in graph.values()})
+    for options in ({},{"quality":"standard","take_id":"a"*64}):
+        with pytest.raises(ValueError,match="跨幕续接"):
+            render.graph_for(doc,"return",info,**options)
+
+
 def test_confirm_cuts_and_retake_persist_and_reject_invalid_history(client,application):
     before=client.get(application).get_json()
     for bad in ({"act_01":{"transition":"audio_only"}},{"act_02":{"transition":"audio_video","context_length":33}},

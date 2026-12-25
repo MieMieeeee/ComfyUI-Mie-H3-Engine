@@ -80,10 +80,44 @@ function scriptApplication() {
     get cut() { return this.cuts[this.act?.id] || {transition:"hard_cut"}; },
     get usesVideo() { return ["video_only","audio_video"].includes(this.cut.transition); },
     get recommendation() { return this.data?.recommendations?.[this.act?.id]; },
-    setCut(mode) {
-      if(!this.actIndex)return;
-      if(mode==="hard_cut") delete this.cuts[this.act.id];
-      else this.cuts[this.act.id]={transition:mode,context_length:mode==="video_only"?22:39};
+    actNumber(id){return this.data.acts.findIndex(a=>a.id===id)+1},
+    sourceNote(cut){
+      return cut?.continue_from?" · 接第 "+this.actNumber(cut.continue_from)+" 幕":"";
+    },
+    get returns(){
+      // Only suggest a return across a subjective insert. A repeated location
+      // alone might be a different day or a deliberate change of camera.
+      const options=[];
+      let last=-1;
+      for(const [i,a] of this.data.acts.entries()){
+        if(this.actScene(a)?.kind==="fantasy")continue;
+        const before=this.data.acts[last], cut=this.cuts[a.id];
+        if(before && last<i-1 && before.scene_id===a.scene_id && (!cut || cut.continue_from===before.id)
+           && a.present.length && a.present.length===before.present.length && a.present.every(id=>before.present.includes(id))
+           && this.netFrames(before)>=5){
+          options.push({index:i,source:before.id,active:!!cut,name:this.actScene(a).name});
+        }
+        last=i;
+      }
+      return options;
+    },
+    setCut(mode,index=this.actIndex,source=undefined){
+      if(!index)return;
+      const key=this.data.acts[index].id;
+      if(mode==="hard_cut") delete this.cuts[key];
+      else {
+        const from=mode==="audio_only"?null:(source??this.cuts[key]?.continue_from);
+        this.cuts[key]={transition:mode,context_length:mode==="video_only"?22:39};
+        this.setSource(index,from);
+      }
+      this.audit=[];
+    },
+    setSource(index,id){
+      const cut=this.cuts[this.data.acts[index].id], prior=this.data.acts[index-1];
+      if(id && id!==prior.id)cut.continue_from=id;
+      else delete cut.continue_from;
+      const available=this.netFrames(this.data.acts.find(a=>a.id===id)||prior);
+      while(cut.context_length>5 && cut.context_length>available)cut.context_length-=17;
       this.audit=[];
     },
     setDrift(mode) {
@@ -95,9 +129,17 @@ function scriptApplication() {
     },
     get rerunRange(){
       if(!this.act)return "";
-      let end=this.actIndex;
-      while(this.cuts[this.data.acts[end+1]?.id])end++;
-      return end===this.actIndex ? "仅第 "+(end+1)+" 幕" : "第 "+(this.actIndex+1)+" 至 "+(end+1)+" 幕";
+      const acts=this.data.acts, changed=new Set([this.act.id]), numbers=[this.actIndex+1];
+      for(let i=this.actIndex+1;i<acts.length;i++){
+        const cut=this.cuts[acts[i].id];
+        if(cut && changed.has(cut.continue_from||acts[i-1].id)){
+          changed.add(acts[i].id);
+          numbers.push(i+1);
+        }
+      }
+      if(numbers.length===1)return "仅第 "+numbers[0]+" 幕";
+      const end=numbers.at(-1);
+      return "第 "+(end-numbers[0]+1===numbers.length?numbers[0]+" 至 "+end:numbers.join("、"))+" 幕";
     },
     reroll(){
       const key=this.act.id;

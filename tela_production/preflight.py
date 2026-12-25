@@ -243,7 +243,7 @@ def origin(plan):
     rows = []
     for shot in plan["shots"]:
         row = {key: shot.get(key) for key in ("id", "length", "seed", "context_length",
-                                              "audio_context_length", "references", "frame_locks")}
+                                              "audio_context_length", "continue_from", "references", "frame_locks")}
         row["prompt"] = digest(shot.get("prompt"))
         rows.append(row)
     return dict(version=1, plan_sha256=digest(plan), shots=rows)

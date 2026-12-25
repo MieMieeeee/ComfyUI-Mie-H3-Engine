@@ -144,6 +144,34 @@ class SegmentTests(unittest.TestCase):
         cuts[2]["anchor_strength"]=0.5
         self.assertEqual([x!=y for x,y in zip(old,expand()[1])],[False,False,True,True,False])
 
+    def test_return_uses_selected_tail_and_cuts_picture_at_insert(self):
+        from tela_production.checks import validate_plan
+        shots = [shot(1,107),shot(2,5),dict(shot(3,107,39), continuation_mode="audio_video",
+                 audio_context_length=39,continue_from="scene_1",drift_control="anchor")]
+        validate_plan(dict(shots=shots))
+        for source in ("scene_2","scene_3","missing",None):
+            with self.assertRaises(ValueError):
+                validate_plan(dict(shots=shots[:2]+[dict(shots[2],continue_from=source)]))
+        with self.assertRaises(ValueError):
+            validate_plan(dict(shots=shots[:2]+[dict(shots[2],video_blend_frames=1)]))
+        items = [item(s) for s in shots]
+        vae=FakeVAE()
+        images,audio=assemble(items,vae)
+        self.assertEqual(vae.decoded,[107,5,107])
+        self.assertEqual(images[[106,107,111,112,-1],0,0,0].tolist(),[1,2,2,3,3])
+        self.assertEqual(len(images),180)
+        self.assertEqual(audio["waveform"].shape[-1],240000)
+        self.assertEqual(audio["waveform"][0,0,round(112*32000/24)].item(),52000)
+        for sources in (None,items):
+            with patch("tela_production.segments.weights", return_value={}):
+                graph=build(shots,{}, {},dict(width=32,height=32,revision="v"),groups=[{}]*3,
+                            sources=sources,upscaler="u")["expand"]
+            stores=[k for k,n in graph.items() if n["class_type"]=="MieH3SegmentStore"]
+            last=[n["inputs"] for n in graph.values() if n["class_type"]==SAMPLER][-1]
+            self.assertEqual(last["previous"][0],stores[0])
+            if not sources:
+                self.assertEqual(last["anchor_latent"],last["previous"])
+
     def test_rebuilt_parent_does_not_overwrite_or_reuse_history(self):
         def replay(cuts, value):
             with patch("tela_production.segments.weights", return_value={}):
@@ -159,6 +187,15 @@ class SegmentTests(unittest.TestCase):
                     av={"samples": NestedTensor((torch.full((1,24,12,2,2), value), torch.zeros(1,32,2,65)))},
                     audio={"waveform": torch.zeros(1,1,52000), "sample_rate": 32000})
             return reused, batch
+
+        branch = [shot(81,39),shot(82,39),dict(shot(83,39,22),continuation_mode="video_only",
+                  continue_from="scene_81",drift_control="anchor"),shot(84,39,5)]
+        _, original = replay(branch,1.)
+        self.assertEqual(replay(branch,2.)[0],[True]*4)
+        branch[1]["seed"]+=1
+        self.assertEqual(replay(branch,2.)[0],[True,False,True,True])
+        takes.path(original[0]["entry"]["key"], ".json").unlink()
+        self.assertEqual(replay(branch,3.)[0],[False,True,False,False])
 
         for i, mode in enumerate(("video_only", "audio_only", "audio_video")):
             cuts = [shot(i*5,39), dict(shot(i*5+1,39,22), continuation_mode=mode,

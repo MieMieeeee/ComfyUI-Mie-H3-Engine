@@ -716,9 +716,12 @@ def _direct_acts(acts, cuts, seeds):
                 act["transition"] = "hard_cut"
             continue
         cut = cuts[key]
-        if (not isinstance(cut, dict) or cut.keys() - {"transition","context_length","drift_control","anchor_strength"}
+        if (not isinstance(cut, dict) or cut.keys() - {"transition","context_length","drift_control","anchor_strength","continue_from"}
                 or cut.get("transition") not in SEGMENT_MODES or cut.get("drift_control","off") not in DRIFT_MODES):
             raise ValueError(f"第 {i+1} 幕连接方式无效")
+        if "continue_from" in cut and (cut["continue_from"] not in ids[:i]
+                or cut["transition"] not in ("video_only","audio_video")):
+            raise ValueError(f"第 {i+1} 幕请从之前的幕中选择画面或音画续接来源")
         act.update(cut)
         strength = act.get("anchor_strength", 0.25)
         if (type(strength) not in (int,float) or not 0 <= strength <= 1
@@ -907,7 +910,7 @@ def application(name, title, request=None):
                 except ValueError as exc:
                     for i, act in enumerate(draft["acts"], 1):
                         if str(exc).startswith(act["shot_ids"][0]+".context_length:"):
-                            raise ValueError(f"第 {i} 幕重叠帧数过多，请缩短重叠或增加上一幕的交付时长。") from exc
+                            raise ValueError(f"第 {i} 幕重叠帧数过多，请缩短重叠或增加来源幕的交付时长。") from exc
                         if str(exc).startswith(act["shot_ids"][0]+": overlap must be shorter"):
                             raise ValueError(f"第 {i} 幕重叠不能覆盖整段锚点画面，请减少重叠帧数。") from exc
                         if str(exc).startswith(act["shot_ids"][0]+".references.voices: Ref2VA"):

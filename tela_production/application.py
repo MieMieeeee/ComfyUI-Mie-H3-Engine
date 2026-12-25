@@ -363,6 +363,11 @@ def compile_application(application: dict, *, base_seed: int = 0) -> Production:
         speakers, entering, visible_at_line = _cast(act, events, roles, script)
         refs, portraits, voices, scenery = _selection(act, slots, speakers)
         timing = timing_for_act(act, i == 0)
+        if "continue_from" in act:
+            source = act["continue_from"]
+            if source not in list(acts)[:i]:
+                raise ValueError(f"{label}.continue_from: expected an earlier act")
+            timing["continue_from"] = acts[source]["shot_ids"][0]
         notes = []
         cards, scene = _profiles(application.get("bindings", []), act, scene, refs, portraits, voices, scenery, script)
         prompt, lines = compile_prompt(script, act, scene, sources, portraits, voices,
@@ -397,6 +402,8 @@ def compile_application(application: dict, *, base_seed: int = 0) -> Production:
                                           if k in {mapping.get(e) for e in keys}},
                              sustained_actions={k:v for k,v in script.get("sustained_actions", {}).items()
                                                 if k in keys or v in keys})
+        if "continue_from" in act:
+            audit[-1]["continue_from"] = act["continue_from"]
         if timing["context_length"]:
             audit[-1].update(continuation_mode=timing["continuation_mode"], overlap=timing["context_length"])
     if remaining:
