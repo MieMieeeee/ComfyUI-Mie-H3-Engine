@@ -132,7 +132,7 @@ function scriptApplication() {
         const previous=this.data.choices[key];
         const same=previous && choice.mode===previous.mode && choice.ref===previous.ref && choice.name===previous.name;
         const pictureWarning=same ? this.pictureWarning(previous) : "";
-        let status = this.changes[key] ? (["inherit","h3"].includes(choice.mode) ? "skipped" : choice.mode==="text" ?
+        let status = this.changes[key] ? (["inherit","h3","stage"].includes(choice.mode) ? "skipped" : choice.mode==="text" ?
           (choice.description_en?.trim() || /^[A-Za-z]/.test(choice.description||"") ? "ready":"pending") : choice.name||choice.ref?"ready":"pending") : binding?.status || "skipped";
         if(pictureWarning && s.kind!=="portrait" && (choice.stage || ["auto","interactive"].includes(choice.mode)) &&
            ["ready","review"].includes(status)) status="stale";
@@ -472,7 +472,7 @@ function scriptApplication() {
     },
     get missingVisuals() {
       if(!this.data)return [];
-      const media=r=>r && !["h3","text","inherit"].includes(r.choice.mode);
+      const media=r=>r && !["h3","text","inherit","stage"].includes(r.choice.mode);
       return this.data.acts.flatMap((a,i)=>{
         const local=this.slotRow("layout:"+a.shot_ids[0]);
         if(media(local?.choice.mode==="inherit"?this.layoutFor(a):local) || media(this.slotRow("scene:"+a.scene_id))
@@ -880,6 +880,7 @@ function scriptApplication() {
     },
     source(part){
       if(!part)return "";
+      if(part.choice.mode==="stage")return "文字站位";
       return part.choice.name || (part.choice.mode==="text"?"文字描述":part.choice.ref?"参考素材":
         this.labels[part.status]||"由 H3 生成");
     },

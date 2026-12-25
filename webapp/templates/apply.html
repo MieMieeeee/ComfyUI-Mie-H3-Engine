@@ -6,7 +6,8 @@
     <select class="input" :aria-label="card.label+'的处理方式'" :disabled="card.status==='generating'" :value="card.choice.mode"
       @change="editCard(card,{mode:$event.target.value})">
       <template x-if="card.local"><option value="inherit" :selected="card.choice.mode==='inherit'">沿用全片</option></template>
-      <option value="h3">自由生成</option>
+      <option value="h3" :selected="card.choice.mode==='h3'">自由生成</option>
+      <option value="stage" :hidden="card.choice.mode!=='stage'" :selected="card.choice.mode==='stage'">文字站位</option>
       <template x-if="['portrait','scene','voice'].includes(card.kind)">
         <option value="text" :selected="card.choice.mode==='text'">仅用文字</option>
       </template>
@@ -28,7 +29,14 @@
     <div class="ap-line">
       <button type="button" class="btn" :disabled="busy || card.status==='generating'" @click="openStage(card)"
         x-text="card.choice.stage?'调整站位':'摆放角色'"></button>
-      <small>拖动人物制作参考图，无需生图模型</small>
+      <small x-text="card.choice.mode==='stage'?'开场按文字站位，不上传画布。':'拖动角色设定开场位置、大小和朝向。'"></small>
+    </div>
+  </template>
+  <template x-if="card.choice.mode==='stage'">
+    <div>
+      <template x-for="id in Object.keys(card.opening)" :key="id">
+        <div class="ap-line"><b x-text="roleName(id)"></b><small x-text="stagePosition(card.choice,id)"></small></div>
+      </template>
     </div>
   </template>
   <template x-if="card.local && card.kind==='composition' && card.choice.mode==='inherit' && hasImageEditor(card) && layoutFor(act)?.choice.ref">
@@ -43,7 +51,7 @@
     </div>
   </template>
   <template x-for="row in card.parts" :key="row.slot_id">
-    <div class="ap-part" x-show="!['h3','inherit'].includes(row.choice.mode)">
+    <div class="ap-part" x-show="!['h3','inherit','stage'].includes(row.choice.mode)">
       <template x-if="row.kind==='composition' && ['interactive','auto'].includes(row.choice.mode)">
         <div class="ap-composition-inputs">
           <div class="ap-line"><b>构图参考</b>
@@ -383,7 +391,7 @@
             </template>
           </div>
           <div class="ap-line ap-blocking">
-            <b x-text="scene.kind==='fantasy'?'主观幻想':'故事现场'"></b>
+            <b x-text="scene.kind==='fantasy'?'主观幻想 · 剧本站位':'故事现场 · 剧本站位'"></b>
             <template x-for="[id,pos] in Object.entries(scene.blocking)" :key="id">
               <span x-text="roleName(id)+' · '+pos"></span>
             </template>
@@ -392,7 +400,7 @@
             <article class="apply-slot ap-design" :data-slots="card.slot_id">
               <div><strong x-text="card.kind==='scene'?'环境底图':'构图与站位'"></strong>
                 <small x-text="layoutUse(card)"></small>
-                <small x-text="card.kind==='scene'?'已有场景可直接复用，也可以只用剧本里的场景描述。':'用演员和布景生成一张参考图，固定人物位置和相对大小。'"></small>
+                <small x-text="card.kind==='scene'?'已有场景可直接复用，也可以只用剧本里的场景描述。':'可手动摆放角色，也可选择或生成真实构图参考图。'"></small>
               </div>{{ editor() }}
             </article>
           </template>
@@ -428,7 +436,7 @@
                 </div></template>
               </div>
               <div class="ap-credit"><template x-for="id in [...act.present,...act.offscreen_speakers]" :key="id">
-                <div><b x-text="roleName(id)"></b><span x-text="act.blocking[id]||'画外'"></span>
+                <div><b x-text="roleName(id)"></b><span x-text="actPosition(act,id)"></span>
                   <span class="ap-accent" x-text="act.silent.includes(id)?'沉默':(actorVoice(id)?.choice.name|| (actorVoice(id)?.choice.mode==='text'?'文字音色':actorVoice(id)?.choice.ref?'已选音色':'自由发声'))"></span>
                 </div>
               </template></div>
@@ -765,7 +773,7 @@
   <dialog x-ref="light" class="ap-modal" @click="$refs.light.close()"><img :src="large||null" alt="参考图预览"></dialog>
   <dialog class="ap-modal ap-stage" x-ref="stageDialog" aria-label="摆放角色" @cancel="if(stageSaving)$event.preventDefault()">
     <div class="ap-line"><h3>摆放角色</h3><small x-text="stage && layoutUse(slotRow(stage.key))"></small></div>
-    <p>拖动人物调整开场位置，左右站位以此图为准。参考图不锁定首帧，原剧本保持不变。</p>
+    <p>拖动角色，调整大小和朝向。应用文字站位后，模型按文字安排开场，位置和大小仅供参考。</p>
     <div class="ap-stage-grid" x-show="stage">
       <div class="ap-stage-area"><canvas x-ref="stageCanvas" @pointerdown="moveLayer($event)" @pointermove="moveLayer($event)"></canvas></div>
       <template x-if="stage && selectedLayer">
@@ -795,10 +803,10 @@
             </select>
           </label>
           <small>朝向会写入视频的开场指令。角色原图不会随之转身。</small>
-          <label x-show="selectedLayer.photo || selectedLayer.facing==='script'"><input type="checkbox" x-model="selectedLayer.flip" @change="$nextTick(()=>drawStage())"> 水平翻转参考图</label>
+          <label x-show="selectedLayer.photo"><input type="checkbox" x-model="selectedLayer.flip" @change="$nextTick(()=>drawStage())"> 水平翻转参考图</label>
           <label x-show="hasStageImage(selectedLayer.id)"><input type="checkbox" x-model="selectedLayer.photo" @change="$nextTick(()=>drawStage())"> 使用完整角色图</label>
           <label x-show="hasStageImage('background')"><input type="checkbox" x-model="stage.background" @change="$nextTick(()=>drawStage())"> 显示环境底图</label>
-          <small>默认用人形标位置。选角图会单独传给视频模型。需要贴图时建议用透明单人图。</small>
+          <small>人形和图层前后顺序仅供预览。选角图和环境底图仍单独使用。所有角色都使用完整角色图时，也可以选择上传合成图。</small>
         </fieldset>
       </template>
     </div>
@@ -806,7 +814,8 @@
     <div class="ap-line">
       <button class="btn" :disabled="stageSaving || !stage" @click="openStage(slotRow(stage.key), true)">重置站位</button>
       <button class="btn" :disabled="stageSaving" @click="$refs.stageDialog.close()">取消</button>
-      <button class="btn primary" :disabled="stageSaving || !stage" @click="saveStage()">使用构图</button>
+      <button class="btn" x-show="canExportStage()" :disabled="stageSaving" @click="saveStage(true)">使用完整合成图</button>
+      <button class="btn primary" :disabled="stageSaving || !stage" @click="saveStage()">应用文字站位</button>
     </div>
   </dialog>
   <dialog x-ref="gallery" class="ap-modal">

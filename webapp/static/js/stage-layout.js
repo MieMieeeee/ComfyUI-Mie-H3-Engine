@@ -1,5 +1,5 @@
-/* Reference only. Paint exactly the same layers for the preview and the PNG.
-   Keep selection UI, names and handles out of the exported image. */
+/* Placeholders only illustrate blocking. Export pixels on explicit request
+   when every actor has a loaded picture. */
 function stageLayout() {
   const images = new Map();
   const swatch = (stage,id) => ["#516877","#a56344","#4f8074","#7d617e"][stage.ids.indexOf(id)%4];
@@ -127,20 +127,43 @@ function stageLayout() {
         this.drawStage();
       }
     },
-    async saveStage(){
+    stagePosition(choice,id){
+      if(!choice?.stage)return "";
+      const p=JSON.parse(choice.stage).layers.find(layer=>layer.id===id);
+      if(!p)return "";
+      const face={left:"朝左",right:"朝右",camera:"面向镜头",back:"背向镜头",counter:"面向柜台"};
+      return [p.x<.38?"左侧":p.x>.62?"右侧":"中间",face[p.facing]||"沿用朝向",
+              "画面高度约 "+Math.round(p.h*100)+"%"].join(" · ");
+    },
+    actPosition(act,id){
+      const local=this.slotRow("layout:"+act.shot_ids[0]);
+      const row=local && local.choice.mode!=="inherit" ? local : this.layoutFor(act);
+      return this.stagePosition(row?.choice,id)||act.blocking[id]||"画外";
+    },
+    canExportStage(){
+      return !!this.stage?.layers.length && this.stage.layers.every(p=>p.photo && images.has(p.id));
+    },
+    async saveStage(withImage=false){
       if(this.stageSaving || !this.stage)return;
+      const {key,layers,background}=this.stage;
+      const stage=JSON.stringify({layers,background});
+      if(!withImage){
+        this.edit(this.slotRow(key),{mode:"stage",stage});
+        this.$refs.stageDialog.close();
+        return;
+      }
+      if(!this.canExportStage())return;
       this.stageSaving=true;
       try {
         const c=document.createElement("canvas");
         c.width=this.$refs.stageCanvas.width; c.height=this.$refs.stageCanvas.height;
-        const {key,layers,background}=this.stage;
         paint(c,this.stage,null);
         const body=new FormData();
         body.append("image",await new Promise(resolve=>c.toBlob(resolve,"image/png")),"layout.png");
         const res=await fetch("/api/shot-visuals/images",{method:"POST",body});
         const data=await res.json();
         if(!res.ok || !data.ref) throw new Error(data.error || "构图未保存，请重试。");
-        this.edit(this.slotRow(key),{mode:"existing",ref:data.ref,stage:JSON.stringify({layers,background})});
+        this.edit(this.slotRow(key),{mode:"existing",ref:data.ref,stage});
         this.$refs.stageDialog.close();
       } catch(e){this.stageError=e.message}
       finally{this.stageSaving=false}

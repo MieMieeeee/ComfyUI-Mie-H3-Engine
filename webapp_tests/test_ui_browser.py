@@ -1912,6 +1912,8 @@ def test_stage_canvas_without_image_workflow_can_reopen_and_edit(page):
     page.set_default_timeout(4500)
     page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]),wait_until="networkidle")
     button(page,"展开全部设置").click()
+    uploads=[]
+    page.on("request",lambda req: uploads.append(req.url) if req.method=="POST" and "/shot-visuals/images" in req.url else None)
     button(page,"摆放角色").first.click()
     dialog=page.get_by_role("dialog",name="摆放角色")
     area=dialog.locator("canvas").bounding_box()
@@ -1922,17 +1924,24 @@ def test_stage_canvas_without_image_workflow_can_reopen_and_edit(page):
     page.mouse.up()
     dialog.get_by_label("开场朝向").select_option("counter")
     button(page,"置于最前").click()
-    button(page,"使用构图").click()
+    assert not button(page,"使用完整合成图").is_visible()
+    button(page,"应用文字站位").click()
     page.wait_for_function("!document.querySelector('dialog.ap-stage').open || !!document.querySelector('dialog.ap-stage .err').innerText")
     assert not errors and not dialog.is_visible(), (errors, page.locator("dialog.ap-stage .err").text_content())
     dialog.wait_for(state="hidden")
+    assert not uploads
     with page.expect_response("**/api/script-applications/**") as response:
         button(page,"保存方案").click()
     assert response.value.ok
+    choice=response.value.json()["choices"]["composition:bakery"]
+    assert choice["mode"]=="stage" and "ref" not in choice
     page.reload(wait_until="networkidle")
     if button(page,"展开全部设置").is_visible():
         button(page,"展开全部设置").click()
-    button(page,"调整站位").first.click()
+    adjust=button(page,"调整站位").first
+    adjust.wait_for()
+    assert adjust.locator("xpath=../..").locator("select").first.input_value()=="stage"
+    adjust.click()
     dialog.wait_for()
     saved=page.evaluate("JSON.parse(Alpine.$data(document.querySelector('.ap')).slotRow('composition:bakery').choice.stage)")
     assert saved["layers"][-1]["x"]>.26 and saved["layers"][-1]["y"]<.9 and not errors

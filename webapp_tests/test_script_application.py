@@ -488,12 +488,70 @@ def test_layout_ignores_sound_edits_and_checks_last_seen_card(client,application
                 expected_input_hash=d["input_hash"],expected_slot_hashes=d["slot_hashes"]).status_code==409
 
 
+def test_text_stage_roundtrip_and_local_scope(client, application):
+    from tela_production import compile_application
+    draft=client.get(application).get_json()
+    key="composition:bakery"
+    cast=next(s["opening"] for s in draft["slots"] if s["slot_id"]==key)
+    layers=[dict(id=rid,x=.2+.3*i,y=.8,h=.6,flip=False,photo=False,facing="right")
+            for i,rid in enumerate(sorted(cast))]
+    def choice():
+        return dict(mode="stage",stage=json.dumps(dict(background=False,layers=layers)))
+    assert save(client,application,draft,changes={key:dict(mode="stage")}).status_code==400
+    assert save(client,application,draft,changes={"portrait:character_1":choice()}).status_code==400
+    saved=save(client,application,draft,changes={key:choice()})
+    assert saved.status_code==200, saved.json
+    data=client.get(application).get_json()
+    doc=app.handoff(data)
+    assert doc["script"]==draft["script"]
+    assert data["choices"][key]==choice()
+    shots=compile_application(doc).plan["shots"]
+    for i,shot in enumerate(shots):
+        prompt=" ".join(shot["prompt"])
+        assert not shot["references"]["pictures"] and "<Picture" not in prompt
+        if i in (0,2,4):
+            assert "20 percent of frame width" in prompt and "facing screen right" in prompt
+            assert "60 percent of frame height" in prompt and "50 percent from the top" in prompt
+        else:
+            assert "percent of frame" not in prompt
+    layers[0].update(photo=True,flip=True)
+    layers.reverse()
+    preview=save(client,application,data,changes={key:choice()}).json
+    assert preview["choices"][key]==choice()
+    assert preview["input_hash"]==data["input_hash"]
+    layers.reverse()
+    local="layout:"+doc["acts"][2]["shot_ids"][0]
+    layers[0].update(x=.9,h=.4,facing="left")
+    updated=save(client,application,preview,changes={local:choice()}).json
+    assert updated["input_hash"]!=data["input_hash"]
+    next_shots=compile_application(app.handoff(updated)).plan["shots"]
+    assert next_shots[:2]==shots[:2] and next_shots[3:]==shots[3:]
+    assert "90 percent of frame width" in " ".join(next_shots[2]["prompt"])
+    assert not next_shots[2]["references"]["pictures"]
+
+
+def test_old_stage_with_any_placeholder_never_admits_a_silhouette(client, application):
+    from tela_production import compile_application
+    draft=client.get(application).get_json()
+    key="composition:bakery"
+    cast=next(s["opening"] for s in draft["slots"] if s["slot_id"]==key)
+    layers=[dict(id=r,x=.2+.3*i,y=.9,h=.6,flip=False,photo=i!=0) for i,r in enumerate(cast)]
+    stage=json.dumps(dict(background=True,layers=layers))
+    choice=dict(mode="existing",ref=upload(client),stage=stage)
+    result=save(client,application,draft,changes={key:choice})
+    assert result.status_code==200, result.json
+    assert result.json["choices"][key]==dict(mode="stage",stage=stage)
+    changed=save(client,application,result.json,changes={"portrait:character_1":dict(mode="existing",ref=upload(client,"green"))})
+    assert key not in changed.json["dependency_changes"]
+    assert not compile_application(app.handoff(result.json)).plan["shots"][0]["references"]["pictures"]
+
+
 def test_manual_stage_roundtrip_and_compiled_position(client, application):
     from tela_production import compile_application
     draft=client.get(application).get_json()
     key="composition:bakery"
     cast=next(s["opening"] for s in draft["slots"] if s["slot_id"]==key)
-    layers=[dict(id=rid,x=.2+.3*i,y=.9,h=.6,flip=False,photo=False) for i,rid in enumerate(cast)]
+    layers=[dict(id=rid,x=.2+.3*i,y=.9,h=.6,flip=False,photo=True) for i,rid in enumerate(cast)]
     stage=json.dumps(dict(background=False,layers=layers))
     choice=dict(mode="existing",ref=upload(client),stage=stage)
     bad=save(client,application,draft,changes={key:dict(choice,stage=stage.replace("0.2","5.2"))})
@@ -507,7 +565,7 @@ def test_manual_stage_roundtrip_and_compiled_position(client, application):
     assert "figures" not in next(b for b in doc["bindings"] if b["slot_id"]==key)
     assert compile_application(doc).plan["shots"][0]["references"]["pictures"]
     changed=save(client,application,saved,changes={"portrait:character_1":dict(mode="existing",ref=upload(client,"green"))})
-    assert key not in changed.json["dependency_changes"]
+    assert key in changed.json["dependency_changes"]
     resized=save(client,application,changed.json,video_size="768x768")
     assert "视频尺寸" in resized.json["dependency_changes"][key]
 
@@ -517,7 +575,7 @@ def test_stage_facing_reaches_opening_without_rewriting_script(client, applicati
     draft=client.get(application).get_json()
     key="composition:bakery"
     cast=next(s["opening"] for s in draft["slots"] if s["slot_id"]==key)
-    layers=[dict(id=rid,x=.24+.26*i,y=.9,h=.6,flip=False,photo=False,facing="script")
+    layers=[dict(id=rid,x=.24+.26*i,y=.9,h=.6,flip=False,photo=True,facing="script")
             for i,rid in enumerate(sorted(cast))]
     layers[1]["facing"]="counter"
     stage=json.dumps(dict(background=False,layers=layers))

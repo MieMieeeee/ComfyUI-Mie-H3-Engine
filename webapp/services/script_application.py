@@ -492,8 +492,16 @@ def _fill(draft, choices, times):
     for slot in draft["slots"]:
         key = slot["slot_id"]
         choice = choices.get(key, {})
+        stage = _stage(choice["stage"], slot) if "stage" in choice else None
+        # A flattened placeholder is treated as a real character by H3.
+        # Normalize old mixed canvases in the draft, keeping the editor layers.
+        if stage and choice.get("ref") and any(not p["photo"] for p in stage["layers"]):
+            choice = choices[key] = {"mode":"stage", "stage":choice["stage"]}
+        text_stage = choice.get("mode") == "stage"
+        if text_stage and not stage:
+            raise ValueError("请先摆放角色。")
         try:
-            item = _binding(slot, choice)
+            item = _binding(slot, {} if text_stage else choice)
             mark = _media_mark(item, cache)
         except (OSError, ValueError, IndexError) as exc:
             mark = None
@@ -515,9 +523,14 @@ def _fill(draft, choices, times):
             item["profile_note"] = "构图已更换，请重新确认人物位置。"
         deps = {dep:media[dep] for dep in slot["depends_on"]}
         words = {dep:descriptions[dep] for dep in slot["depends_on"]}
-        if choice.get("stage"):
+        if text_stage:
+            # No composite image. Selected portraits and scenery remain separate inputs.
+            deps, words = {}, {}
+            # Layer order, photos and mirroring only change the editor preview.
+            mark = digest({p["id"]: [p["x"], p["y"], p["h"], p.get("facing")]
+                           for p in stage["layers"]})
+        elif stage:
             # Only the pixels actually flattened into this PNG can go stale.
-            stage = _stage(choice["stage"], slot)
             baked = {"portrait:"+p["id"] for p in stage["layers"] if p["photo"]}
             if stage["background"]:
                 baked.add(slot["depends_on"][0])
@@ -536,7 +549,7 @@ def _fill(draft, choices, times):
         visual = [item.get(k) for k in _PROFILE.values()]
         descriptions[key] = digest([[*visual, None, item.get("figures"), item.get("figure_appearances")], words])
         fingerprints[key] = digest([item, media[key], descriptions[key]])
-        if choice.get("stage"):
+        if stage and not text_stage:
             fingerprints[key] = digest([fingerprints[key], stage])
         if item["status"] not in ("ready", "skipped"):
             errors.append(slot["label"]+" · "+item.get("error", {
@@ -661,6 +674,10 @@ def _selection_change(previous, new):
     mode = new.get("mode", "h3")
     if mode == "h3":
         return {"mode":"h3"}
+    if mode == "stage":
+        if not new.get("stage") or set(new) != {"mode","stage"}:
+            raise ValueError("请先摆放角色。")
+        return {"mode":"stage", "stage":new["stage"]}
     if mode == "text":
         return {"mode":"text"}
     if mode == "existing":
@@ -947,8 +964,10 @@ def handoff(draft):
     bindings = []
     acts = [{k:v for k,v in act.items() if k != "needs_duration"} for act in draft["acts"]]
     for slot, item in zip(draft["slots"], draft["bindings"], strict=True):
-        layout = draft["choices"].get(slot["slot_id"], {}).get("stage")
-        if layout and item["status"]=="ready":
+        choice = draft["choices"].get(slot["slot_id"], {})
+        layout = choice.get("stage")
+        text_stage = choice.get("mode") == "stage"
+        if layout and (text_stage or item["status"]=="ready"):
             layers = _stage(layout, slot)["layers"]
             for index in slot["acts"]:
                 act = acts[index-1]
@@ -956,7 +975,14 @@ def handoff(draft):
                     continue
                 positions = dict(act.get("blocking_en", {}))
                 for layer in layers:
-                    positions[layer["id"]] = _stage_position(layer, act, draft["script"]["roles"])
+                    position = _stage_position(layer, act, draft["script"]["roles"])
+                    if text_stage:
+                        # The canvas anchors y at the bottom edge, not the center.
+                        center = round((layer["y"] - layer["h"] / 2) * 100)
+                        height = round(layer["h"] * 100)
+                        position += (f", center {center} percent from the top, "
+                                     f"about {height} percent of frame height")
+                    positions[layer["id"]] = position
                 act["blocking_en"] = positions
         if slot.get("scoped") and slot.get("scene_id"):
             for i in slot["acts"]:
