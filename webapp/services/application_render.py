@@ -1,6 +1,7 @@
 """Submit the exact confirmed application as one H3-managed production."""
 import json
 import re
+import time
 import uuid
 
 from webapp import config
@@ -114,11 +115,34 @@ def _check(record, name, title, data=None):
 def _accepted(record, client, prompt_id, number=None):
     record.update(job_id=prompt_id, number=number)
     shots, classes = record.pop("_shots"), record.pop("_classes")
-    runner._remember(record)
+    path = _receipt(record["params"]["request_id"])
+    persisted = runner._remember(record)
+    if not persisted:
+        # Even when jobs.json is unavailable, return the live job to the caller.
+        # A failed receipt update leaves the original client id intact.
+        try:
+            pending = json.loads(path.read_text("utf8"))
+            jsonfile.write_json(path, dict(pending, prompt_id=prompt_id, number=number))
+        except (OSError, ValueError):
+            pass
     progress.register(prompt_id, client, run_name=record["run_name"], script=record["script"],
                       title=record["title"], shot_total=shots, nodes=classes)
-    _receipt(record["params"]["request_id"]).unlink(missing_ok=True)
+    if persisted:
+        path.unlink(missing_ok=True)
     return record
+
+
+def _prune_dismissed():
+    cutoff = time.time() - 7 * 86400
+    for path in (config.JOBS_FILE.parent / "pending-renders").glob("*.json"):
+        try:
+            if path.stat().st_mtime >= cutoff or not re.fullmatch("[0-9a-f]{32}", path.stem):
+                continue
+            entry = json.loads(path.read_text("utf8"))
+            if entry["dismissed"] is True and entry["record"]["params"]["request_id"] == path.stem:
+                path.unlink()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
 
 
 def pending_request(name, title):
@@ -144,9 +168,9 @@ def _recover(name, title, key):
         pending = json.loads(path.read_text("utf8"))
         record = _check(pending["record"], name, title)
         if pending["server"] == comfy.base_url():
-            found = comfy.find_submission(pending["client"])
+            found = pending.get("prompt_id") or comfy.find_submission(pending["client"])
             if found:
-                return _accepted(record, pending["client"], found)
+                return _accepted(record, pending["client"], found, pending.get("number"))
     return {"status": "unconfirmed"}
 
 
@@ -157,6 +181,7 @@ def reconcile(name, title, key, dismiss=False):
             pending = json.loads(path.read_text("utf8"))
             _check(pending["record"], name, title)
             jsonfile.write_json(path, dict(pending, dismissed=True))
+            _prune_dismissed()
             return {"status": "dismissed"}
         return _recover(name, title, key) if not dismiss else {"status": "dismissed"}
 
@@ -230,6 +255,7 @@ def submit(name, title, data):
                                   image_reviews=draft.get("image_reviews", {}),
                                   application_revision=draft["revision"],backend="segment-v1"))
         history.claim_attempt(name, attempt)
+        _prune_dismissed()
         jsonfile.write_json(path, dict(client=client, server=comfy.base_url(), record=record))
         try:
             result = comfy.submit(graph, client_id=client)

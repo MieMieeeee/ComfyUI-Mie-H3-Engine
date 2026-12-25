@@ -181,7 +181,7 @@ def _slim(record: dict) -> dict:
     return {key: record.get(key) for key in _JOB_RECORD_KEYS}
 
 
-def _save_jobs() -> None:
+def _save_jobs() -> bool:
     """Write the job table down, in ONE document, all at once.
 
     The document has two sections: ``jobs`` is the fast working set -
@@ -207,23 +207,23 @@ def _save_jobs() -> None:
                 "archived": [_slim(record) for record in archived],
             })
         except OSError:
-            pass  # a log we cannot write must not break the render
+            return False  # keep the submission receipt available for recovery
+        return True
 
 
-def _remember(record: dict) -> None:
+def _remember(record: dict) -> bool:
     """Keep one record's latest state, in memory and on disk."""
     with _jobs_lock:
         previous = _jobs.get(record["job_id"])
         if previous and previous.get("status") == "success" and record.get("status") != "success":
             record.update(previous)
-            return
+            return False
         changed = (previous is None
                    or previous.get("missing_since") != record.get("missing_since")
                    or previous.get("status") != record.get("status")
                    or previous.get("error") != record.get("error"))
         _jobs[record["job_id"]] = dict(record)
-    if changed:
-        _save_jobs()
+    return changed and _save_jobs()
 
 
 def _now() -> float:

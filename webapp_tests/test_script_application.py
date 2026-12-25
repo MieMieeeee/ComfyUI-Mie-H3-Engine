@@ -1088,7 +1088,7 @@ def test_refine_only_after_job_reload_and_reject_changed_plan(client, applicatio
         return dict(prompt_id="refine")
     monkeypatch.setattr(comfy,"submit",submit)
     monkeypatch.setattr(ar.progress,"register",lambda *args,**kwargs:None)
-    monkeypatch.setattr(runner,"_remember",lambda *_:None)
+    monkeypatch.setattr(runner,"_jobs",{})
     request=dict(body,quality="standard",preview_job="preview")
     response=client.post(application+"/render",json=request)
     assert response.status_code==200, response.get_json()
@@ -1562,3 +1562,44 @@ def test_submission_beyond_first_history_page(monkeypatch):
         return {str(i): {"prompt":[1, str(i), {}, {"client_id":"other"}]} for i in range(20)}
     monkeypatch.setattr(comfy, "_json", page)
     assert comfy.find_submission("mine") == "older"
+
+
+def test_durable_receipt_after_jobs_write_failure(client, monkeypatch):
+    from webapp.services import application_render as ar, runner, jsonfile
+    monkeypatch.setattr(runner, "_jobs", {})
+    monkeypatch.setattr(ar.progress, "register", lambda *a, **kw: None)
+    key = "d"*32
+    path = ar._receipt(key)
+    record = dict(script="sample", title="demo", run_name="demo", status="queued",
+                  params=dict(request_id=key, application_title="plan"), _shots=1, _classes={})
+    jsonfile.write_json(path, dict(server=comfy.base_url(), client="test", record=record))
+    write = jsonfile.write_json
+
+    def fail_jobs(file, data):
+        if file == config.JOBS_FILE:
+            raise OSError("simulated jobs failure")
+        return write(file, data)
+
+    monkeypatch.setattr(jsonfile, "write_json", fail_jobs)
+    assert ar._accepted(record, "test", "accepted")["job_id"] == "accepted"
+    assert path.exists()
+    monkeypatch.setattr(jsonfile, "write_json", write)
+    monkeypatch.setattr(runner, "_jobs", runner._load_jobs())
+    monkeypatch.setattr(comfy, "find_submission", lambda _: pytest.fail("id already known"))
+    assert ar.reconcile("sample", "plan", key)["job_id"] == "accepted"
+    assert "accepted" in runner._load_jobs() and not path.exists()
+
+
+def test_only_expired_dismissed_receipts_are_removed(client):
+    import os
+    import time
+    from webapp.services import application_render as ar, jsonfile
+    for k in "abc":
+        path = ar._receipt(k*32)
+        record = dict(script="sample",params=dict(application_title="plan",request_id=k*32))
+        jsonfile.write_json(path, dict(record=record, dismissed=k=="a"))
+        old = time.time()-8*86400
+        os.utime(path, (old,old))
+    ar.reconcile("sample","plan","b"*32,dismiss=True)
+    assert not ar._receipt("a"*32).exists()
+    assert ar._receipt("b"*32).exists() and ar._receipt("c"*32).exists()

@@ -108,10 +108,18 @@ def _save(item):
         root = config.SETTINGS_FILE.parent
         root.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / "story-replay.sqlite3", timeout=.25)) as db, db:
-            if not db.execute("PRAGMA user_version").fetchone()[0]:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version < 2:
+                try:
+                    db.execute("PRAGMA journal_mode=WAL").fetchone()
+                    target = 2
+                except sqlite3.OperationalError:
+                    target = 1  # Retry the migration after transient contention.
+            if not version:
                 db.execute("CREATE TABLE IF NOT EXISTS replay (id INTEGER PRIMARY KEY, "
                            "created TEXT DEFAULT CURRENT_TIMESTAMP, session TEXT, trace TEXT, payload TEXT)")
-                db.execute("PRAGMA user_version=1")
+            if version < 2:
+                db.execute(f"PRAGMA user_version={target}")
             db.execute("PRAGMA secure_delete=ON")
             cursor = db.execute("INSERT INTO replay(session,trace,payload) VALUES (?,?,?)",
                                 (item["session"], item["trace"], payload))

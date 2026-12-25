@@ -380,3 +380,19 @@ def test_ocr_recording_keeps_extracted_text_only(client, monkeypatch, tmp_path):
     assert client.post("/api/scripts/story-action",json=dict(replay_id=SESSION,action="undo",version=2)).status_code==204
     remaining, = records(tmp_path)
     assert remaining["kind"] == "ui"
+
+
+def test_recording_upgrade_with_reader(client, tmp_path):
+    from webapp.services import story_replay
+    path = tmp_path / "story-replay.sqlite3"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE replay(id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP, session TEXT, trace TEXT, payload TEXT)")
+        db.execute("PRAGMA user_version=1")
+    item = dict(session=SESSION, trace="example")
+    story_replay._save(item)
+    with closing(sqlite3.connect(path)) as reader:
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT count(*) FROM replay").fetchone()[0] == 1
+        story_replay._save(item)
+        assert reader.execute("SELECT count(*) FROM replay").fetchone()[0] == 1
+    assert len(records(tmp_path)) == 2
