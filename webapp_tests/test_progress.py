@@ -403,3 +403,41 @@ def test_a_job_carries_its_live_progress(client, monkeypatch):
     assert live[0]["progress"]["node"] == "13"
     runner._jobs.clear()
     runner._reserved.clear()
+
+
+def test_h3_dynamic_segment_reports_actual_stage_and_clears_old_progress():
+    hub = _hub_with()
+    hub.register("h3", "client", shot_total=2, nodes={"50":"MieH3SegmentSecondPass","52":"MieH3DecodeTake"})
+    sample = "50.0.0.segment_1_sample"
+    def send(kind, **kw):
+        hub.handle_event(dict(type=kind, data=dict(prompt_id="h3", **kw)))
+        return hub.snapshot("h3")
+
+    send("executing", node="50")
+    state = send("progress_state", nodes={"50":dict(state="running", value=0, max=1)})
+    assert state["online"] and state["percent"] is None
+    state = send("executing", node=sample)
+    assert state["shot"] == 1 and "放大" in state["message"] and state["percent"] is None
+    state = send("progress_state", nodes={"50":dict(state="running", value=0, max=1),
+                                          sample:dict(state="running", value=1, max=3)})
+    assert state["step"] == 1 and state["step_total"] == 3 and "放大" in state["message"]
+    hub._mark_offline()
+    assert not hub.snapshot("h3")["online"]
+    state = send("progress", node=sample, value=2, max=3)
+    assert state["online"]
+    assert state["percent"] == 67 and "放大" in state["message"]
+    state = send("executing", node="52")
+    assert "解码" in state["message"] and state["shot"] is None
+    assert state["step"] is None and state["percent"] is None
+
+
+def test_resumed_h3_progress_prefers_the_live_segment_to_the_parent():
+    hub = _hub_with()
+    hub.register("h3", "client", shot_total=3, nodes={"50":"MieH3SegmentFirstPass"})
+    hub.handle_event({"type":"progress_state","data":{"prompt_id":"h3","nodes":{
+        "50":{"state":"running","value":0,"max":1},
+        "50.0.0.segment_2_sample":{"state":"running","value":0,"max":1}}}})
+    state = hub.snapshot("h3")
+    assert state["status"] == "running" and state["online"]
+    assert state["message"] == "生成预览" and state["shot"] == 2
+    assert state["step"] is None and state["percent"] is None

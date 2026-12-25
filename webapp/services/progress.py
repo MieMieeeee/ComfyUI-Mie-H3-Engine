@@ -54,6 +54,16 @@ _SHOT_CLASS_MARKERS = ("SegmentSave", "SegmentSave|MieH3")
 #: true.
 _NODE_LABELS = {
     "MiniMaxH3ReferenceToVideo": "视频生成",
+    "MieH3TelaScriptApplication": "核对制作方案",
+    "MieTelaH3Models": "准备视频模型",
+    "MieTelaAddLoRA": "加载风格模型",
+    "MieTelaRuntimeSettings": "准备渲染参数",
+    "MieH3SegmentFirstPass": "生成预览",
+    "MieH3SegmentSecondPass": "放大为标准成片",
+    "MieH3FinishTake": "保存表演",
+    "MieH3DecodeTake": "解码视频",
+    "CreateVideo": "合成音画",
+    "SaveVideo": "保存视频",
     "SamplerCustomAdvanced": "采样",
     "KSampler": "采样",
     "KSamplerAdvanced": "采样",
@@ -98,6 +108,23 @@ def node_label(class_type: str) -> str:
         if base.endswith(marker):
             return label
     return class_type or "未知节点"
+
+
+def _segment_stage(state, node):
+    """ComfyUI prefixes each expanded segment_N_operation with its parent."""
+    parent, _, operation = node.partition(".")
+    stage = state.get("nodes", {}).get(parent)
+    if not operation or stage not in ("MieH3SegmentFirstPass", "MieH3SegmentSecondPass"):
+        return None
+    parts = operation.split(".")[-1].split("_")
+    if len(parts) != 3 or parts[0] != "segment" or not parts[1].isdecimal() or len(parts[1]) > 6:
+        return None
+    shot = int(parts[1])
+    if not 1 <= shot <= (state.get("shot_total") or shot):
+        return None
+    label = {"canvas":"准备画面", "order":"准备输入", "load":"读取预览",
+             "scale":"放大画面", "sample":node_label(stage), "store":"保存片段"}.get(parts[2])
+    return (shot, label, parts[2]) if label else None
 
 
 def _is_shot_node(class_type: str) -> bool:
@@ -342,6 +369,9 @@ class ProgressHub:
                 return
             changed = self._apply(state, kind, data)
             if changed:
+                state["online"] = True
+                if kind in ("progress", "progress_state"):
+                    state["status"] = "running"
                 state["updated_at"] = time.time()
         if changed:
             self.publish()
@@ -361,9 +391,15 @@ class ProgressHub:
                 return True
             state["status"] = "running"
             state["node"] = str(node)
+            state["step"] = state["step_total"] = state["percent"] = None
+            segment = _segment_stage(state, str(node))
             label = node_label(state.get("nodes", {}).get(str(node), ""))
+            if segment:
+                state["shot"], label, _ = segment
+            elif str(state.get("nodes", {}).get(str(node)) or "").startswith("MieH3"):
+                state["shot"] = None
             state["node_label"] = label
-            state["message"] = "正在执行 %s" % (label or "节点")
+            state["message"] = label if segment else "正在执行 %s" % (label or "节点")
             return True
         if kind == "progress":
             return self._apply_progress(state, data)
@@ -414,6 +450,14 @@ class ProgressHub:
         if total <= 0:
             return False
         class_type = state.get("nodes", {}).get(node, "")
+        segment = _segment_stage(state, node)
+        if segment:
+            state["shot"], label, operation = segment
+            state.update(node=node, node_label=label, message=label, step=None, step_total=None)
+            if operation == "sample" and total > 1:
+                state.update(step=int(value), step_total=int(total), message=f"{label} {int(value)}/{int(total)} 步")
+            state["percent"] = int(round(value * 100 / total)) if total > 1 else None
+            return True
         if _is_sampler_node(class_type):
             state["step"] = int(value)
             state["step_total"] = int(total)
@@ -430,13 +474,19 @@ class ProgressHub:
         nodes = data.get("nodes")
         if not isinstance(nodes, dict):
             return False
+        current = str(state.get("node") or "")
+        if _segment_stage(state, current):
+            entry = nodes.get(current)
+            if isinstance(entry, dict) and entry.get("state") == "running":
+                return self._apply_progress(state, dict(entry, node=current))
         active = ""
         for node_id, entry in nodes.items():
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or entry.get("state") != "running":
                 continue
-            if entry.get("state") == "running":
+            if _segment_stage(state, str(node_id)):
+                return self._apply_progress(state, dict(entry, node=str(node_id)))
+            if not active:
                 active = str(node_id)
-                break
         if not active:
             active = str(state.get("node") or "")
         if not active:
@@ -452,6 +502,14 @@ class ProgressHub:
             return False
         if total <= 0:
             return False
+        # H3 composite nodes expose a binary placeholder while their children work.
+        if class_type.startswith("MieH3") and total == 1 and value == 0:
+            if _segment_stage(state, current) and current.partition(".")[0] == active:
+                return False
+            label = node_label(class_type)
+            state.update(node=active, node_label=label, message=label, shot=None,
+                         step=None, step_total=None, percent=None)
+            return True
         if _is_sampler_node(class_type):
             state["step"] = int(value)
             state["step_total"] = int(total)
