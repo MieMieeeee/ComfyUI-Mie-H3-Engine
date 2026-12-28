@@ -280,6 +280,39 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
                 and script.get("thought_staging", {}).get(line["id"], {}).get("mode") != "voiceover"):
             paired[line["id"]] = e
     folded = {e["id"] for e in paired.values()}
+
+    def two_shot_subjects(rows, index, cuts, visible):
+        """Use the participants of this cut, never infer screen sides or alter timing."""
+        event = rows[index]
+        eid, who = event["id"], event["character"]
+        if len(visible) <= 2 or who not in visible or who not in subjects:
+            return None
+        line = event
+        if event["type"] == "action":
+            actors = script.get("action_participants", {}).get(eid, [who])
+            if len(actors) == 2 and actors[0] != actors[1] and all(a in visible and a in subjects for a in actors):
+                return subjects[actors[0]], subjects[actors[1]]
+            if actors != [who] or eid in spans:
+                return None
+            if index + 1 == len(rows) or rows[index + 1]["type"] != "dialogue":
+                target = _held_facing(event, who, script, visible, role_ids)
+                return (subjects[who], subjects[target]) if target in subjects else None
+            line = rows[index + 1]
+            beat = beats.get(eid)
+            if line["character"] != who or line["id"] in cuts or (ends.get(beat) == eid and pauses.get(beat)):
+                return None
+        if line["type"] != "dialogue" or line["id"] in script.get("thought_staging", {}):
+            return None
+        target = act.get("listeners", {}).get(line["id"])
+        if target == who or target not in visible or target not in subjects:
+            return None
+        # An explicit third role in the action makes the framing ambiguous.
+        if event is not line:
+            refs = _CHARACTER.findall(execution["directions"].get(eid, ""))
+            if any(role_ids.get(slot) not in (who, target) for slot in refs):
+                return None
+        return subjects[who], subjects[target]
+
     display_ends = dict(ends)
     following = {e["id"]: nxt for e, nxt in zip(events, events[1:])}
     vocal_actions = {e["id"] for e in events if audible(e, script) and e["id"] not in folded}
@@ -320,6 +353,10 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
                         and event["type"] == "dialogue" and who in subjects
                         and speech_mode(event, roles[who], visible_at_line[eid], script) == "onscreen"):
                     framing += f" of {subjects[who]}"
+                elif cuts.get(boundary) == "two_shot" and not composition:
+                    duo = two_shot_subjects(shot["events"], i, cuts, in_frame)
+                    if duo:
+                        framing += f" of {duo[0]} and {duo[1]}"
                 movement = movement.replace("_", " ")
                 view = view.replace("_", " ")
                 prompt.append(f"[Shot {n}] {framing}, {movement} camera, {view} viewpoint.")
