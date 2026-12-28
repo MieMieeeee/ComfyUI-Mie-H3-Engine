@@ -299,6 +299,7 @@ function sceneTimeline(rows, setting, scenes = [], roles = [], timing = {}) {
     const block = visit((fantasy ? "imagined/" : "real/") + realPlace, realPlace, shotIndex,
       description || "", scene?.blocking ?? (realPlace === openingPlace ? legacyOpening : null),
       fantasy ? "主观幻想" : "现实");
+    block.split = !!scene?.split;
     block.composition = [scene?.transition === "dissolve" && "叠化进入",
       scene?.split && ("左右分屏 · 左侧 " + scene.split.left + " · 右侧 " + scene.split.right),
       SHOT_FRAMINGS[scene?.framing]].filter(Boolean).join(" · ");
@@ -381,7 +382,15 @@ const SHOT_FRAMINGS = {
   close_up: "特写", wide_shot: "远景",
 };
 
-function storyboardPreview(board) {
+function shotPairLabel(roles, pair) {
+  if (!pair) return "";
+  const left = roles.find(r => r.id === pair.left), right = roles.find(r => r.id === pair.right);
+  if (!left || !right) return "";
+  return "左侧 " + left.name + (pair.behind === "left" ? "（稍靠后）" : "")
+    + " · 右侧 " + right.name + (pair.behind === "right" ? "（稍靠后）" : "");
+}
+
+function storyboardPreview(board, pairs = {}) {
   const camera = board?.camera || {};
   const cameraLabel = [SHOT_FRAMINGS[camera.framing],
     {locked: "固定机位", gentle_follow: "轻跟随"}[camera.movement],
@@ -398,6 +407,7 @@ function storyboardPreview(board) {
     const voiceover = new Set();
     const events = (shot.events || []).map((event, key) => {
       const who = event.character;
+      const inFrame = [...visible];
       if (event.type === "enter") {
         visible.add(who);
         entering.add(who);
@@ -409,7 +419,7 @@ function storyboardPreview(board) {
       if (offscreen) voiceover.add(who);
       const staging = board.thought_staging?.[event.id];
       return {
-        key, eventId: event.id,
+        key, eventId: event.id, inFrame,
         type: event.type,
         staging,
         location: board.event_locations?.[event.id], shotIndex: index,
@@ -460,9 +470,12 @@ function storyboardPreview(board) {
         starts.set(event.eventId, "第 " + block.act + " 幕第 " + (event.performanceNumber || event.number) + " 条前");
       }
     }
-    shot.cameraCuts = shot.cameraCuts.map(cut => ({
-      ...cut, label: (starts.get(cut.before_event) || "本镜内") + "切至" + (SHOT_FRAMINGS[cut.framing] || "其他景别"),
-    }));
+    shot.cameraCuts = shot.cameraCuts.map(cut => {
+      const pair = cut.framing === "two_shot" && pairs?.[cut.before_event];
+      const sides = shotPairLabel(roles, pair);
+      return {...cut, label: (starts.get(cut.before_event) || "本镜内") + "切至"
+        + (SHOT_FRAMINGS[cut.framing] || "其他景别") + (sides ? " · " + sides : "")};
+    });
     if (!declaresCast) return;
     const sourceEvents = new Map(shot.events.map(event => [event.eventId, event]));
     const cast = new Map();
@@ -481,6 +494,8 @@ function storyboardPreview(board) {
       if (!present) { known = false; continue; }
       for (const name of present) mark(name, index ? "场景在场" : "开镜在场");
       for (const event of block.events) {
+        sourceEvents.get(event.eventId).inFrame = block.split ? []
+          : roles.filter(r => present.has(r.name)).map(r => r.id);
         if (event.type === "enter") {
           moveIntoScene(block, present, event.actor);
           mark(event.actor, "本镜入场");

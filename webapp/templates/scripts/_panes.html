@@ -24,7 +24,7 @@
                   </template>
                 </div>
 
-                {{ storyboard_cards('storyboardPreview(board).shots', 'shot-', true) }}
+                {{ storyboard_cards('storyboardPreview(board, editorAuthoring?.shot_pairs).shots', 'shot-', true) }}
 
                 <details class="preview-block" x-show="board.scene || board.setting">
                   <summary>场景与表演设定</summary>

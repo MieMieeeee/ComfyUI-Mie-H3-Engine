@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from mie_craft.script import contract
 from tela_production.preflight import estimate as review_estimate
+from . import shot_pairs
 
 CONNECTION_RULES = """
 分镜连接规则：首镜直接开场。同一场景的连续表演优先完整保留，尤其是画外提问与画内回答。轮流说话、换语言、切景别都不要求另起采样段。
@@ -63,7 +64,7 @@ timing 用镜号（整数），秒数为该镜总时长，给已有表演留时�
 优先识别分屏调整。若调整已有两地通话的单人画面/分屏切换时，保持地点、人物和表演不变，单独返回 {"visits":[{"start":1,"name":"甲的客厅","en":"Living room","blocking":{"甲":"坐在沙发上"},"blocking_en":{"甲":"seated on the sofa"}},{"start":2,"name":"两地分屏","en":"Two separate living rooms","blocking":{"甲":"左屏沙发上","乙":"右屏桌旁"},"blocking_en":{"甲":"left panel on the sofa","乙":"right panel by the desk"},"split":{"left":"甲","right":"乙"}}]}。
 visits 覆盖全剧，从事件1开始，每次换画面才新建一项，start 为原稿全局事件编号。每个单人画面只列本地可见人物，同一人连续说话合并。仅分屏段有 split，左右人物按实际原名写。最后一幕才分屏时，前面按发言人切单人画面，最后反应或最后一句才开始分屏。严禁用 two_shot 代替两地分屏。绝不另加事件、时长、进出场。地点 en 只写简短英文环境。
 若用户要求改剧情或拍法无法表示，只返回 {"blocked":"story"} 或 {"blocked":"camera"}，不要擅自替换为其他修改。"""
-SYSTEM += PERFORMANCE_RULE + CONNECTION_RULES + """
+SYSTEM += "\n" + shot_pairs.RULE + "\n" + PERFORMANCE_RULE + CONNECTION_RULES + """
 修改与上一镜的连接用 connections 数组，例如 {"connections":[{"shot":2,"connection":{"mode":"audio_only","reason":"画面换场，继续上一镜的旁白。"}}]}。
 只填要修改的镜号，首镜不能指定。拆合分镜时用新镜号。修改连接不改剧情、时长和镜内景别。"""
 
@@ -111,21 +112,21 @@ def _regroup(board, events, starts, boundaries):
     board["shots"] = shots
 
 
-def apply_suggestion(base, plan, target=""):
+def apply_suggestion(base, plan, target="", *, allow_unchanged=False):
     """Resolve duplicate opening/cut instructions only for one continuous shot."""
     from webapp.services.script_application import _locations
 
     shots = base["shots"]
     if (len(shots) != 1 or not isinstance(plan, dict) or not plan.get("cuts")
             or not isinstance(plan.get("camera", {}), dict)):
-        return apply(base, plan, target)
+        return apply(base, plan, target, allow_unchanged=allow_unchanged)
 
     events = shots[0]["events"]
     entries = dict(_entries(plan["cuts"], "event", "framing", range(1, len(events)+1)))
     starts = plan.get("starts", [1])
     places = {(p.get("kind"), p["name"], p.get("id")) for _, _, p, _, _ in _locations(base)}
     if len(places) != 1:
-        return apply(base, plan, target)
+        return apply(base, plan, target, allow_unchanged=allow_unchanged)
     # A model may express every internal cut twice. Keep the original timing
     # only when there are no independent shot edits or changes of location.
     if (isinstance(starts, list) and len(starts) > 1 and all(type(i) is int for i in starts)
@@ -138,10 +139,10 @@ def apply_suggestion(base, plan, target=""):
             raise ValueError("开场景别不一致，请只用 camera.framing 指定开场景别。")
         plan = dict(plan, camera={**camera, "framing": entries[1]},
                     cuts=[c for c in plan["cuts"] if c["event"] != 1])
-    return apply(base, plan, target)
+    return apply(base, plan, target, allow_unchanged=allow_unchanged)
 
 
-def apply(base, plan, target=""):
+def apply(base, plan, target="", *, allow_unchanged=False):
     """Only copy events from the validated source. Never consume model-authored events."""
     from webapp.services.script_application import _locations
 
@@ -224,7 +225,7 @@ def apply(base, plan, target=""):
                                  for i, s in enumerate(shots, 1) if i in scope)
             raise ValueError(f"这些时长无法分配给当前表演，请核对时长或切点。{estimates}") from exc
     result = contract.validate_v2(board)
-    if result == base:
+    if result == base and not allow_unchanged:
         raise ValueError("拍法没有变化，请指定新的连接方式、景别、切点或时长。")
     return result
 

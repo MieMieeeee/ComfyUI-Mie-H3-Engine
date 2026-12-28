@@ -2459,6 +2459,44 @@ def test_direct_save_from_confirmed_plot_needs_no_director_turn(page, with_decis
         assert "作者确认，甲的「？？？」改为「你好」。" in versions["items"][0]["note"]
 
 
+def test_two_shot_pair_preview_and_save(page):
+    from mie_craft.script import contract
+    from test_shot_pairs import example, PAIR
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    board = contract.validate_v2(example()["script"])
+    board["name"] = "双人景构图验收"
+    page.goto(BASE + "/scripts?chat=1")
+    page.evaluate("(s) => localStorage.setItem('mie-script-chat:v1',JSON.stringify(s))",
+                  {"draft":{"json":board}, "turns":[{"role":"user","content":"调整构图"}], "draftAt":1})
+    page.reload(wait_until="networkidle")
+    page.get_by_role("button", name="修改这一镜").nth(2).click()
+    button(page, "调整本镜拍法").click()
+    page.get_by_label("切换景别的位置").select_option("event_013")
+    page.get_by_label("切换为", exact=True).select_option("two_shot")
+    page.get_by_label("画面左侧", exact=True).select_option(PAIR["left"], timeout=4000)
+    page.get_by_label("画面右侧", exact=True).select_option(PAIR["right"])
+    page.get_by_label("前后关系", exact=True).select_option("left")
+    button(page, "预览拍法修改").click()
+    page.locator(".writing-diff:visible", has_text="左侧 插队大姐（稍靠后） · 右侧 点餐顾客").wait_for(timeout=5000)
+    page.reload(wait_until="networkidle")
+    button(page, "采纳修改").click()
+    with page.expect_response(lambda r: r.url.endswith("/api/scripts") and r.request.method == "POST") as saved:
+        button(page, "保存剧本资产").click()
+    assert saved.value.ok, saved.value.text()
+    row = api_get("/api/scripts/" + urllib.parse.quote(board["name"]))
+    assert row["authoring"]["shot_pairs"] == {"event_013":PAIR}
+    assert row["json"]["shots"][2]["events"] == board["shots"][2]["events"]
+    page.goto(BASE + "/apply?script=" + urllib.parse.quote(board["name"]), wait_until="networkidle")
+    button(page, "展开全部设置").click(timeout=5000)
+    timeline = page.locator(".ap-toggle", has_text="逐幕预览")
+    if timeline.get_attribute("aria-expanded") != "true":
+        timeline.click()
+    page.locator(".ap-strip button", has_text="第 3 幕").first.click(timeout=5000)
+    page.locator(".ap-events", has_text="切至双人景 · 左侧 插队大姐（稍靠后） · 右侧 点餐顾客").wait_for(timeout=5000)
+    assert not errors
+
+
 def test_director_phone_review_controls_do_not_rewrite_story(page):
     from mie_craft.script import contract
     from test_production_review import phone_call

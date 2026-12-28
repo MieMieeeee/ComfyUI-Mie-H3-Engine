@@ -616,7 +616,7 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
     """Only translate the confirmed story. The model cannot rewrite shots or timing."""
     from mie_craft.script import contract
     from mie_craft.script.review import check_execution_grounding
-    from . import beat_edit, director, story_outline, story_trace
+    from . import beat_edit, director, shot_pairs, story_outline, story_trace
     from .production_review import storyboard_warnings
 
     director.plan_visits(board, cut_before, slow_events)
@@ -633,7 +633,7 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
         payload["shot_starts"] = [s["events"][0]["id"] for s in board["shots"]]
         prompt += ('\n按 camera_requests 额外给顶层 camera 默认拍法和 cuts 镜内切点。'
                    '例如 {"camera":{"framing":"medium_shot"},"cuts":[{"event":2,"framing":"close_up"}]}。'
-                   'event 为全剧条号，不在镜头开头或同拍中间切换。')
+                   'event 为全剧条号，不在镜头开头或同拍中间切换。' + shot_pairs.RULE)
 
     def parse(data):
         source = data.get("execution", data)
@@ -655,18 +655,19 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
         check_execution_grounding(result)
         writer.defaults = data.get("casting_defaults") or {}
         notes = []
+        pairs = {}
         if cameras:
             try:
-                result = director.apply_suggestion(result, {k:data[k] for k in ("cuts","camera") if data.get(k)})
+                result, pairs = shot_pairs.compose(result, {k:data[k] for k in ("cuts","camera") if data.get(k)})
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
                 story_trace.record("storyboard", "camera_skipped", exc=exc)
                 notes.append("沿用当前拍法，可以在分镜表中调整景别和切点。")
-        return result, notes
+        return result, notes, pairs
 
     connector = writer.connector
     if hasattr(connector, "timeout"):
         connector.timeout = max(connector.timeout or 0, 90)
-    asset, notes = story_outline._ask(connector, prompt, json.dumps(payload, ensure_ascii=False),
+    asset, notes, pairs = story_outline._ask(connector, prompt, json.dumps(payload, ensure_ascii=False),
                                       parse, stage="storyboard", temperature=.15, attempts=2, max_tokens=8192)
     attempt = story_trace.current_attempt("storyboard")
     beat_edit.repair_directions(asset)
@@ -677,6 +678,7 @@ def _recommended_board(board, author_intent, cut_before, slow_events):
                        events_per_shot=[len(s["events"]) for s in asset["shots"]],
                        duration_seconds=[s["duration_seconds"] for s in asset["shots"]])
     return {"json":contract.tag_cast(asset), "notes":storyboard_warnings(asset) + notes,
+            **({"shot_pairs": pairs} if pairs else {}),
             "author_intent":author_intent, "cut_before":cut_before,
             **({"slow_events":slow_events} if slow_events else {})}
 

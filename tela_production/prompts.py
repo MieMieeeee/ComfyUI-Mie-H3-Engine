@@ -60,6 +60,20 @@ def _narrated_order(events, beats, cuts, roles, visible, script):
     return ordered
 
 
+def _pair_direction(pair, subjects, visible):
+    if not isinstance(pair, dict):
+        return ""
+    left, right = pair.get("left"), pair.get("right")
+    if (left == right or not all(isinstance(role, str) and role in visible and role in subjects
+                                 for role in (left, right))):
+        return ""
+    a, b = f"{subjects[left]} on screen left", f"{subjects[right]} on screen right"
+    if pair.get("behind") == "right":
+        return f"Frame {b} just behind {a}, both faces visible. "
+    link = " just behind " if pair.get("behind") == "left" else " and "
+    return f"Frame {a}{link}{b}, both faces visible. "
+
+
 def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video, context,
                    entering, visible_at_line, *, cards=None, notes=None, multi_scene=False, inherited=()):
     cards = cards or {}
@@ -270,7 +284,9 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
     following = {e["id"]: nxt for e, nxt in zip(events, events[1:])}
     vocal_actions = {e["id"] for e in events if audible(e, script) and e["id"] not in folded}
     emitted_beats = set()
+    in_frame = set(present) - set(entering)
     for shot_index, shot in enumerate(shots):
+        composition = ""
         cuts = {c["before_event"]: c["framing"] for c in shot.get("camera_cuts", [])}
         ordered = [e["id"] for e in shot["events"][1:] if e["id"] in cuts]
         if list(cuts) != ordered or len(cuts) != len(shot.get("camera_cuts", [])):
@@ -289,6 +305,13 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
         for i, event in enumerate(ordered_events):
             eid, who = event["id"], event["character"]
             boundary = shot["events"][i]["id"]
+            original = shot["events"][i]
+            if cuts.get(boundary) == "two_shot":
+                composition = _pair_direction(act.get("shot_pairs", {}).get(boundary), subjects, in_frame)
+            if original["type"] == "enter":
+                in_frame.add(original["character"])
+            elif original["type"] == "exit":
+                in_frame.discard(original["character"])
             if (not i and not handoff) or boundary in cuts:
                 n += 1
                 framing, movement, view = staging.opening(camera, scene)
@@ -317,6 +340,10 @@ def compile_prompt(script, act, scene, shots, portraits, voices, scenery, video,
                 elif starts[beat] != shot["events"][0]["id"]:
                     prefix = "Next, "
                 emitted_beats.add(beat)
+            # The opening action may be folded into the line on the same beat.
+            if composition:
+                prefix += composition
+                composition = ""
             if event["type"] != "dialogue":
                 action = direction(execution["directions"].get(eid, event["text"]), eid)
                 actors = script.get("action_participants", {}).get(eid, [who])

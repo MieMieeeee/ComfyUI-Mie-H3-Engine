@@ -459,6 +459,9 @@
                   :value="times[act.id]||''" @input="times[act.id]=Number($event.target.value);audit=[]"></label></template>
               </div>
               <ol class="ap-events"><template x-for="(ev,i) in events" :key="ev.id"><li :data-event="ev.id">
+                <template x-if="data.authoring?.shot_pairs?.[ev.id]">
+                  <div class="ap-accent" x-text="'切至双人景 · ' + shotPairLabel(data.script.roles, data.authoring.shot_pairs[ev.id])"></div>
+                </template>
                 <small class="ap-accent" x-show="beatLabel(ev)" x-text="beatLabel(ev)"></small>
                 <small x-text="(i+1)+' · '+(data.script.action_participants?.[ev.id]||[ev.character]).map(id=>roleName(id)).join('、')"></small>
                 <span x-show="data.script.thought_staging?.[ev.id]?.performance" x-text="data.script.thought_staging?.[ev.id]?.performance"></span>

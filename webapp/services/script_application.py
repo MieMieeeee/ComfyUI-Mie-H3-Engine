@@ -569,8 +569,10 @@ def _fill(draft, choices, times):
     if any(a.get("needs_duration") for a in draft["acts"]) and all(a["duration_seconds"] for a in draft["acts"]):
         draft["script"]["target_duration_seconds"] = sum(a["duration_seconds"] for a in draft["acts"])
         draft["script"]["continuation_overlap_frames"] = 0
+    pairs = draft.get("authoring", {}).get("shot_pairs")
+    inputs = {"slots": fingerprints, "shot_pairs": pairs} if pairs else fingerprints
     draft.update(bindings=list(bindings.values()), errors=errors, choices=choices, times=times,
-                 input_hash=digest(fingerprints), slot_hashes=fingerprints)
+                 input_hash=digest(inputs), slot_hashes=fingerprints)
 
 
 def _path(board_hash, title):
@@ -984,12 +986,16 @@ def _listeners(draft):
 
 
 def handoff(draft):
+    from . import shot_pairs
     if draft["errors"]:
         raise ValueError("存在未解决的制作要求")
     bindings = []
     acts = [{k:v for k,v in act.items() if k != "needs_duration"} for act in draft["acts"]]
     listeners = _listeners(draft)
+    pairs = shot_pairs.clean(draft["script"], draft.get("authoring", {}).get("shot_pairs"))
     for act in acts:
+        if framed := {k:pairs[k] for k in act["event_ids"] if k in pairs}:
+            act["shot_pairs"] = framed
         addressed = {k:listeners[k] for k in act["event_ids"] if k in listeners}
         if addressed:
             act["listeners"] = addressed

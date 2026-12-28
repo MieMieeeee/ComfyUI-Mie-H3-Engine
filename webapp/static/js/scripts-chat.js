@@ -485,7 +485,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
     async previewDirectorPlan(plan, target) {
       const source = this.draft;
       const data = await api.post("/api/scripts/auto", {
-        mode:"revise", base_asset:source.json, discussion:{target, director_plan:plan},
+        mode:"revise", base_asset:source.json, discussion:{target, director_plan:plan, shot_pairs:source.shot_pairs},
       });
       if (source !== this.draft || this.proposal) throw new Error("分镜已变化，请重新选择。");
       data.author_intent ??= source.author_intent;
@@ -808,7 +808,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
     },
 
     get reviewShots() {
-      const shots = storyboardPreview(this.reviewBoard).shots;
+      const shots = storyboardPreview(this.reviewBoard, this.reviewItem?.shot_pairs).shots;
       shots.forEach(shot => {
         const speakers = new Set(shot.events.filter(e => e.type === "dialogue").map(e => e.actor));
         shot.silent = shot.cast.filter(r => !speakers.has(r.name)).map(r => r.name);
@@ -824,11 +824,23 @@ function scriptConversation(looks = {}, allowReplay = false) {
       }))).slice(1);
     },
 
+    get pairRoles() {
+      const shot = this.reviewShots.find(s => s.id === this.target);
+      const ids = shot?.events.find(e => e.eventId === this.quick.event)?.inFrame || [];
+      return (this.reviewBoard?.roles || []).filter(r => ids.includes(r.id));
+    },
+
+    loadCut(id) {
+      const pair = this.draft.shot_pairs?.[id];
+      this.quick.cut = this.selectedShot?.camera_cuts?.find(c => c.before_event === id)?.framing || "close_up";
+      Object.assign(this.quick, {left:pair?.left || "", right:pair?.right || "", behind:pair?.behind || ""});
+    },
+
     toggleCamera() {
       this.quickOpen = !this.quickOpen;
       if (this.quickOpen) this.quick = {
         ...this.draft.json.camera, seconds: this.selectedShot?.duration_seconds.toFixed(2),
-        event: "", cut: "close_up", connection: this.selectedShot?.connection?.mode || "",
+        event: "", cut: "close_up", left:"", right:"", behind:"", connection: this.selectedShot?.connection?.mode || "",
       };
       this.chatError = "";
     },
@@ -851,13 +863,19 @@ function scriptConversation(looks = {}, allowReplay = false) {
           plan.timing = [{shot: board.shots.findIndex(s => s.id === this.target) + 1, seconds: Number(seconds)}];
         }
         if (event) plan.cuts = [{event: board.shots.flatMap(s => s.events).findIndex(e => e.id === event) + 1, framing: cut || null}];
+        if (event && cut === "two_shot") {
+          const {left, right, behind} = this.quick;
+          if ((left || right) && (!left || !right || left === right)) {
+            this.chatError = "请选择两位不同的在场人物，或把两侧都留给导演安排。";
+            return;
+          }
+          plan.cuts[0].pair = left ? {left, right, behind} : null;
+        }
       }
       this.busy = "draft";
       this.chatError = "";
       try {
-        this.proposal = await api.post("/api/scripts/auto", {
-          mode: "revise", base_asset: board, discussion: {target: this.target, director_plan: plan},
-        });
+        await this.previewDirectorPlan(plan, this.target);
         this.quickOpen = false;
         this.stashChat();
         this.$nextTick(() => this.$refs.chatPreview?.scrollIntoView({block: "start"}));
@@ -961,6 +979,8 @@ function scriptConversation(looks = {}, allowReplay = false) {
             shots: this.reviewBoard.shots.filter(s => !this.target || s.id === this.target).map((shot,index) => ({
               ...shot, 镜号: this.target ? this.reviewBoard.shots.indexOf(shot)+1 : index+1,
               events: shot.events.map(({text,...event}) => ({
+                双人景构图: this.reviewItem.shot_pairs?.[event.id]
+                  ? shotPairLabel(this.reviewBoard.roles, this.reviewItem.shot_pairs[event.id]) : undefined,
                 ...event, [event.type === "dialogue" ? "台词" : "无声表演"]:text,
               })),
             })),
@@ -1128,7 +1148,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
     },
     seedDraft() {
       const saved = this.isDirty || !this.editorOrigin ? null : this.editorAuthoring;
-      return {json:this.chatSeed, notes:[], author_intent:saved?.intent, slow_events:saved?.slow_events};
+      return {json:this.chatSeed, notes:[], author_intent:saved?.intent, slow_events:saved?.slow_events, shot_pairs:saved?.shot_pairs};
     },
     cameraRequest(item, target) {
       return {stage:"camera", json:this.styledBoard(item.json), target,
@@ -1137,7 +1157,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
     authoringRecord(item) {
       const review = item.authorReview;
       const whole = review?.stage === "camera" && !review.target && Array.isArray(review.checks);
-      return {intent:item.author_intent || this.outline?.intent, slow_events:item.slow_events,
+      return {intent:item.author_intent || this.outline?.intent, slow_events:item.slow_events, shot_pairs:item.shot_pairs,
         camera:{incomplete:!whole || !!review.incomplete || !!review.error,
           checks:whole ? review.checks.map(({shot,note,fix})=>({shot,note,fix})) : []}};
     },
@@ -1219,6 +1239,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
           discussion: this.draft ? {
             turns: recent.slice(-40).map(({role, content}) => ({role, content})),
             instruction, target: this.target,
+            shot_pairs: this.reviewItem?.shot_pairs,
             author_intent: this.reviewItem?.author_intent || this.outline?.intent,
           } : undefined,
           outline: this.draft ? undefined : this.outline || undefined,
@@ -1278,7 +1299,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
 
     get changes() {
       if (!this.proposal) return [];
-      const summarize = (board) => storyboardPreview(board).shots.map(s => ({
+      const summarize = (item) => storyboardPreview(item.json, item.shot_pairs).shots.map(s => ({
         id: s.id, index: s.index,
         text: [s.seconds.toFixed(1) + " 秒 · " + s.cameraLabel, [s.transition,s.connectionReason].filter(Boolean).join(" · "),
           s.cast.map(r => r.name + "（" + r.status + "）").join("、"),
@@ -1289,7 +1310,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
             (e.actors?.join("、") || e.actor) + " · " + e.label + "：" + e.text,
           ])].join("\n")
       }));
-      const old = summarize(this.draft.json), next = summarize(this.proposal.json);
+      const old = summarize(this.draft), next = summarize(this.proposal);
       const ids = [...new Set([...next, ...old].map(s => s.id))];
       return ids.flatMap(id => {
         const a = old.find(s => s.id === id), b = next.find(s => s.id === id);

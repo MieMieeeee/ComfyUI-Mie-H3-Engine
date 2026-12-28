@@ -516,7 +516,7 @@
                       <option value="audio_video">音画续接 · 声画都延续</option>
                     </select></label>
                   </template>
-                  <label x-show="selectedShot?.events.length > 1">切换景别的位置<select aria-label="切换景别的位置" class="input" x-model="quick.event">
+                  <label x-show="selectedShot?.events.length > 1">切换景别的位置<select aria-label="切换景别的位置" class="input" x-model="quick.event" @change="loadCut($event.target.value)">
                     <option value="">保留原切点</option>
                     <template x-for="e in cutOptions" :key="e.id"><option :value="e.id" x-text="e.label"></option></template>
                   </select></label>
@@ -524,6 +524,19 @@
                     <template x-for="(name,key) in shotFramings" :key="key"><option :value="key" x-text="name" :selected="quick.cut === key"></option></template>
                     <option value="">移除切点</option>
                   </select></label>
+                  <template x-if="quick.event && quick.cut === 'two_shot' && pairRoles.length >= 2">
+                    <div class="stack">
+                      {% for side, label in [('left','画面左侧'),('right','画面右侧')] %}
+                      <label>{{ label }}<select class="input" aria-label="{{ label }}" x-model="quick.{{ side }}">
+                        <option value="">导演安排</option>
+                        <template x-for="r in pairRoles" :key="r.id"><option :value="r.id" :selected="quick.{{ side }} === r.id" x-text="r.name"></option></template>
+                      </select></label>
+                      {% endfor %}
+                      <label x-show="quick.left && quick.right">前后关系<select class="input" aria-label="前后关系" x-model="quick.behind">
+                        <option value="">不指定</option><option value="left">左侧稍靠后</option><option value="right">右侧稍靠后</option>
+                      </select></label>
+                    </div>
+                  </template>
                   <small class="muted">时长会对齐可用帧数，以预览为准。</small>
                 </div>
               </template>

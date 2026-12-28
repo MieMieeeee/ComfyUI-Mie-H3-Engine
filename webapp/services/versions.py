@@ -275,7 +275,7 @@ def authoring_for(name, board, number=None):
 
 def _authoring(data, board):
     """Keep evidence and review notes outside the portable Craft V2 document."""
-    from . import material
+    from . import material, shot_pairs
     if not isinstance(data, dict):
         raise ValueError("创作依据格式无效")
     result = {}
@@ -288,6 +288,8 @@ def _authoring(data, board):
         raise ValueError("慢速发言必须指向本版的对白。")
     if slow:
         result["slow_events"] = sorted(set(slow))
+    if pairs := shot_pairs.clean(board, data.get("shot_pairs")):
+        result["shot_pairs"] = pairs
     review = data.get("camera")
     if review is not None:
         if not isinstance(review, dict):
@@ -364,6 +366,11 @@ def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool, copy
         authoring = previous if live and story(live) == story(cleaned) else {}
         if authoring and fingerprint(live) != digest:
             authoring = {k:v for k,v in authoring.items() if k != "camera"}
+            if "shot_pairs" in authoring:
+                from . import shot_pairs
+                pairs = shot_pairs.clean(cleaned, authoring.pop("shot_pairs"))
+                if pairs:
+                    authoring["shot_pairs"] = pairs
     else:
         authoring = _authoring(authoring, cleaned)
     if isinstance(live, dict) and fingerprint(live) == digest and authoring == previous:

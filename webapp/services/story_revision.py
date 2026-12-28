@@ -422,12 +422,18 @@ def revise(base, discussion):
         "最后要求": note,
     }
     if discussion.get("edit_story") is not True or "director_plan" in discussion:
-        from webapp.services import director
+        from webapp.services import director, shot_pairs
         from webapp.services.production_review import storyboard_warnings
 
+        previous = shot_pairs.clean(board, discussion.get("shot_pairs"))
+        pairs = previous
         if "director_plan" in discussion:
-            asset = director.apply(board, discussion["director_plan"], target)
+            asset, pairs = shot_pairs.compose(board, discussion["director_plan"], previous, target, manual=True)
         else:
+            names = {r["id"]: r["name"] for r in board["roles"]}
+            for row, event in zip(rows, (e for s in board["shots"] for e in s["events"])):
+                if pair := previous.get(event["id"]):
+                    row["pair"] = {k: names[v] if k != "behind" else v for k, v in pair.items()}
             context["默认拍法"] = board["camera"]
             context["当前要执行的作者要求"] = latest
             context["规则"] = "原稿已经包含上次采纳或预览的调整。只改本轮新增要求。仅调整停顿时只交 timing，seconds 是新的镜头总时长。"
@@ -444,7 +450,7 @@ def revise(base, discussion):
             # scene. Check camera-only alternatives once before asking to unlock.
             recheck = bool(turns)
             def read_camera(plan):
-                nonlocal recheck
+                nonlocal recheck, pairs
                 if plan in ({"blocked": "story"}, {"blocked": "camera"}):
                     if recheck:
                         recheck = False
@@ -457,7 +463,8 @@ def revise(base, discussion):
                     if layout[0]["event_locations"] == board.get("event_locations") and layout[0]["shots"] == board["shots"]:
                         raise ValueError("这些分屏安排与当前稿相同。若只调整时长，请仅提交 timing。")
                     return layout
-                return director.apply_suggestion(board, plan, target)
+                updated, pairs = shot_pairs.compose(board, plan, previous, target)
+                return updated
 
             asset = outline._ask(autodraft._connector(), director.SYSTEM,
                                  json.dumps(context, ensure_ascii=False), read_camera)
@@ -468,11 +475,14 @@ def revise(base, discussion):
                 director.complete_connections(asset)
                 asset = contract.validate_v2(asset)
                 check_execution_grounding(asset)
+                pairs = shot_pairs.clean(asset, previous)
             if "blocked" in asset:
                 director.apply(board, asset, target)
-        if asset == board:
+        if asset == board and pairs == previous:
             raise ValueError("本轮没有改变分镜，已保留之前的版本。请指定要调整的镜号和内容。")
         result = {"json": asset, "notes": storyboard_warnings(asset)}
+        if pairs or previous:
+            result["shot_pairs"] = pairs
         if asset.get("event_locations") != board.get("event_locations") and discussion.get("author_intent"):
             from . import material
             intent = material.checked(discussion["author_intent"])
