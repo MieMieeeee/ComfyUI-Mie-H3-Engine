@@ -2017,6 +2017,49 @@ def test_script_application_from_saved_pie(page):
     assert not errors
 
 
+def test_application_suggests_recurring_portrait_without_replacing_voice(page):
+    _api_put_character("独立声样")
+    _api_put_character("跨幕形象")
+    script = _stub_asset("换场独白")
+    script["shots"][0]["duration_seconds"] = 2
+    script["shots"].append(dict(id="scene_02", duration_seconds=2,
+        connection=dict(mode="hard_cut", reason="回到工位"),
+        events=[dict(script["shots"][0]["events"][0], id="event_002", text="怎么会呢？")]))
+    script["source_script"] += "\n甲：怎么会呢？"
+    script["target_duration_seconds"] = 4
+    saved = page.request.post(BASE+"/api/scripts", data={"json":script})
+    assert saved.ok, saved.text()
+    page.set_default_timeout(5000)
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(script["name"]), wait_until="networkidle")
+    prompt = page.get_by_label("跨幕角色参考", exact=True)
+    choose = prompt.get_by_role("button", name="为甲选参考图")
+    assert "第 1、2 幕" in choose.inner_text()
+    gallery = page.locator("dialog.ap-modal[open]")
+    page.get_by_role("button", name="选声音", exact=True).click()
+    gallery.locator("button", has_text="独立声样").click()
+    choose.click()
+    gallery.get_by_text("只更换形象，保留当前声音设置。").wait_for()
+    gallery.locator("button", has_text="跨幕形象").click()
+    prompt.wait_for(state="hidden")
+    with page.expect_response(lambda r:"/api/script-applications/" in r.url and r.request.method=="POST") as response:
+        button(page,"保存方案").click()
+    choices = response.value.json()["choices"]
+    assert choices["portrait:character_1"]["name"] == "跨幕形象"
+    assert choices["voice:character_1"]["name"] == "独立声样"
+    page.reload(wait_until="networkidle")
+    assert not prompt.is_visible() and not errors
+    button(page,"展开全部设置").click()
+    page.get_by_label("甲 · 形象的处理方式",exact=True).select_option("text")
+    choose.click()
+    gallery.get_by_label("上传角色图").set_input_files(
+        {"name":"portrait.png", "mimeType":"image/png", "buffer":png_bytes()})
+    prompt.wait_for(state="hidden")
+    assert page.get_by_label("甲 · 音色的资产",exact=True).input_value()=="独立声样"
+    assert not errors
+
+
 def test_application_legacy_voice_quickfill_preserves_optional_portrait(page):
     from pathlib import Path
     script=json.loads((Path(__file__).resolve().parents[1]/"webapp/examples/red_bean.application.json").read_text("utf8"))["script"]
@@ -2060,6 +2103,7 @@ def test_application_text_without_assets_reopens(page):
     page.on("pageerror",lambda exc:errors.append(str(exc)))
     page.set_default_timeout(5000)
     page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]),wait_until="networkidle")
+    assert not page.get_by_label("跨幕角色参考", exact=True).is_visible()
     button(page,"展开全部设置").click()
     page.get_by_label("甲的处理方式",exact=True).select_option("text")
     description = page.get_by_label("甲 · 形象的英文描述",exact=True)

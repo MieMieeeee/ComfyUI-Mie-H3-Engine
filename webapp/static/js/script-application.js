@@ -222,6 +222,11 @@ function scriptApplication() {
       });
     },
     get actors() {return this.cardsFor(this.rows.filter(s=>s.role_id && !s.shot_id),true)},
+    get portraitSuggestions() {
+      // A voice may span more acts than the actor appears in. Pick only the portrait.
+      return this.cardsFor(this.rows.filter(row => row.kind==="portrait" && !row.shot_id &&
+        row.acts.length>1 && ["h3","text"].includes(row.choice.mode)));
+    },
     get scene() {return this.data?.scenes[this.sceneIndex]},
     get act() {return this.data?.acts[this.actIndex]},
     get sceneCards() {return this.cardsFor(this.rows.filter(s=>s.scene_id===this.scene?.id && !s.shot_id))},

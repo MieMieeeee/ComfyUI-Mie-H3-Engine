@@ -42,6 +42,9 @@
 .ap-picture>small {grid-column:1/-1}
 .ap-cast {padding:16px 18px 18px}
 .ap-section {margin:0 0 14px;gap:15px}
+.ap-portrait-suggestions {margin-bottom:14px;padding:12px 14px;border-radius:10px;background:var(--tint)}
+.ap-portrait-suggestions strong {color:var(--theme-accent-300);margin-right:8px}
+.ap-portrait-suggestions .ap-line {margin-top:9px}
 .ap-actors {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(295px,100%),1fr));gap:16px;align-items:stretch}
 .ap-actor,.ap-library article {border:1px solid var(--line);border-radius:14px;padding:16px;background:var(--bg-panel);min-width:0}
 .ap-actor:focus-within {border-color:var(--theme-accent-400)}

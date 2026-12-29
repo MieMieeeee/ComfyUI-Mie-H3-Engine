@@ -309,9 +309,20 @@
       <p class="err" x-show="missingVisuals.length" x-text="'第 '+missingVisuals.join('、')+' 幕选了声样但没有画面参考。请补一张角色图、场景图或构图，或改用文字音色或自由生成。'"></p>
       <section class="ap-cast" aria-label="选择演员">
         <div class="ap-line ap-section"><h3>演员与声音</h3>
-          <small class="muted">不选演员也能直接制作，由 H3 生成形象与声音</small>
+          <small class="muted" x-show="!portraitSuggestions.length">可单独选择形象和声音，未选的部分由 H3 生成</small>
           <button class="ap-link" @click="openAdvanced()">展开全部设置</button>
         </div>
+        <section class="ap-portrait-suggestions" x-show="portraitSuggestions.length" aria-label="跨幕角色参考">
+          <strong>建议为跨幕角色选参考图</strong>
+          <span>同一角色共用一张图，换场时更容易保持长相和服装一致。也可以直接制作。</span>
+          <div class="ap-line">
+            <template x-for="card in portraitSuggestions" :key="card.slot_id">
+              <button class="btn" :disabled="busy" @click="openPicker(card)"
+                      :aria-label="'为'+roleName(card.role_id)+'选参考图'"
+                      x-text="roleName(card.role_id)+' · 第 '+card.acts.join('、')+' 幕 · 选参考图'"></button>
+            </template>
+          </div>
+        </section>
       <p class="small warn" x-show="data.restored_portraits?.length" x-text="'已恢复使用整张角色图，请核对' + (data.restored_portraits || []).join('、') + '的形象与构图。'"></p>
       <div class="ap-actors">
         <template x-for="card in actors" :key="card.slot_id">
@@ -844,7 +855,14 @@
   </dialog>
   <dialog x-ref="gallery" class="ap-modal">
     <div class="ap-line"><h3 x-text="picker?.label"></h3><input type="search" class="input" placeholder="查找素材" x-model="search"><button class="btn" @click="$refs.gallery.close()">关闭</button></div>
-    <p class="muted" x-show="!picker?.options.length">素材库里还没有可选项。关闭后可选择上传或现在生成。</p>
+    <template x-if="picker?.kind==='portrait' && !picker.role">
+      <div class="ap-line">
+        <label class="btn">上传角色图<input type="file" hidden accept=".jpg,.jpeg,.png,.webp"
+          @change="if($event.target.files.length){$refs.gallery.close();upload(picker.parts[0],$event.target)}"></label>
+        <small>只更换形象，保留当前声音设置。</small>
+      </div>
+    </template>
+    <p class="muted" x-show="!picker?.options.length && !(picker?.kind==='portrait' && !picker.role)">素材库里还没有可选项。关闭后可选择上传或现在生成。</p>
     <div class="ap-library">
       <template x-for="n in (picker?.options||[]).filter(n=>n.includes(search))" :key="n">
         <article>
