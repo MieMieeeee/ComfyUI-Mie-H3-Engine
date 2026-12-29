@@ -356,9 +356,11 @@ def create_app() -> Flask:
     def api_scripts():
         # ``items`` is additive metadata for the list view; ``names`` stays
         # the canonical field the video page and older clients read.
+        counts = runner.script_job_counts()
         return jsonify({
             "names": library.list_storyboards(),
-            "items": library.list_storyboards_meta(),
+            "items": [dict(item, job_count=counts[item["name"]])
+                      for item in library.list_storyboards_meta()],
         })
 
     @app.route("/api/scripts/<name>")
@@ -389,6 +391,7 @@ def create_app() -> Flask:
                 create_only=data.get("on_exists") == "create",
                 authoring=data.get("authoring"),
                 copy_from=data.get("copy_from"),
+                expected_current=data.get("expected_current"),
                 expected_revision=data.get("expected_revision")))
         except versions.RevisionConflict as exc:
             return jsonify({"error": str(exc), "code": "conflict"}), 409
@@ -432,19 +435,35 @@ def create_app() -> Flask:
         """
         try:
             body = request.get_json(silent=True) or {}
-            return jsonify(versions.restore_version(name, number, body.get("expected_revision")))
+            return jsonify(versions.restore_version(name, number, body.get("expected_revision"),
+                                                    body.get("expected_current")))
         except versions.RevisionConflict as exc:
             return jsonify({"error": str(exc)}), 409
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 404
 
+    @app.route("/api/scripts/<name>/versions/<int:number>/activate", methods=["POST"])
     @app.route("/api/scripts/<name>/versions/<int:number>", methods=["DELETE"])
-    def api_delete_script_version(name, number):
-        """Throw an archived version away. The current one stays."""
+    def api_change_script_version(name, number):
+        """Select an existing snapshot or remove one without renumbering history."""
+        body = request.get_json(silent=True) if request.is_json else {}
+        if not isinstance(body, dict):
+            return jsonify(error="请核对剧本版本。"), 400
+        revision = body.get("expected_revision", request.args.get("expected_revision"))
+        current = body.get("expected_current", request.args.get("expected_current"))
+        change = versions.delete_version if request.method == "DELETE" else versions.activate_version
         try:
-            return jsonify(versions.delete_version(name, number))
-        except (FileNotFoundError, ValueError) as exc:
+            if isinstance(current, str) and current.isdecimal():
+                current = int(current)
+            return jsonify(change(name, number, revision, current))
+        except versions.RevisionConflict as exc:
+            return jsonify(error=str(exc), code="conflict"), 409
+        except FileNotFoundError as exc:
             return jsonify({"error": str(exc)}), 404
+        except ValueError as exc:
+            # Older clients could only delete archived versions.
+            legacy_delete = request.method == "DELETE" and revision is None and current is None
+            return jsonify(error=str(exc)), 404 if legacy_delete else 400
 
     @app.route("/api/scripts/validate", methods=["POST"])
     def api_validate_script():
@@ -462,8 +481,14 @@ def create_app() -> Flask:
 
     @app.route("/api/scripts/<name>/delete", methods=["POST"])
     def api_delete_script(name):
+        body = request.get_json(silent=True) if request.is_json else {}
+        if not isinstance(body, dict):
+            return jsonify(error="请核对剧本版本。"), 400
         try:
-            return jsonify(library.delete_storyboard(name))
+            return jsonify(library.delete_storyboard(name, body.get("expected_revision"),
+                                                     body.get("expected_current")))
+        except versions.RevisionConflict as exc:
+            return jsonify(error=str(exc), code="conflict"), 409
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 404
 
@@ -1127,6 +1152,7 @@ def create_app() -> Flask:
         answer = runner.jobs(page=page, per_page=per_page,
                              favorites_only=favorites, status=status,
                              query=query, grouped=grouped,
+                             script=request.args.get("script", ""),
                              source=request.args.get("source", "all"))
         # The last finished run comes along: the page shows it in the
         # progress badge, and a page that opens after the end has

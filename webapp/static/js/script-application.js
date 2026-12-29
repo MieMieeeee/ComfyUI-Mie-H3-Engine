@@ -1,5 +1,13 @@
 /* Author-facing selections only. Production consumes the confirmed document. */
 function scriptApplication() {
+  // Only resume navigation within this tab. Never carry over form edits or submit a job.
+  const lastPage = "h3:production-page:v1";
+  function rememberPage(query) {
+    try {
+      if (query) sessionStorage.setItem(lastPage, query.toString());
+      else sessionStorage.removeItem(lastPage);
+    } catch { /* The result URL still works without storage. */ }
+  }
   return {
     ...stageLayout(),
     names: [], name: "", title: "方案 1", data: null, changes: {}, times: {}, samples: {},
@@ -534,20 +542,29 @@ function scriptApplication() {
       this.$watch("quality",()=>{if(this.data)this.updateUrl()});
       this.$watch("error", value=>{if(value)this.$nextTick(()=>this.$refs.error?.scrollIntoView({block:"nearest"}))});
       this.refreshWorkflows();
-      const qs = new URLSearchParams(location.search);
-      if(qs.get("quality")==="standard")this.quality="standard";
-      this.name = qs.get("script") || "";
-      this.title = qs.get("title") || "方案 1";
+      let qs = new URLSearchParams(location.search);
+      const resume = !location.search;
+      if(resume){
+        try { qs = new URLSearchParams(sessionStorage.getItem(lastPage) || ""); } catch {}
+      }
       try {
         this.names = (await api.get("/api/scripts")).names;
+        if(resume && qs.has("script") && !this.names.includes(qs.get("script"))){
+          rememberPage(null);
+          this.notice="上次制作的剧本已不在库中，仍可从制作历史查看视频。";
+          return;
+        }
+        if(qs.get("quality")==="standard")this.quality="standard";
+        this.name = qs.get("script") || "";
+        this.title = qs.get("title") || "方案 1";
         if (this.name) {
-          await this.load(qs.get("job"));
+          await this.load(qs.get("job"), resume || qs.get("view")==="settings");
           if(this.data && ["suggest","fine"].includes(qs.get("mode"))) this.selectMode(qs.get("mode"));
         }
       } catch(e) { this.error = e.message; }
     },
     destroy() { this.loadId++;clearTimeout(this.checkTimer);this.polling=null;clearTimeout(this.identityTimer);clearTimeout(this.timer); this.resetJobWatch();this.stopPlayback(); },
-    async load(fromHistory=null) {
+    async load(fromHistory=null, keepSettings=false) {
       const load=++this.loadId;
       this.view="settings";this.receipt=null;this.activeJob="";this.submitting=false;this.actorOpen={};
       this.suggestions=false;this.expanded=false;this.checkedPlan=null;this.busy=false;
@@ -561,7 +578,11 @@ function scriptApplication() {
       this.error = this.notice = "";
       this.changes = {};
       this.times = {};
-      if (!this.name) return;
+      if (!this.name) {
+        rememberPage(null);
+        history.replaceState(null,"","/apply");
+        return;
+      }
       this.busy = true;
       try {
         const fresh=await api.get(this.endpoint);
@@ -580,7 +601,7 @@ function scriptApplication() {
           this.activeJob=fromHistory||last;
           if(fromHistory)this.view="result";
           this.checking=true;
-          this.watch(this.activeJob,this.endpoint,false,!fromHistory);
+          this.watch(this.activeJob,this.endpoint,false,!fromHistory,keepSettings);
         }
         this.updateUrl();
       } catch(e) { if(load===this.loadId)this.error = e.message; }
@@ -901,13 +922,14 @@ function scriptApplication() {
       this.suggestions=mode==="suggest";
     },
     updateUrl() {
-      if(!this.name)return;
+      if(!this.name || !this.data)return;
       const query=new URLSearchParams({script:this.name,title:this.title,quality:this.quality});
       if(this.view==="result" && this.activeJob){
         query.set("job",this.activeJob);
         if(this.job?.params?.quality)query.set("quality",this.job.params.quality);
       }
       history.replaceState(null,"","/apply?"+query);
+      if(this.view==="settings" || this.job?.job_id===this.activeJob)rememberPage(query);
     },
     settings(){
       this.$refs.resultVideo?.pause();
@@ -1096,7 +1118,7 @@ function scriptApplication() {
       this.notice="";this.checking=true;
       this.watch(this.activeJob,this.endpoint);
     },
-    async watch(id,key,refresh=false,cached=false) {
+    async watch(id,key,refresh=false,cached=false,keepSettings=false) {
       const token=++this.watchId;
       clearTimeout(this.jobTimer);
       try {
@@ -1117,10 +1139,12 @@ function scriptApplication() {
           this.settings();
           return;
         }
+        const firstResult = !this.job && this.view==="result";
         this.job=result;
+        if(firstResult)this.updateUrl();
         if(this.view==="result" && !refresh && ["standard","preview"].includes(p.quality))this.quality=p.quality;
         this.updatedAt=new Date().toLocaleTimeString();
-        if(cached && this.running && !this.edited){
+        if(cached && this.running && !this.edited && !keepSettings){
           this.quality=p.quality||this.quality;
           this.showJob();
           cached=false;
@@ -1152,7 +1176,7 @@ function scriptApplication() {
         }
         this.checking=true;
       }
-      this.jobTimer=setTimeout(()=>this.watch(id,key,false,cached),3500);
+      this.jobTimer=setTimeout(()=>this.watch(id,key,false,cached,keepSettings),3500);
     },
     videoReady(el) {
       if(!el.isConnected || el.getAttribute("src")!==this.videoUrl || !el.videoWidth)return;

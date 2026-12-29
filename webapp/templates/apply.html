@@ -253,7 +253,7 @@
           <span :aria-current="(view==='settings'?0:job?.status==='success'?2:1)===i?'step':null"><i x-text="i+1"></i><b x-text="label"></b></span>
         </template>
       </div>
-      <a href="/history">制作历史 ↗</a>
+      <a :href="name ? '/history?script='+encodeURIComponent(name) : '/history'">制作历史 ↗</a>
     </div>
     <div class="ap-line studio-title">
       <select class="input ap-title" aria-label="选择剧本" :value="name" @change="if(!switchTo($event.target.value,'方案 1')) $event.target.value=name">
@@ -721,7 +721,7 @@
     <div class="ap-line"><strong x-text="job.title"></strong>
       <span x-text="checking?'正在重新连接…':job.missing_since && job.status!=='interrupted'?'正在核对任务结果…':({queued:'已排队',running:job.params?.quality==='standard'?'正在制作成片':'正在渲染一采',success:job.params?.quality==='standard'?'成片完成':'一采完成',interrupted:'已中断',error:'制作失败'}[job.status])"></span>
       <small x-show="job.params?.width && job.params?.height" x-text="(job.params?.width || '')+' × '+(job.params?.height || '')"></small>
-      <a href="/history">制作历史 ↗</a>
+      <a :href="'/history?script='+encodeURIComponent(name)">制作历史 ↗</a>
     </div>
       <div class="studio-result-grid">
        <div class="studio-screen">

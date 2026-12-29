@@ -233,3 +233,76 @@ def test_legacy_segment_collision_requires_exact_history(clean_jobs, monkeypatch
     monkeypatch.setattr(runner.comfy, "history", lambda job_id: {"outputs": {"91": {"images": [output]}}})
     assert runner.job(rec["job_id"])["deliverable"] == films[1]
     assert runner._load_jobs()[rec["job_id"]]["video_output"] == films[1]["relpath"]
+
+
+def test_exact_script_history_filters_before_paging_and_plan_search(client, monkeypatch):
+    script = "鱼 & 海 + #1"
+    records = [
+        _record("other", script=script + "续", status="running", submitted_at=3, run_name="other"),
+        _record("standard", script=script, status="success", submitted_at=2, run_name="standard",
+                params=dict(backend="segment-v1", application_title="深海版", quality="standard")),
+        _record("preview", script=script, status="success", submitted_at=1, run_name="preview",
+                params=dict(backend="segment-v1", application_title="方案 1", quality="preview")),
+    ]
+    monkeypatch.setattr(runner, "all_records", lambda *, include_disk: records)
+    monkeypatch.setattr(runner.comfy, "scan_output", lambda: [])
+    monkeypatch.setattr(runner.comfy, "run_manifest", lambda _: {})
+
+    def history(**query):
+        return client.get("/api/render/jobs", query_string=dict(
+            source="tasks", script=script, per_page=1, **query)).get_json()
+
+    first = history(grouped=1)
+    assert (first["total"], first["attempts"], first["pages"], first["active"]) == (2, 2, 2, 1)
+    assert first["groups"][0]["job_id"] == "standard"
+    assert history(grouped=1, page=2)["groups"][0]["job_id"] == "preview"
+    assert history(page=2)["items"][0]["job_id"] == "preview"
+    assert history(grouped=1, q="方案 1")["groups"][0]["job_id"] == "preview"
+    assert history(grouped=1, status="running")["total"] == 0
+
+
+def test_group_film_tracks_the_delivering_job_instead_of_latest_attempt(clean_jobs, monkeypatch):
+    folder = "h3_chains/shared/final/"
+    files = [dict(relpath=folder + name, name=name, size=1, role="deliverable", kind="video",
+                  parts=("shared", "final", name)) for name in ("preview.mp4", "standard.mp4")]
+    monkeypatch.setattr(runner.comfy, "scan_output", lambda: files)
+    monkeypatch.setattr(runner.comfy, "run_manifest", lambda _: {})
+    params = dict(backend="segment-v1", application_title="方案 1")
+    records = [
+        _record("preview", run_name="shared", status="success", submitted_at=1,
+                video_output=files[0]["relpath"], params=dict(params, quality="preview")),
+        _record("standard", run_name="shared", status="success", submitted_at=2,
+                video_output=files[1]["relpath"], params=dict(params, quality="standard")),
+        _record("retry", run_name="shared", status="error", submitted_at=3,
+                video_output=files[0]["relpath"], params=params),
+    ]
+    group = runner._jobs_grouped(records, 1, 10, 0, "")["groups"][0]
+    assert group["job_id"] == "retry" and group["film_job_id"] == "standard"
+    assert group["film"] == files[1]["relpath"]
+    failed, standard, preview = group["attempts"]
+    assert failed["deliverable"] is None
+    assert standard["deliverable"]["relpath"] == files[1]["relpath"]
+    assert preview["deliverable"]["relpath"] == files[0]["relpath"]
+
+
+def test_filtered_out_sibling_can_own_the_only_remaining_film(clean_jobs, monkeypatch):
+    folder = "h3_chains/shared/final/"
+    file = dict(relpath=folder + "one.mp4", name="one.mp4", size=1, role="deliverable",
+                kind="video", parts=("shared", "final", "one.mp4"))
+    params = dict(backend="segment-v1", application_title="方案 1")
+    records = [
+        _record("a", run_name="shared", script="海", status="success", params=params),
+        _record("b", run_name="shared", script="海边", status="success", params=params,
+                video_output=file["relpath"]),
+    ]
+    for record in records:
+        runner._remember(record)
+    monkeypatch.setattr(runner, "all_records", lambda: records)
+    monkeypatch.setattr(runner.comfy, "scan_output", lambda: [file])
+    monkeypatch.setattr(runner.comfy, "run_manifest", lambda _: {})
+    monkeypatch.setattr(runner.comfy, "history", lambda _: pytest.fail("list queried ComfyUI"))
+    assert runner.jobs(script="海", grouped=True)["groups"][0]["film"] == ""
+    assert runner.jobs(script="海")["items"][0]["deliverable"] is None
+    assert runner.jobs(script="海边", grouped=True)["groups"][0]["film"] == file["relpath"]
+    monkeypatch.setattr(runner.comfy, "history", lambda _: {})
+    assert runner.job("a", index=[file])["deliverable"] is None

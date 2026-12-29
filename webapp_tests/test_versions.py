@@ -221,6 +221,113 @@ def test_the_page_refuses_to_delete_the_current_version(client):
     assert "等于删掉这份剧本" in response.get_json()["error"]
 
 
+BASE = "/api/scripts/" + NAME
+
+
+def _guards():
+    board = library.get_storyboard(NAME)
+    return dict(expected_revision=board["revision"], expected_current=board["content_version"])
+
+
+def test_switch_and_remove_without_recycling_content_numbers(client):
+    first = library.save_storyboard(_script(), authoring={"slow_events": ["event_001"]})
+    library.save_storyboard(_script("再见"))
+    library.save_storyboard(_script("错误版"))
+    result = client.post(BASE + "/versions/1/activate", json=_guards())
+    assert result.status_code == 200
+    assert result.get_json() == dict(ok=True, current=1, content_version=1, next=4,
+                                     revision=first["revision"])
+    assert library.get_storyboard(NAME)["authoring"] == first["authoring"]
+    assert versions.count_versions(NAME) == 3
+    # Deleting the highest archived number must reserve it permanently.
+    assert client.delete(BASE + "/versions/3", query_string=_guards()).get_json()["next"] == 4
+    assert client.get(BASE + "/versions").get_json()["next"] == 4
+    assert not versions.version_path(NAME, 3).exists()
+    assert library.save_storyboard(_script("新稿"))["content_version"] == 4
+    result = client.delete(BASE + "/versions/4", json=_guards()).get_json()
+    assert result["current"] == 2 and result["next"] == 5
+    assert library.get_storyboard(NAME)["json"]["source_script"] == "甲：再见"
+    assert library.save_storyboard(_script("又改"))["content_version"] == 5
+
+
+def test_revision_and_current_protect_identical_scripts_with_distinct_authoring(client):
+    library.save_storyboard(_script())
+    stale = _guards()
+    library.save_storyboard(_script(), authoring={"slow_events": ["event_001"]})
+    assert stale["expected_revision"] == _guards()["expected_revision"]
+    for bad in (stale, dict(_guards(), expected_revision="old")):
+        assert client.delete(BASE + "/versions/1", query_string=bad).status_code == 409
+        assert client.delete(BASE + "/versions/2", json=bad).status_code == 409
+        assert client.post(BASE + "/versions/1/activate", json=bad).status_code == 409
+        assert client.post(BASE + "/delete", json=bad).status_code == 409
+        assert client.post("/api/scripts", json=dict(bad, json=_script("误保存"))).status_code == 409
+    assert client.delete(BASE + "/versions/2").status_code != 200
+    assert client.post(BASE + "/versions/1/activate", json={}).status_code == 400
+    assert versions.count_versions(NAME) == 2
+    assert client.delete(BASE + "/versions/2", json=_guards()).get_json()["current"] == 1
+    assert library.get_storyboard(NAME)["authoring"] == {}
+    assert client.delete(BASE + "/versions/1", json=_guards()).status_code == 400
+    assert versions.content_version(NAME) == 1
+
+
+def test_corrupt_alternatives_are_skipped_but_never_delete_last_valid_copy(client):
+    for text in ("原稿", "改稿", "错误版"):
+        library.save_storyboard(_script(text))
+    data = _guards()
+    versions.version_path(NAME, 2).write_text("{}", encoding="utf8")
+    assert client.post(BASE + "/versions/2/activate", json=data).status_code == 400
+    assert client.delete(BASE + "/versions/3", json=data).get_json()["current"] == 1
+    assert client.delete(BASE + "/versions/1", json=_guards()).status_code == 400
+    assert versions.read_version(NAME, 1)["source_script"] == "甲：原稿"
+    assert versions.content_version(NAME) == 1
+
+
+def test_bad_index_does_not_hide_other_scripts_or_get_replaced(client):
+    library.save_storyboard(_script())
+    library.save_storyboard(dict(_script(), name="正常剧本"))
+    versions.index_path(NAME).write_text("{", encoding="utf8")
+    rows = {row["name"]: row for row in client.get("/api/scripts").get_json()["items"]}
+    assert rows[NAME]["error"] and rows["正常剧本"]["content_version"] == 1
+    with pytest.raises(ValueError, match="版本记录"):
+        library.save_storyboard(_script("误覆盖"))
+    assert versions.index_path(NAME).read_text(encoding="utf8") == "{"
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_interrupted_switch_recovers_exact_target_and_retains_legacy_snapshot(client, monkeypatch, delete):
+    # An imported V2 script with a redundant empty scene is normalized by Craft.
+    raw = dict(_script(), scene="")
+    versions._write_json(versions.live_path(NAME), raw)
+    library.save_storyboard(_script("改稿"))
+    library.save_storyboard(_script("定稿"))
+    if delete:
+        versions.activate_version(NAME, 2, **_guards())
+        versions.delete_version(NAME, 3, **_guards())
+    write = versions._write_json
+
+    def fail_index(path, payload):
+        if path == versions.index_path(NAME):
+            raise OSError("index interrupted")
+        write(path, payload)
+
+    with monkeypatch.context() as m:
+        m.setattr(versions, "_write_json", fail_index)
+        with pytest.raises(OSError, match="interrupted"):
+            if delete:
+                versions.delete_version(NAME, 2, **_guards())
+            else:
+                versions.activate_version(NAME, 1, **_guards())
+    assert versions.version_path(NAME, 2).exists()
+    assert versions.list_versions(NAME)["current"] == 1
+    assert versions.version_path(NAME, 2).exists() is not delete
+    assert versions.read_version(NAME, 1) == raw
+    assert library.get_storyboard(NAME)["json"]["source_script"] == "甲：你好"
+    assert "live_hash" not in versions.read_index(NAME)
+    assert "delete_snapshot" not in versions.read_index(NAME)
+    assert library.save_storyboard(_script("新稿"))["content_version"] == 4
+    assert versions.restore_version(NAME, 1)["content_version"] == 5
+
+
 def test_saving_through_the_page_records_the_version(client):
     first = client.post("/api/scripts",
                         json={"json": json.dumps(_script("你好")),

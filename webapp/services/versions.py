@@ -25,12 +25,10 @@ unknown top-level fields.
 The rule
 --------
 
-**Saving always makes a new version; an old version is never touched.**
-A version's content is written the moment it becomes the current one,
-so the copy that is being replaced is already on disk before the
-replacement happens. Restoring an old version does not move a pointer
-back: it saves that content as a new version, so the history only ever
-grows and the current version always has the highest number.
+Changed saves and the original restore API allocate new numbers. Activation
+selects an existing snapshot without renumbering. Deleting the current
+version first switches to the newest remaining valid snapshot. Neither
+operation changes the script's render history or recycles a number.
 """
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ import pathlib
 import threading
 import time
 
-from mie_craft.assets import script_asset as _script_asset
+from mie_craft.assets import library as _library, script_asset as _script_asset
 from mie_craft.script import contract, review
 
 from webapp.services.jsonfile import write_json as _write_json
@@ -58,9 +56,12 @@ class RevisionConflict(ValueError):
     pass
 
 
-def check_revision(name, expected):
-    live = _read_json(live_path(_resolve_name(name)))
-    if not isinstance(live, dict) or expected != fingerprint(contract.validate_v2(live)):
+def check_revision(name, expected, expected_current=None):
+    name = _resolve_name(_library.validate_name(name))
+    live = _read_json(live_path(name))
+    if (not isinstance(live, dict) or expected != fingerprint(contract.validate_v2(live))
+            or (expected_current is not None and
+                (type(expected_current) is not int or expected_current != content_version(name)))):
         raise RevisionConflict("剧本已在别处修改，请保留当前编辑并重新打开最新版本。")
 
 #: The folder inside a script's own directory.
@@ -147,18 +148,44 @@ def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _current_row(index):
+    rows = index.get("items") if isinstance(index, dict) else None
+    if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+        numbers = [row.get("number") for row in rows]
+        highest = index.get("high_watermark", 0)
+        if (all(type(n) is int and n > 0 for n in numbers) and len(set(numbers)) == len(rows)
+                and type(highest) is int and highest >= 0
+                and type(index.get("current")) is int and index["current"] in numbers):
+            return rows[numbers.index(index["current"])]
+    raise ValueError("剧本版本记录不完整，请检查版本目录。")
+
+
+def _finish_index(name, intent):
+    # Publish first. If interrupted before unlink, replaying the same intent is safe.
+    index = dict(intent)
+    removed = index.pop("delete_snapshot", None)
+    if removed is not None and (type(removed) is not int or removed < 1
+                                or any(row["number"] == removed for row in index["items"])):
+        raise ValueError("剧本版本删除记录不完整，请检查版本目录。")
+    _write_json(index_path(name), index)
+    if removed is not None:
+        version_path(name, removed).unlink(missing_ok=True)
+
+
 def read_index(name: str) -> dict:
     with _save_lock:
         pending = versions_dir(name) / "pending.json"
         if pending.is_file():
             intent = _read_json(pending)
-            if not isinstance(intent, dict) or not intent.get("items"):
+            row = _current_row(intent)
+            digest = intent.get("live_hash") or row.get("hash")
+            if not digest:
                 raise ValueError("剧本版本记录不完整，请检查版本目录。")
-            digest = intent["items"][-1]["hash"]
             if fingerprint(_read_json(live_path(name))) == digest:
-                if fingerprint(_read_json(version_path(name, intent["current"]))) != digest:
+                if fingerprint(_activation_board(name, row)) != digest:
                     raise ValueError("剧本快照与当前正文不符，无法恢复版本。")
-                _write_json(index_path(name), intent)
+                intent.pop("live_hash", None)
+                _finish_index(name, intent)
             # When the live file never changed the previous index still applies.
             pending.unlink(missing_ok=True)
         return _read_index(name)
@@ -171,7 +198,8 @@ def _read_index(name: str) -> dict:
     still one version - the one on disk.
     """
     index = _read_json(index_path(name))
-    if isinstance(index, dict) and isinstance(index.get("items"), list):
+    if index_path(name).exists():
+        _current_row(index)
         return index
     live = live_path(name)
     if not live.is_file():
@@ -200,7 +228,7 @@ def list_versions(name: str) -> dict:
             "current": number == current,
         })
     items.sort(key=lambda row: row["number"], reverse=True)
-    return {"current": current, "items": items}
+    return {"current": current, "next": _next_number(name, index), "items": items}
 
 
 def read_version(name: str, number: int) -> dict:
@@ -241,7 +269,7 @@ def _next_number(name: str, index: dict) -> int:
     even one that is on the disk but missing from the index (a save
     that died halfway through).
     """
-    highest = 0
+    highest = int(index.get("high_watermark") or 0)
     for item in index.get("items") or []:
         highest = max(highest, int(item.get("number") or 0))
     folder = versions_dir(name)
@@ -309,13 +337,13 @@ def _authoring(data, board):
 
 def save_versioned(name: str, payload: dict, note: str = "", *,
                    create_only: bool = False, restore: bool = False, expected_revision=None,
-                   copy_from=None, authoring=None) -> dict:
+                   expected_current=None, copy_from=None, authoring=None) -> dict:
     cleaned = contract.validate_v2(payload)
     if not restore:
         check_storyboard_execution(cleaned)
     with _save_lock:
-        if expected_revision is not None:
-            check_revision(cleaned["name"], expected_revision)
+        if expected_revision is not None or expected_current is not None:
+            check_revision(cleaned["name"], expected_revision, expected_current)
         return _save_versioned(name, cleaned, note, create_only, copy_from, authoring)
 
 
@@ -387,56 +415,108 @@ def _save_versioned(name: str, cleaned: dict, note: str, create_only: bool, copy
         **({"authoring": authoring} if authoring else {}),
     })
     index["current"] = number
-    pending = versions_dir(name) / "pending.json"
-    _write_json(pending, index)
-
-    # The live file is the engine's business: it validates and writes
-    # it atomically, exactly where the engine expects to find it.
-    # The status is worked out here: the version file above has already
-    # created the folder, so the engine would call a brand new script
-    # "overwritten".
-    _, path, _engine_status = _script_asset.save_storyboard(_library_dir(), cleaned)
+    path = _publish_current(name, index, cleaned)
     status = "overwritten" if existed else "created"
-
-    _write_json(index_path(name), index)
-    pending.unlink(missing_ok=True)
     return {"name": cleaned.get("name", name), "path": path, "status": status,
             "content_version": number, "changed": True, "json": cleaned}
 
 
-def restore_version(name: str, number: int, expected_revision=None) -> dict:
+def _publish_current(name, index, cleaned):
+    """Only retire a snapshot after both the replacement and index are durable."""
+    pending = versions_dir(name) / "pending.json"
+    # An imported first snapshot may predate normalization by the V2 contract.
+    # Keep that original snapshot and hash immutable, even across interruption.
+    _write_json(pending, dict(index, live_hash=fingerprint(cleaned)))
+    _, path, _engine_status = _script_asset.save_storyboard(_library_dir(), cleaned)
+    _finish_index(name, index)
+    pending.unlink(missing_ok=True)
+    return path
+
+
+def restore_version(name: str, number: int, expected_revision=None, expected_current=None) -> dict:
     """Make an old version the current one - as a NEW version.
 
     The history only grows: the copy that is current now is not
     touched, and what comes back is a new version on top of it.
     """
-    board = read_version(name, number)
-    result = save_versioned(name, board, note="恢复自版本 %s" % number, restore=True,
-                            expected_revision=expected_revision, authoring=authoring_for(name,board,number))
-    result["json"] = board
-    return result
-
-
-def delete_version(name: str, number: int) -> dict:
     with _save_lock:
-        return _delete_version(name, number)
+        board = read_version(name, number)
+        result = save_versioned(name, board, note="恢复自版本 %s" % number, restore=True,
+                                expected_revision=expected_revision, expected_current=expected_current,
+                                authoring=authoring_for(name, board, number))
+        result["json"] = board
+        return result
 
 
-def _delete_version(name: str, number: int) -> dict:
-    """Throw an archived version away.
+def _activation_board(name, row):
+    """Validate both identity and digest before overwriting the engine's live file."""
+    board = _read_json(version_path(name, row["number"]))
+    if not isinstance(board, dict) or fingerprint(board) != row.get("hash"):
+        raise ValueError("版本 %s 的快照缺失或损坏，已保留当前版本。" % row["number"])
+    cleaned = contract.validate_v2(board)
+    if cleaned["name"] != name:
+        raise ValueError("版本 %s 的剧本名称或内容不匹配，已保留当前版本。" % row["number"])
+    return cleaned
 
-    The current version is not deletable this way: deleting it would
-    mean deleting the script.
-    """
+
+def activate_version(name, number, expected_revision=None, expected_current=None):
+    """Select a snapshot in place, keeping each version's authoring metadata."""
+    with _save_lock:
+        return _change_version(name, number, expected_revision, expected_current, delete=False)
+
+
+def delete_version(name, number, expected_revision=None, expected_current=None):
+    with _save_lock:
+        return _change_version(name, number, expected_revision, expected_current, delete=True)
+
+
+def _change_version(name, number, expected_revision, expected_current, *, delete):
+    name = _resolve_name(_library.validate_name(name))
     index = read_index(name)
-    current = int(index.get("current") or 0)
-    if int(number) == current:
-        raise ValueError("当前版本不能这样删：删它等于删掉这份剧本。")
-    path = version_path(name, number)
-    if not path.is_file():
+    current = index["current"]
+    rows = {row["number"]: row for row in index["items"]}
+    if number not in rows:
         raise FileNotFoundError("版本 %s 不在了。" % number)
-    path.unlink()
-    index["items"] = [item for item in index.get("items") or []
-                       if int(item.get("number") or 0) != int(number)]
-    _write_json(index_path(name), index)
-    return {"ok": True, "content_version": current}
+    if delete and len(rows) == 1:
+        raise ValueError("这是唯一版本，删除它等于删掉这份剧本。")
+    # Legacy clients can still remove archived snapshots. Replacing live content
+    # requires both guards, since identical boards can have different authoring.
+    if not delete or number == current or expected_revision is not None or expected_current is not None:
+        if not expected_revision or expected_current is None:
+            raise ValueError("请重新打开剧本，确认当前版本后再操作。")
+        check_revision(name, expected_revision, expected_current)
+    live = _read_json(live_path(name))
+    if not isinstance(live, dict) or (fingerprint(live) != rows[current].get("hash")
+                                      and _activation_board(name, rows[current]) != live):
+        raise RevisionConflict("当前正文与版本记录不符，请先保存为新版本。")
+
+    # Old indexes use the first saved version as the implicit English baseline.
+    if not index.get("execution_basis") and len(rows) > 1:
+        from .library import execution_parts
+        index["execution_basis"] = execution_parts(read_version(name, index["items"][0]["number"]))
+    if delete:
+        index["high_watermark"] = _next_number(name, index) - 1
+        del rows[number]
+        index["items"] = list(rows.values())
+        index["delete_snapshot"] = number
+        if number == current:
+            for candidate in sorted(rows, reverse=True):
+                try:
+                    live = _activation_board(name, rows[candidate])
+                except ValueError:
+                    continue
+                index["current"] = candidate
+                break
+            else:
+                raise ValueError("其余版本均无法正常读取，已保留当前版本。")
+    elif number != current:
+        # Never strand the outgoing live board if its snapshot is damaged.
+        _activation_board(name, rows[current])
+        live = _activation_board(name, rows[number])
+        index["current"] = number
+    if index["current"] != current:
+        _publish_current(name, index, live)
+    elif delete:
+        _finish_index(name, index)
+    return {"ok": True, "current": index["current"], "content_version": index["current"],
+            "next": _next_number(name, index), "revision": fingerprint(live)}

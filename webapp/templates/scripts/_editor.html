@@ -8,16 +8,18 @@
             <span x-text="intakeConfirmed ? intakeConfirmed.count : 0"></span>
             条事件。保存时存的是现在这份（改过的），确认稿不再作数。
           </p>
-          <div class="card-head">
+          <div class="card-head script-editor-head">
             <h3 x-text="model.name || '（未命名）'"></h3>
             <div class="panel-head-actions">
               <span class="badge" :class="isDirty ? 'warn' : 'ok'"
                     x-text="savedLabel"></span>
               <span class="badge ok" x-show="selected && versionInfo.current"
-                    :title="'这一份剧本现在到第 ' + versionInfo.current + ' 版'"
+                    :title="'当前使用第 ' + versionInfo.current + ' 版'"
                     x-text="'版本 ' + versionInfo.current"></span>
               <button class="btn" type="button" @click="versionOpen = !versionOpen"
-                      x-show="selected" title="这一份剧本的版本历史">🕘 版本</button>
+                      x-show="selected" :aria-expanded="versionOpen" title="查看和管理版本">🕘 版本</button>
+              <a class="btn" x-show="selected && items.some(i => i.name === selected && i.job_count > 0)"
+                 :href="'/history?script=' + encodeURIComponent(selected)">查看制作结果</a>
               <a class="btn" x-show="selected && !isDirty && model?.version === 2"
                  :href="'/apply?script=' + encodeURIComponent(selected)">制作视频</a>
               <a class="btn" x-show="selected && !isDirty && model?.version !== 2" :href="'/video?script=' + encodeURIComponent(selected)"
@@ -31,16 +33,31 @@
                       x-show="selected" title="以当前剧本为底稿，按修改意见生成下一版">✨ 修订</button>
               <button class="btn" type="button" @click="validateNow(true)">✔️ 校验</button>
               <button class="btn primary" type="button" @click="save()">💾 保存</button>
-              <button class="btn danger" type="button" @click="remove()">🗑️ 删除</button>
+              <details x-show="selected" class="script-version-actions" @click.outside="$el.open = false"
+                       @keydown.escape="$el.open = false">
+                <summary class="btn">更多操作</summary>
+                <div class="panel-head-actions">
+                  <button class="btn danger" type="button" :disabled="versionBlocked"
+                          @click="$el.closest('details').open = false; remove()">删除整个剧本</button>
+                  <span class="small muted" x-show="isDirty || recoveredDraft">请先处理未保存的修改</span>
+                </div>
+              </details>
             </div>
           </div>
 
-          <!-- 版本历史：保存永远产生新的一版，旧的一版一直留着。 -->
+          <p class="err" role="alert" x-show="versionError" x-text="versionError"></p>
           <div class="draft-box" x-show="versionOpen && selected">
-            <strong>版本历史（<span x-text="versionInfo.items.length"></span> 版）</strong>
+            <strong>版本历史（共 <span x-text="versionInfo.items.length"></span> 版）</strong>
             <p class="muted small">
-              当前版是引擎渲染用的那份。每次保存都会把上一版留在这里，
-              旧版可以打开来看，也可以恢复成当前版（恢复会存成新的一版，历史只增不减）。
+              制作视频使用当前版本。设为当前会保留其他版本，无需重新保存。
+              <span x-show="versionInfo.next" x-text="'下次保存将生成版本 ' + versionInfo.next + '。'"></span>
+              <span x-show="versionInfo.items.length === 1">仅剩一个版本，不能单独删除。</span>
+            </p>
+            <p class="warn small" x-show="isDirty || recoveredDraft">
+              请先处理未保存的修改，再切换或删除版本。
+            </p>
+            <p class="warn small" x-show="loadedVersion != null && loadedVersion !== versionInfo.current">
+              当前版本有变化，请重新打开剧本。
             </p>
             <ul class="version-list">
               <template x-for="v in versionInfo.items" :key="v.number">
@@ -51,15 +68,29 @@
                   <span class="badge ok" x-show="v.current">当前</span>
                   <span class="auto-actions">
                     <button class="btn subtle" type="button" @click="openVersion(v.number)"
-                            x-show="!v.current" title="把这一版读进编辑器看看（不落库）">打开</button>
-                    <button class="btn subtle" type="button" @click="restoreVersion(v.number)"
-                            x-show="!v.current" title="用这一版的内容存成新的一版">恢复</button>
-                    <button class="btn subtle" type="button" @click="deleteVersion(v.number)"
-                            x-show="!v.current" title="删掉这一版，救不回来">删掉</button>
+                            :disabled="saveBusy" title="查看已保存的分镜">查看</button>
+                    <button class="btn" type="button" @click="changeVersion(v.number, 'activate')"
+                            x-show="!v.current" :disabled="versionBlocked">设为当前</button>
+                    <template x-if="versionInfo.items.length > 1">
+                      <button class="btn subtle" type="button" @click="changeVersion(v.number, 'delete')"
+                              :disabled="versionBlocked">删除此版</button>
+                    </template>
                   </span>
                 </li>
               </template>
             </ul>
+            {% from "scripts/_storyboard_cards.html" import storyboard_cards %}
+            <dialog class="history-view script-version-preview" x-ref="scriptVersion"
+                    aria-labelledby="script-version-heading" @close="versionPreview = null">
+              <div class="card-head">
+                <h3 id="script-version-heading" x-text="selected + ' · 版本 ' + versionPreview?.number + ' · 只读'"></h3>
+                <button class="btn" type="button" @click="$refs.scriptVersion.close()">关闭预览</button>
+              </div>
+              <p class="err" x-show="versionPreview?.error" x-text="versionPreview?.error"></p>
+              <p class="muted" x-show="versionPreview && !versionPreview.shots && !versionPreview.error">正在读取…</p>
+              <p class="muted" x-show="versionPreview?.shots?.length === 0">这一版没有分镜。</p>
+              {{ storyboard_cards('(versionPreview?.shots || [])', 'version-shot-') }}
+            </dialog>
           </div>
 
           <!-- 上次没保存就关掉的改动，还在本地。 -->

@@ -57,13 +57,6 @@ const jobView = {
   remakeJob(job) {
     if (!job || !job.script) return;
     const params = job.params || {};
-    if (params.backend === "segment-v1") {
-      if(!params.application_title){window.location.href="/apply?script="+encodeURIComponent(job.script);return;}
-      const query = new URLSearchParams({script:job.script, title:params.application_title,
-        quality:params.quality||"preview",job:job.job_id});
-      window.location.href = "/apply?" + query;
-      return;
-    }
     const roles = (job.role_assets || {});
     try {
       window.localStorage.setItem("mie-video-session:v1", JSON.stringify({
@@ -98,11 +91,13 @@ function historyPage() {
     pages: 1,
     perPage: 10,
     filter: "all",
+    script: new URLSearchParams(window.location.search).get("script") || "",
     searchQuery: "",
     expandedRuns: {},      /* 展开状态按 run_name 记，翻页回来还在 */
     activeCount: 0,        /* 全局在跑的任务数（不只看当前页） */
     interrupting: false,
     loading: false,
+    loadId: 0,
     message: "",
     statusText: "",
     playingJob: "",
@@ -129,6 +124,42 @@ function historyPage() {
 
     playSample(key, src) { audioPreview.toggle(key, src); },
 
+    applicationLink(job, result) {
+      const params = job.params || {};
+      if (!job.script || params.backend !== "segment-v1") return "";
+      const query = new URLSearchParams({script: job.script});
+      if (params.application_title) query.set("title", params.application_title);
+      query.set("quality", params.quality || "preview");
+      if (result) {
+        if (!job.job_id || !params.application_title) return "";
+        query.set("job", job.job_id);
+      } else {
+        query.set("view", "settings");
+      }
+      return "/apply?" + query;
+    },
+
+    applicationLabel(job) {
+      const params = job.params || {};
+      const quality = {preview: "快速预览", standard: "标准成片"}[params.quality];
+      return [params.application_title, quality].filter(Boolean).join(" · ");
+    },
+
+    mediaUrl(path) {
+      return "/media/" + path.split("/").map(encodeURIComponent).join("/");
+    },
+
+    filmAttempt(work) {
+      return work.attempts.find((j) => j.job_id === work.film_job_id);
+    },
+
+    filmLabel(work) {
+      const job = this.filmAttempt(work);
+      if (!job || work.attempt_count < 2 || !this.applicationLink(job, true)) return "";
+      return [job.attempt ? "第 " + job.attempt + " 版" : this.timeText(job.submitted_at),
+        this.applicationLabel(job)].filter(Boolean).join(" · ");
+    },
+
     isExpanded(runName) { return !!this.expandedRuns[runName]; },
 
     toggleExpanded(runName) {
@@ -142,8 +173,7 @@ function historyPage() {
     },
 
     workManifest(work) {
-      const delivered = (work.attempts || []).find(
-        (a) => (a.manifest && (a.manifest.duration_seconds || a.manifest.clip_count)));
+      const delivered = this.filmAttempt(work);
       return (delivered && delivered.manifest) || null;
     },
 
@@ -190,6 +220,7 @@ function historyPage() {
     },
 
     async load() {
+      const request = ++this.loadId;
       this.loading = true;
       try {
         // 筛选在服务端做：放在翻页之后会漏掉后面几页的任务，
@@ -198,12 +229,14 @@ function historyPage() {
           + `&per_page=${this.perPage}`
           + `&grouped=1`
           + `&source=${this.filter === "disk" ? "disk" : "tasks"}`
+          + (this.script ? "&script=" + encodeURIComponent(this.script) : "")
           + (this.filter === "favorite" ? "&favorites=1" : "")
           + (["running", "done", "failed"].indexOf(this.filter) >= 0
             ? `&status=${this.filter}` : "")
           + (this.searchQuery.trim()
             ? `&q=${encodeURIComponent(this.searchQuery.trim())}` : "");
         const data = await api.get(query);
+        if (request !== this.loadId) return;
         this.works = data.groups || [];
         this.attemptsTotal = data.attempts || 0;
         this.total = data.total || 0;
@@ -216,14 +249,16 @@ function historyPage() {
         renderProgress.sync(this.activeCount, data.last || null);
         // 有待审的分镜时，作品卡自己展开：等决定的事不该藏在折叠里。
         (this.works || []).forEach((work) => {
-          if (this.workHasReview(work)) this.expandedRuns[work.run_name] = true;
+          if (this.workHasReview(work) || (this.script && !(work.run_name in this.expandedRuns))) {
+            this.expandedRuns[work.run_name] = true;
+          }
         });
         this.statusText = this.total
           ? `共 ${this.total} 部作品` : "";
       } catch (error) {
-        this.message = `读取失败：${error.message}`;
+        if (request === this.loadId) this.message = `读取失败：${error.message}`;
       } finally {
-        this.loading = false;
+        if (request === this.loadId) this.loading = false;
       }
     },
 

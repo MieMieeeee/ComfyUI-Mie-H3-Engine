@@ -367,6 +367,12 @@ textarea.input.code {
 .draft-box ul { margin: 6px 0 0; padding-left: 20px; }
 
 /* 版本历史：一行一版，看得清是哪一版、什么时候的、怎么来的。 */
+.script-editor-head, .script-editor-head > .panel-head-actions { flex-wrap: wrap; }
+.script-editor-head > .panel-head-actions { justify-content: flex-end; }
+.script-version-actions[open] > .panel-head-actions { flex-direction: column; }
+.script-version-preview > .card-head {
+  position: sticky; top: -20px; z-index: 2; padding: 12px 0; background: var(--bg-card);
+}
 .version-list { list-style: none; margin: 6px 0 0; padding: 0; }
 .version-row {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -482,8 +488,9 @@ textarea.input.code {
 .shot-event-text { min-width: 0; overflow-wrap: anywhere; }
 .shot-event-text[x-text], .shot-event-text > span[x-text] { white-space: pre-wrap; }
 
-.script-other-actions { position: relative; }
-.script-other-actions[open] > .panel-head-actions {
+.script-other-actions, .script-version-actions { position: relative; }
+.script-other-actions[open] > .panel-head-actions,
+.script-version-actions[open] > .panel-head-actions {
   position: absolute; z-index: 4; right: 0; top: calc(100% + 5px);
   padding: 6px; background: var(--bg-input); border: 1px solid var(--border-default);
   border-radius: 8px; white-space: nowrap;
@@ -956,6 +963,9 @@ textarea.input.code {
 .row-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
 /* 仅剧本页的双行列表用 stack 修饰，不影响资产页的单行列表 */
 .list-row.stack { flex-direction: column; align-items: stretch; gap: 2px; }
+.script-list-item { display: flex; align-items: center; gap: 6px; }
+.script-list-item .cell-strong { overflow-wrap: anywhere; }
+.script-history-link { flex: none; padding: 8px 3px; font-size: var(--text-sm); }
 
 /* 长路径收进详情里：它一路铺开会把页头撑破。 */
 .path-detail { max-width: 320px; }
@@ -1215,7 +1225,11 @@ textarea.input.code {
 
 /* 历史页作品分组（U06）：作品卡 + 尝试行。 */
 .history-search { max-width: 220px; }
-.work-row .attempt-list { display: flex; flex-direction: column; gap: 8px; }
+.work-row .delivery-meta, .attempt-heading {
+  display: flex; flex-flow: row wrap; align-items: center; gap: 8px;
+}
+.work-row .attempt-list { display: flex; flex-direction: column; flex: 1 1 100%; gap: 8px; }
+.attempt-row .remove-record { margin-left: auto; }
 .attempt-row {
   padding: 8px; border-top: 1px dashed var(--border-subtle);
   display: flex; flex-direction: column; gap: 6px;

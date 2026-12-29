@@ -123,6 +123,40 @@ def test_repair_interrupted_index_on_read_and_retry(client, monkeypatch):
     assert versions.count_versions("sample") == 2
 
 
+def test_selecting_and_pruning_versions_never_confirms_a_stale_mirror(client):
+    data = board()
+    original = library.save_storyboard(data)
+    baseline = library.execution_parts(versions.read_version("sample", 1))
+    change(data)
+    edited = library.save_storyboard(data)
+    # Older indexes derive the baseline from the first snapshot.
+    index = versions.read_index("sample")
+    index.pop("execution_basis")
+    versions._write_json(versions.index_path("sample"), index)
+    versions.activate_version("sample", 1, edited["revision"], 2)
+    assert not library.get_storyboard("sample")["execution_changes"]
+    versions.delete_version("sample", 1, original["revision"], 1)
+    assert "event_001" in str(library.get_storyboard("sample")["execution_changes"])
+    assert versions.read_index("sample")["execution_basis"] == baseline
+
+
+def test_failed_current_deletion_preserves_both_versions(client, monkeypatch):
+    data = board()
+    library.save_storyboard(data)
+    change(data)
+    edited = library.save_storyboard(data)
+
+    def fail(*args):
+        raise OSError("interrupted before replacement")
+
+    monkeypatch.setattr(versions._script_asset, "save_storyboard", fail)
+    with pytest.raises(OSError, match="before replacement"):
+        versions.delete_version("sample", 2, edited["revision"], 2)
+    assert versions.content_version("sample") == 2
+    assert versions.count_versions("sample") == 2
+    assert versions.read_version("sample", 2) == library.get_storyboard("sample")["json"]
+
+
 def test_history_race_recovers_original_audio_take(monkeypatch):
     record = dict(job_id="sample", status="running", params=dict(backend="segment-v1", quality="preview"))
     results = iter([{}, {"status": {"status_str": "success"}, "outputs": {"53": {"text": ["take"]}}}])

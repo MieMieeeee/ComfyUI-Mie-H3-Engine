@@ -20,6 +20,7 @@ import pathlib
 import threading
 import time
 import uuid
+from collections import Counter
 
 from mie_craft.h3_loop_prompts import plan_to_json_string
 from mie_craft.script.builder import MAX_CHARACTER_SLOTS, assemble_plan
@@ -257,6 +258,14 @@ def _migrate_attempts() -> None:
             highest[script] = attempt
     for script, attempt in highest.items():
         history.claim_attempt(script, attempt)
+
+
+def script_job_counts() -> Counter:
+    """Count visible jobs without contacting ComfyUI or scanning output folders."""
+    hidden = set(history.dismissed())
+    with _jobs_lock:
+        return Counter(job["script"] for job in _jobs.values()
+                       if job.get("script") and job.get("run_name") not in hidden)
 
 
 def next_attempt(script_name: str) -> int:
@@ -980,7 +989,8 @@ def _pin_video(record, outputs):
 
 
 def _attach_artifacts(record: dict, outputs: dict = None,
-                      index: list = None, prepared: list = None) -> dict:
+                      index: list = None, prepared: list = None,
+                      shared_run: bool = False) -> dict:
     """Put the delivery on the record: the film first, then the shots,
     then the engine's own files.
 
@@ -995,17 +1005,27 @@ def _attach_artifacts(record: dict, outputs: dict = None,
     if (record.get("params") or {}).get("backend") == "segment-v1":
         # Old versions could share a folder across titles. Resolve ambiguous
         # records only on a direct lookup, never scan ComfyUI for each list row.
-        films = [a for a in artifacts if a.get("role") == "deliverable"]
-        if (len(films) > 1 and not record.get("video_output") and outputs is not None
+        films = [a for a in artifacts if a.get("role") in ("deliverable", "final")]
+        # One file left in a shared folder need not belong to this attempt.
+        # Direct lookups have no list from which to infer a collision.
+        if (outputs is not None and len(films) == 1 and not record.get("video_output")
+                and record.get("status") == "success"):
+            with _jobs_lock:
+                shared_run = any(other.get("run_name") == run_name
+                                 and other.get("status") == "success"
+                                 and other.get("job_id") != record.get("job_id")
+                                 for other in _jobs.values())
+        ambiguous = len(films) > 1 or (len(films) == 1 and shared_run)
+        if (ambiguous and not record.get("video_output") and outputs is not None
                 and record.get("status") == "success"):
             try:
                 _pin_video(record, (comfy.history(record["job_id"]) or {}).get("outputs") or {})
             except comfy.ComfyUnavailable:
                 pass
         target = record.get("video_output")
-        if target or len(films) > 1 or record.get("status") != "success":
-            artifacts = [a for a in artifacts if a.get("role") != "deliverable"
-                         or a.get("relpath") == target]
+        if target or ambiguous or record.get("status") != "success":
+            artifacts = [a for a in artifacts if a.get("role") not in ("deliverable", "final")
+                         or (record.get("status") == "success" and a.get("relpath") == target)]
         outputs = None
     for node_out in (outputs or {}).values():
         if node_out.get("images"):
@@ -1021,7 +1041,7 @@ def _attach_artifacts(record: dict, outputs: dict = None,
             ]
     record["artifacts"] = artifacts
     record["deliverable"] = next(
-        (a for a in artifacts if a.get("role") == "deliverable"), None)
+        (a for a in artifacts if a.get("role") in ("deliverable", "final")), None)
     record["segments"] = [a for a in artifacts if a.get("role") == "segment"]
     record["audio"] = [a for a in artifacts if a.get("role") == "audio"]
     record["technical"] = [a for a in artifacts if a.get("role") == "technical"]
@@ -1100,7 +1120,7 @@ STATUS_FILTERS = {
 
 def jobs(page: int = 1, per_page: int = 20, favorites_only: bool = False,
          status: str = "", query: str = "", grouped: bool = False,
-         source: str = "all") -> dict:
+         source: str = "all", script: str = "") -> dict:
     """The task history, ONE PAGE at a time.
 
     The history grows without bound - every render is a row - and the
@@ -1117,10 +1137,15 @@ def jobs(page: int = 1, per_page: int = 20, favorites_only: bool = False,
     title and keeps whole works together.
 
     ``source=tasks`` lists workbench submissions. ``source=disk`` lists
-    existing output found on disk without a submission record.
+    existing output found on disk without a submission record. ``script``
+    selects one exact script name independently of the free-text search.
     """
     records = all_records(include_disk=False) if source == "tasks" else all_records()
     active = sum(1 for r in records if r.get("status") in ("running", "queued"))
+    # Count before applying any filters. A hidden sibling can own the only film.
+    successes = Counter(r.get("run_name") for r in records if r.get("status") == "success")
+    if script:
+        records = [r for r in records if r.get("script") == script]
     if source == "disk":
         records = [r for r in records if r.get("from_disk")]
     if favorites_only:
@@ -1144,7 +1169,7 @@ def jobs(page: int = 1, per_page: int = 20, favorites_only: bool = False,
 
     if grouped:
         return _jobs_grouped(records, page, per_page, active, query,
-                              reviews, review_error)
+                              reviews, review_error, successes)
 
     total = len(records)
     per_page = max(1, int(per_page or 20))
@@ -1155,7 +1180,7 @@ def jobs(page: int = 1, per_page: int = 20, favorites_only: bool = False,
     # thousands of files and the list asks about every run at once.
     index = comfy.scan_output() if window else []
     for record in window:
-        _attach_artifacts(record, index=index)
+        _attach_artifacts(record, index=index, shared_run=successes[record.get("run_name")] > 1)
         _attach_review(record, reviews, review_error)
     return {"items": window, "total": total, "page": page, "pages": pages,
             "per_page": per_page, "active": active}
@@ -1179,7 +1204,7 @@ def _read_reviews() -> tuple:
 
 def _jobs_grouped(records: list, page: int, per_page: int, active: int,
                   query: str, reviews: list = None,
-                  review_error: str = "") -> dict:
+                  review_error: str = "", successes: Counter = None) -> dict:
     """The same history, told as WORKS: one run_name, many attempts.
 
     The attempt rows stay intact (continue / remake / dismiss act on an
@@ -1189,6 +1214,8 @@ def _jobs_grouped(records: list, page: int, per_page: int, active: int,
     favorites page.
     """
     needle = str(query or "").strip().lower()
+    if successes is None:
+        successes = Counter(r.get("run_name") for r in records if r.get("status") == "success")
     groups: dict = {}
     order: list = []
     for record in records:
@@ -1198,7 +1225,8 @@ def _jobs_grouped(records: list, page: int, per_page: int, active: int,
         if needle and not any(
                 needle in str(field or "").lower()
                 for field in (run_name, record.get("script"),
-                              record.get("title"), record.get("error"))):
+                              record.get("title"), record.get("error"),
+                              (record.get("params") or {}).get("application_title"))):
             continue
         group = groups.get(run_name)
         if group is None:
@@ -1251,11 +1279,13 @@ def _jobs_grouped(records: list, page: int, per_page: int, active: int,
         if prepared is None:
             prepared = comfy.collect_artifacts(run_name, index)
         for record in work["attempts"]:
-            _attach_artifacts(record, index=index, prepared=prepared)
+            _attach_artifacts(record, index=index, prepared=prepared,
+                              shared_run=successes[run_name] > 1)
             _attach_review(record, reviews, review_error)
         delivered = next((a for a in work["attempts"]
                           if any(x.get("role") in ("deliverable", "final") and x.get("kind") == "video"
                                  for x in (a.get("artifacts") or []))), None)
+        work["film_job_id"] = delivered.get("job_id", "") if delivered else ""
         work["film"] = (delivered and delivered["artifacts"]
                         and next((x["relpath"] for x in delivered["artifacts"]
                                   if x.get("role") in ("deliverable", "final") and x.get("kind") == "video"), "")) or ""

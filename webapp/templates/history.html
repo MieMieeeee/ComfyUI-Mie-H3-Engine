@@ -13,15 +13,19 @@
       <span class="badge" id="render-progress-offline"
             x-show="!progressLine && progressOffline"
             x-text="'进度流断开（任务状态仍由下面的轮询确认）'"></span>
-      <button class="btn danger" type="button" x-show="hasActiveJob"
+      <button class="btn danger" type="button" x-show="hasActiveJob && !script"
               :disabled="interrupting" @click="interruptRender()"
               title="停掉正在跑的那一个；跑着好几个时会让你先选">⏹ 停止当前渲染</button>
       <button class="btn" type="button" @click="load()">🔄 刷新</button>
-      <a class="btn" href="/apply">🎞️ 去制作</a>
+      <a class="btn" :href="script ? '/apply?script='+encodeURIComponent(script)+'&view=settings' : '/apply'">🎞️ 去制作</a>
     </div>
   </div>
 
-  <p class="muted" x-show="filter !== 'disk'">这里显示工作台提交的任务，同一次作品的多次生成会归在一起。</p>
+  <div class="filter-bar" x-show="script">
+    <strong x-text="'剧本 · ' + script"></strong>
+    <a class="btn subtle" href="/history">查看全部剧本</a>
+  </div>
+  <p class="muted" x-show="filter !== 'disk' && !script">这里显示工作台提交的任务，同一次作品的多次生成会归在一起。</p>
   <p class="muted" x-show="filter === 'disk'">这里显示 ComfyUI 输出目录中没有提交记录的产物。</p>
 
   <div class="filter-bar">
@@ -35,12 +39,12 @@
             @click="setFilter('done')">已完成</button>
     <button class="pill" :class="{ active: filter === 'failed' }"
             @click="setFilter('failed')">失败/中断</button>
-    <button class="pill" :class="{ active: filter === 'disk' }"
+    <button class="pill" x-show="!script" :class="{ active: filter === 'disk' }"
             @click="setFilter('disk')">磁盘产物</button>
     <!-- U06：搜索作品（运行名 / 剧本 / 标题 / 错误文本），整部作品一起命中 -->
     <input class="input history-search" x-model="searchQuery"
            @input.debounce.400ms="page = 1; load()"
-           placeholder="搜作品：名字、剧本或错误文本">
+           placeholder="搜索剧本、方案、作品或错误文本">
   </div>
 
   <div class="card">
@@ -59,7 +63,7 @@
     </div>
 
     <p class="muted" x-show="!loading && !works.length"
-       x-text="filter === 'disk' ? '输出目录里没有独立的磁盘产物。' : '这里还没有制作任务。'"></p>
+       x-text="filter === 'disk' ? '输出目录里没有独立的磁盘产物。' : (script || filter !== 'all' || searchQuery) ? '没有符合条件的制作任务。' : '这里还没有制作任务。'"></p>
     <p class="muted" x-show="loading">正在读…</p>
 
     <!-- 一部作品（一个运行目录）一张卡；尝试在卡内展开（U06）。 -->
@@ -94,14 +98,14 @@
           <div class="delivery">
             <template x-if="playingWork === w.run_name">
               <video class="delivery-player" controls preload="metadata"
-                     :src="'/media/' + w.film"></video>
+                     :src="mediaUrl(w.film)"></video>
             </template>
             <div class="delivery-meta">
-              <span class="cell-strong" x-text="w.film.split('/').pop()"></span>
+              <span class="cell-strong" x-text="filmLabel(w) || w.film.split('/').pop()"></span>
               <span class="muted small" x-text="durationText(workManifest(w))"></span>
               <button class="btn" type="button" x-show="playingWork !== w.run_name"
                       @click="playWork(w)">▶ 播放</button>
-              <a class="btn primary" :href="'/media/' + w.film"
+              <a class="btn primary" :href="mediaUrl(w.film)"
                  download>⬇ 下载成片</a>
             </div>
           </div>
@@ -120,8 +124,8 @@
           </template>
         </div>
 
-        <!-- 尝试列表：多尝试默认折叠，单尝试直接摊开。 -->
-        <div class="job-actions">
+        <!-- 从剧本进入时直接列出每个版本。 -->
+        <div class="job-actions" x-show="w.attempt_count > 1">
           <button class="btn subtle" type="button"
                   x-show="w.attempt_count > 1"
                   @click="toggleExpanded(w.run_name)"
@@ -132,14 +136,17 @@
           <div class="attempt-list">
             <template x-for="j in w.attempts" :key="j.job_id || j.run_name">
               <div class="attempt-row">
-                <div class="muted small">
-                  <span x-show="j.attempt" x-text="'第 ' + j.attempt + ' 版'"></span>
-                  <span x-show="j.continued" x-text="' · 续跑'"></span>
-                  <span x-show="j.from_disk" x-text="' · 磁盘记录'"></span>
-                  <span x-show="j.submitted_at" x-text="' · ' + timeText(j.submitted_at)"></span>
+                <div class="attempt-heading">
+                  <strong class="cell-strong" x-show="applicationLabel(j)" x-text="applicationLabel(j)"></strong>
+                  <div class="muted small" x-show="w.attempt_count > 1 || !applicationLabel(j)">
+                    <span x-text="j.title || (j.attempt ? '第 ' + j.attempt + ' 版' : '')"></span>
+                    <span x-show="j.continued" x-text="' · 续跑'"></span>
+                    <span x-show="j.from_disk" x-text="' · 磁盘记录'"></span>
+                    <span x-show="j.submitted_at" x-text="' · ' + timeText(j.submitted_at)"></span>
+                  </div>
+                  <span class="badge" x-show="w.attempt_count > 1" :class="statusClass(j.status)"
+                        x-text="statusLabel(j.status)"></span>
                 </div>
-                <span class="badge" :class="statusClass(j.status)"
-                      x-text="statusLabel(j.status)"></span>
                 <div class="muted small" x-show="j.progress && j.progress.message"
                      x-text="progressText(j.progress)"></div>
                 <div class="warn small" x-show="(j.inputs_changed || []).length"
@@ -221,6 +228,16 @@
                 </details>
 
                 <div class="job-actions">
+                  <template x-if="applicationLink(j, true)">
+                    <a class="btn primary" :href="applicationLink(j, true)">查看此版</a>
+                  </template>
+                  <template x-if="w.attempt_count > 1 && applicationLink(j, true) && j.deliverable?.kind === 'video'">
+                    <a class="btn" :href="mediaUrl(j.deliverable.relpath)" download>下载此版</a>
+                  </template>
+                  <template x-if="applicationLink(j, false)">
+                    <a class="btn" :href="applicationLink(j, false)"
+                       title="打开本方案的制作设置，确认后再提交">再次制作</a>
+                  </template>
                   <button class="btn danger" type="button"
                           x-show="j.status === 'running' || j.status === 'queued'"
                           :disabled="interrupting" @click="interruptRender(j)"
@@ -237,9 +254,9 @@
                           :disabled="submitting"
                           title="用这次已经保存下来的分镜拼出成片，不重新生成任何一帧">🎞️ 用已保存的分镜拼片</button>
                   <button class="btn subtle" type="button"
-                          x-show="j.script" @click="remakeJob(j)"
+                          x-show="j.script && !applicationLink(j, false)" @click="remakeJob(j)"
                           title="带着这次的角色绑定和参数去制作页，生成一个新的运行">🔁 用本次配置再做一版</button>
-                  <button class="btn subtle" type="button" @click="removeRecord(j)"
+                  <button class="btn subtle remove-record" type="button" @click="removeRecord(j)"
                           title="从列表里移出这次尝试；硬盘上的成片不动">🗑️ 移出这条</button>
                   <button class="btn danger" type="button" @click="removeFiles(j)"
                           x-show="j.run_name"

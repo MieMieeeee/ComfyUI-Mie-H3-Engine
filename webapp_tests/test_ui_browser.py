@@ -505,7 +505,9 @@ def test_a_script_can_be_created_edited_and_deleted(page):
 
     row_named(page, "测试剧本").click()
     page.wait_for_timeout(800)
-    button(page, "🗑️ 删除").click()
+    assert not button(page, "删除整个剧本").is_visible()
+    page.locator(".card-head summary", has_text="更多操作").click()
+    button(page, "删除整个剧本").click()
     page.wait_for_timeout(1500)
     assert row_named(page, "测试剧本") is None
     assert api_get("/api/scripts")["names"] == []
@@ -1017,16 +1019,14 @@ def test_the_making_page_shows_a_script_with_repeated_lines(page, web):
 
 
 def test_the_versions_of_a_script_are_kept(page, web):
-    """保存永远产生新的一版：旧的一版还在，能打开看，也能恢复回去。
-
-    改坏了一版、或者改砸了想反悔的时候，这一版还在，就不用重做。
-    """
+    """查看不覆盖编辑器，切换不复制版本，删除当前版只回退这份剧本。"""
     _write_a_script(page, "版本测试", ["角色1：你好"])
     page.get_by_role("button", name="🕘 版本").click()
     page.wait_for_timeout(900)
     panel = page.locator(".version-list")
     assert panel.count() == 1, "the version panel did not open"
     assert "版本 1" in panel.inner_text(), panel.inner_text()
+    assert not panel.get_by_role("button", name="删除此版").is_visible()
 
     # 改一句台词再存：多一版，旧的那版还在。
     page.locator(".editor-pane textarea.code").fill("角色1：改过的台词")
@@ -1037,24 +1037,40 @@ def test_the_versions_of_a_script_are_kept(page, web):
     assert "版本 2" in panel.inner_text(), panel.inner_text()
     assert "版本 1" in panel.inner_text(), panel.inner_text()
 
-    # 打开旧版：编辑器里是旧的内容，库里那份没变。
-    page.locator(".version-row", has_text="版本 1").get_by_role(
-        "button", name="打开").click()
-    page.wait_for_timeout(1500)
-    code = page.locator(".editor-pane textarea.code").input_value()
-    assert "你好" in code, code
-    assert page.locator(".card-head .badge").filter(visible=True).first.inner_text() \
-        == "未保存"
-    assert "改过的台词" in api_script("版本测试")["json"]["source_script"]
+    def row(number):
+        return panel.locator(".version-row", has_text="版本 " + str(number))
 
-    # 恢复：旧版的内容存成新的一版，历史只增不减。
-    page.locator(".version-row", has_text="版本 1").get_by_role(
-        "button", name="恢复").click()
-    page.wait_for_timeout(2500)
+    def choose(number):
+        row(number).get_by_role("button", name="设为当前").click()
+        row(number).get_by_text("当前", exact=True).wait_for()
+
+    row(1).get_by_role("button", name="查看").click()
+    preview = page.locator("dialog.script-version-preview")
+    preview.get_by_text("你好", exact=False).first.wait_for(timeout=5000)
+    page.keyboard.press("Escape")
+    preview.wait_for(state="hidden")
+    assert "改过的台词" in page.locator(".editor-pane textarea.code").input_value()
+    assert "改过的台词" in api_script("版本测试")["json"]["source_script"]
+    choose(1)
     assert "你好" in api_script("版本测试")["json"]["source_script"]
-    panel = page.locator(".version-list")
-    assert "版本 3" in panel.inner_text(), panel.inner_text()
-    assert "版本 2" in panel.inner_text(), panel.inner_text()
+    assert panel.locator(".version-row").count() == 2
+    choose(2)
+    page.answer = "no"
+    row(2).get_by_role("button", name="删除此版").click()
+    assert "改过的台词" in api_script("版本测试")["json"]["source_script"]
+    page.answer = "yes"
+    row(2).get_by_role("button", name="删除此版").click()
+    row(1).get_by_text("当前", exact=True).wait_for()
+    assert panel.locator(".version-row").count() == 1
+    assert "你好" in api_script("版本测试")["json"]["source_script"]
+    assert not panel.get_by_role("button", name="删除此版").is_visible()
+    # 重新编辑时不能占用已删除的版号。
+    page.get_by_role("button", name="✏️ 编辑").click()
+    page.locator(".editor-pane textarea.code").fill("角色1：第三版")
+    page.get_by_role("button", name="💾 保存", exact=True).click()
+    row(3).get_by_text("当前", exact=True).wait_for(timeout=6000)
+    assert row(2).count() == 0
+    assert "第三版" in api_script("版本测试")["json"]["source_script"]
 
 
 # --------------------------------------------------------------------------- #
@@ -5208,6 +5224,11 @@ def test_application_recovers_late_video_without_resubmission(page, tmp_path):
     page.wait_for_function("document.querySelector('.ap-job video')?.duration > 0", timeout=8000)
     assert "/media/second/" in page.locator(".ap-job video").get_attribute("src")
     assert not page.get_by_text("看向了另一边").count()
+    nav = page.locator(".main-tabs")
+    nav.get_by_role("link", name="剧本", exact=True).click()
+    nav.get_by_role("link", name="制作视频", exact=True).click()
+    page.wait_for_function("document.querySelector('.ap-job video')?.duration > 0", timeout=8000)
+    assert "/media/second/" in page.locator(".ap-job video").get_attribute("src")
     assert len(submitted) == 2
 
 
@@ -5445,6 +5466,67 @@ def test_production_unknown_submission_survives_reload_without_posting_again(pag
     page.answer="no"
     button(page, "已核对，返回设置").click()
     assert button(page, "再次查询").is_visible()
+
+
+def test_return_to_exact_production_from_script_and_main_tabs(page, tmp_path):
+    """A later attempt and a similar title must not replace the result I was watching."""
+    import socket
+    name, title = "工位独白", "换角 + 备用"
+    jobs = [dict(job_id=key, number=i, script=script, run_name=run, attempt=i,
+                 title=key, submitted_at=float(i), status=status, error="",
+                 params=dict(backend="segment-v1", application_title=title, quality="standard"))
+            for i, (key, script, run, status) in enumerate([
+                ("original", name, "sb_demo", "success"),
+                ("newer", name, "sb_newer", "error"),
+                ("other", name + "续集", "sb_other", "error")], 1)]
+    root = _plugin_root(tmp_path / "navigate", jobs)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    process, base = _start_web(root, port)
+    try:
+        for script in (name, name + "续集"):
+            asset = _stub_asset(script)
+            asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+            saved = page.request.post(base + "/api/scripts", data={"json": asset})
+            assert saved.ok, saved.text()
+        submitted = []
+        page.on("request", lambda r: submitted.append(r.url)
+                if r.method == "POST" and "/render" in r.url else None)
+        page.goto(base + "/scripts", wait_until="networkidle")
+        row = page.locator(".script-list-item").filter(has_text="2 次制作")
+        row.get_by_role("link").click()
+        attempt = page.locator('.attempt-row:has(a[href*="job=original"])')
+        attempt.wait_for(timeout=6000)
+        assert page.locator(".attempt-row").count() == 2
+        assert page.get_by_role("link", name="查看全部剧本").is_visible()
+        page.evaluate("""([s, t]) => localStorage.setItem('/api/script-applications/' +
+            encodeURIComponent(s) + '?title=' + encodeURIComponent(t), 'newer')""", [name, title])
+        attempt.get_by_role("link", name="查看此版").click()
+
+        def check_result():
+            page.get_by_text("成片完成", exact=True).wait_for(timeout=6000)
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(page.url).query)
+            assert query == {"script": [name], "title": [title], "job": ["original"], "quality": ["standard"]}
+            assert "sb_demo.mp4" in page.locator(".ap-job video").get_attribute("src")
+
+        check_result()
+        nav = page.locator(".main-tabs")
+        nav.get_by_role("link", name="剧本", exact=True).click()
+        nav.get_by_role("link", name="制作视频", exact=True).click()
+        check_result()
+        nav.get_by_role("link", name="剧本", exact=True).click()
+        row.get_by_role("button").click()
+        page.get_by_role("link", name="查看制作结果", exact=True).click()
+        attempt.get_by_role("link", name="再次制作").click()
+        page.get_by_role("button", name="逐幕预览与调整").wait_for()
+        assert "job=" not in page.url and "quality=standard" in page.url
+        assert page.get_by_label("制作方案", exact=True).input_value() == title
+        page.goto(base + "/apply?script=" + urllib.parse.quote(name + "续集"), wait_until="networkidle")
+        assert page.get_by_label("选择剧本", exact=True).input_value() == name + "续集"
+        assert "job=" not in page.url and not submitted
+    finally:
+        _stop_web(process)
 
 
 def test_production_previous_task_unavailable_then_read_only(page):

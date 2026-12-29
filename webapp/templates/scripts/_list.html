@@ -11,14 +11,20 @@
     <div class="split-list">
       <div class="list-scroll">
         <template x-for="item in items" :key="item.name">
-          <button class="list-row stack" :class="{ active: item.name === selected }"
-                  @click="open(item.name)">
-            <span class="row-main">
-              <span class="cell-strong" x-text="item.name"></span>
-              <span class="badge err" x-show="item.error" :title="item.error">损坏</span>
-            </span>
-            <span class="muted small" x-text="metaLine(item)"></span>
-          </button>
+          <div class="script-list-item">
+            <button class="list-row stack" :class="{ active: item.name === selected }"
+                    @click="open(item.name)">
+              <span class="row-main">
+                <span class="cell-strong" x-text="item.name"></span>
+                <span class="badge err" x-show="item.error" :title="item.error">损坏</span>
+              </span>
+              <span class="muted small" x-text="metaLine(item)"></span>
+            </button>
+            <a class="script-history-link" x-show="item.job_count > 0"
+               :href="'/history?script=' + encodeURIComponent(item.name)"
+               :aria-label="'查看《' + item.name + '》的制作结果'" title="查看制作结果"
+               x-text="item.job_count + ' 次制作 ↗'"></a>
+          </div>
         </template>
         <p class="muted" x-show="!items.length">还没有剧本资产。</p>
       </div>
