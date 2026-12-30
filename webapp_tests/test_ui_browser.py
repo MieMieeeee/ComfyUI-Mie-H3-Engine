@@ -5002,6 +5002,12 @@ def test_a_card_stops_the_attempt_it_belongs_to(queued_page, fake_comfy):
     queued_page.wait_for_timeout(1500)
     card = queued_page.locator(".work-row", has_text="排队测试一")
     assert card.count() == 1, "the queued render is not on the page"
+    # A malformed row must never fall back to the toolbar's untargeted request.
+    assert "缺少任务编号" in queued_page.evaluate("""async () => {
+        const history = historyPage();
+        await history.interruptRender({status:"queued", job_id:""});
+        return history.message;
+    }""")
     stop = card.locator("button", has_text="从队列里撤掉这次")
     assert stop.count() == 1, "the queued render has no way to be stopped"
     stop.click()
@@ -5158,6 +5164,79 @@ def test_directed_image_correction_and_undo(page):
         original.click()
     playwright_api.expect(page.locator(".writer-original")).to_contain_text(old)
     assert not errors
+
+
+def test_application_cancel_upscale_returns_to_original_preview(page):
+    asset = _stub_asset("只撤销放大")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    assert page.request.post(BASE+"/api/scripts", data={"json": asset}).ok
+    requests, stops, jobs = [], [], {}
+
+    def submit(route):
+        req = route.request.post_data_json
+        requests.append(req)
+        key = "original" if len(requests) == 1 else "upscale"
+        jobs[key] = dict(job_id=key, script=asset["name"], status="success" if key=="original" else "queued",
+                         params=dict(application_title="方案 1", quality=req["quality"],
+                                     application_revision=req["revision"], input_hash=req["input_hash"],
+                                     plan_sha256=req["plan_sha256"], first_take="f"*64,
+                                     preview_job=req.get("preview_job")))
+        route.fulfill(json=jobs[key])
+
+    def cancel(route):
+        stops.append(route.request.post_data_json)
+        if len(stops)==1:
+            return route.fulfill(status=502, json=dict(error="暂时无法确认撤销"))
+        jobs["upscale"]["status"] = "interrupted"
+        route.fulfill(json=dict(ok=True, state="queued", job_id="upscale"))
+
+    page.route("**/api/script-applications/*/render?*", submit)
+    page.route("**/api/render/original", lambda r:r.fulfill(json=jobs["original"]))
+    page.route("**/api/render/upscale", lambda r:r.fulfill(json=jobs["upscale"]))
+    page.route("**/api/render/interrupt", cancel)
+    page.goto(BASE+"/apply?script="+urllib.parse.quote(asset["name"]), wait_until="networkidle")
+    button(page, "生成预览视频").click()
+    button(page, "放大为标准成片").click(timeout=5000)
+    page.answer = "no"
+    button(page, "取消放大").click(timeout=5000)
+    assert "一采存档" in page.questions[-1] and not stops
+    page.answer = "yes"
+    button(page, "取消放大").click()
+    page.get_by_text("暂时无法确认撤销", exact=True).wait_for(timeout=4000)
+    button(page, "取消放大").click()
+    page.get_by_text("已取消放大", exact=True).wait_for(timeout=4000)
+    assert stops == [{"job_id":"upscale"}]*2
+    page.get_by_role("link", name="返回原预览").click()
+    button(page, "放大为标准成片").wait_for(timeout=5000)
+    assert "job=original" in page.url and "quality=preview" in page.url
+    assert len(requests)==2 and requests[1]["preview_job"]=="original"
+
+
+@pytest.mark.parametrize("terminal", ["interrupted", "success"])
+def test_application_cancel_upscale_waits_for_actual_outcome(page, terminal):
+    asset = _stub_asset("等待停止"+terminal)
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    assert page.request.post(BASE+"/api/scripts", data={"json":asset}).ok
+    job = dict(script=asset["name"], job_id="busy", status="running",
+               params=dict(application_title="方案 1", quality="standard", preview_job="first"))
+    stops = []
+
+    def cancel(route):
+        stops.append(route.request.post_data_json)
+        route.fulfill(json=dict(ok=True, state="running", job_id="busy"))
+
+    page.route("**/api/render/busy", lambda r:r.fulfill(json=job))
+    page.route("**/api/render/interrupt", cancel)
+    page.goto(BASE+"/apply?job=busy&script="+urllib.parse.quote(asset["name"]), wait_until="networkidle")
+    button(page, "取消放大").click(timeout=5000)
+    page.get_by_text("已发送取消请求，正在等待任务停止。").wait_for(timeout=4000)
+    assert button(page, "正在取消…").is_disabled()
+    assert not page.get_by_role("link", name="返回原预览").is_visible()
+    job["status"] = terminal
+    label = "成片完成" if terminal=="success" else "已取消放大"
+    page.get_by_text(label, exact=True).wait_for(timeout=8000)
+    assert stops == [{"job_id":"busy"}]
+    assert not button(page, "正在取消…").is_visible()
 
 
 def test_application_recovers_late_video_without_resubmission(page, tmp_path):

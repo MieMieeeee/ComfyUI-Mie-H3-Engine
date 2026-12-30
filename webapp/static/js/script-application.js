@@ -898,6 +898,50 @@ function scriptApplication() {
       return data;
     },
     get running() {return ["queued","running"].includes(this.job?.status)},
+    cancelState:"", cancelError:"",
+    get sourcePreview(){
+      const p=this.job?.params;
+      const id=p?.preview_job;
+      return p?.quality==="standard" && typeof id==="string" && id.trim() && id!==this.job.job_id ? id : "";
+    },
+    get jobStatus(){
+      if(!this.job)return "";
+      if(this.checking)return "正在重新连接…";
+      if(this.cancelState==="cancelled")return this.sourcePreview?"已取消放大":"已取消制作";
+      if(this.cancelState)return "正在取消…";
+      if(this.job.missing_since && this.running)return "正在核对任务结果…";
+      const standard=this.job.params?.quality==="standard";
+      return {
+        queued:"已排队", running:this.sourcePreview?"正在放大":standard?"正在制作成片":"正在渲染一采",
+        success:standard?"成片完成":"一采完成", interrupted:"已中断", error:"制作失败",
+      }[this.job.status]||"";
+    },
+    get canCancelJob(){
+      const id=this.job?.job_id;
+      return this.running && typeof id==="string" && !!id.trim() && id===this.activeJob && this.belongs(this.job);
+    },
+    async cancelJob(){
+      if(!this.canCancelJob || this.cancelState || this.busy || this.submitting)return;
+      const id=this.activeJob, key=this.endpoint, load=this.loadId;
+      const prompt=this.sourcePreview ? "确定取消本次放大吗？原预览视频和一采存档会保留。" : "确定取消本次制作吗？已保存的方案会保留。";
+      if(!confirm(prompt))return;
+      this.cancelState="sending";
+      this.cancelError="";
+      const current=()=>load===this.loadId && key===this.endpoint && id===this.activeJob && this.canCancelJob;
+      try{
+        // Always target this attempt. An omitted id would select a server-wide active job.
+        const reply=await api.post("/api/render/interrupt",{job_id:id});
+        if(!current())return;
+        if(!reply.ok || reply.job_id!==id)throw new Error("未收到当前任务的取消回执");
+        this.cancelState="waiting";
+      }catch(e){
+        if(!current())return;
+        this.cancelState="";
+        this.cancelError=e.status ? e.message : "未能确认取消结果，请检查连接后重试。";
+      }
+      // A running interrupt is only a request. Let the status poll settle completion races.
+      this.watch(id,key);
+    },
     get canRefine(){
       return this.matchesJob && this.job.params?.quality==="preview" &&
         !!(this.job.params.first_take || this.job.texts?.["53"]);
@@ -1109,6 +1153,7 @@ function scriptApplication() {
 
     resetJobWatch() {
       this.watchId++;
+      this.cancelState=this.cancelError="";
       clearTimeout(this.jobTimer);
       clearTimeout(this.videoTimer);
       this.videoAttempt=0;this.videoVersion=0;this.videoState="";this.checking=false;
@@ -1141,6 +1186,10 @@ function scriptApplication() {
         }
         const firstResult = !this.job && this.view==="result";
         this.job=result;
+        if(!this.running){
+          this.cancelError="";
+          this.cancelState=this.cancelState && result.status==="interrupted" && !result.missing_since ? "cancelled" : "";
+        }
         if(firstResult)this.updateUrl();
         if(this.view==="result" && !refresh && ["standard","preview"].includes(p.quality))this.quality=p.quality;
         this.updatedAt=new Date().toLocaleTimeString();

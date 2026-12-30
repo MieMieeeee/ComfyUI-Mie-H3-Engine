@@ -203,9 +203,13 @@ function historyPage() {
      * 有好几个的时候它会让人选，不会替作者挑一个停掉。 */
     async interruptRender(job) {
       if (this.interrupting) return;
+      if (job !== undefined && !job?.job_id?.trim()) {
+        this.message = "缺少任务编号，无法取消这次制作，请刷新后重试。";
+        return;
+      }
       this.interrupting = true;
       try {
-        const body = (job && job.job_id) ? { job_id: job.job_id } : {};
+        const body = job ? { job_id: job.job_id } : {};
         const result = await api.post("/api/render/interrupt", body);
         this.message = result.message || "已向 ComfyUI 发出停止请求…";
         await this.load();

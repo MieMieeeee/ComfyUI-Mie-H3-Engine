@@ -224,6 +224,30 @@ def test_a_queued_job_is_taken_out_of_the_queue(server, clean_jobs):
     assert "排队" in runner._jobs["job-1"]["error"]
 
 
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_inflight_poll_cannot_revive_a_cancelled_job(server, clean_jobs, status):
+    runner._jobs["job-1"] = _record()
+    stale = _record(status=status, missing_since=12)
+    server.pending = ["job-1"]
+    assert runner.stop("job-1")["ok"]
+
+    # The poll started before cancellation but finishes afterwards.
+    runner._remember(stale)
+    assert stale["status"] == "interrupted" and "missing_since" not in stale
+    assert runner.find_record("job-1")["status"] == "interrupted"
+    assert runner._load_jobs()["job-1"]["status"] == "interrupted"
+
+    # An authoritative completion must still win.
+    runner._remember(_record(status="success"))
+    assert runner._load_jobs()["job-1"]["status"] == "success"
+
+
+def test_provisional_interruption_still_accepts_a_live_queue_update(clean_jobs):
+    runner._jobs["job-1"] = _record(status="interrupted", missing_since=12)
+    runner._remember(_record(status="running"))
+    assert runner.find_record("job-1")["status"] == "running"
+
+
 def test_a_queued_job_that_stays_queued_is_not_called_stopped(server, clean_jobs):
     """The queue can refuse the deletion (the prompt starts running
     instead). Saying "stopped" while it is still waiting is a lie."""
@@ -279,6 +303,23 @@ def test_a_removal_that_cannot_be_confirmed_is_not_a_removal(
     assert result["ok"] is False, result
     assert result["state"] == "unreachable"
     assert runner._jobs["job-1"]["status"] == "queued"
+
+
+def test_failed_history_check_after_dequeue_keeps_job_recoverable(
+        client, server, clean_jobs, monkeypatch):
+    runner._remember(_record())
+    server.pending = ["job-1"]
+
+    def unavailable(job_id):
+        raise comfy.ComfyUnavailable("history offline")
+
+    monkeypatch.setattr(comfy, "history", unavailable)
+    response = client.post("/api/render/interrupt", json={"job_id": "job-1"})
+    assert server.posts("/queue") == [{"delete": ["job-1"]}]
+    assert response.status_code == 502
+    assert response.get_json()["state"] == "unreachable"
+    assert runner.find_record("job-1")["status"] == "queued"
+    assert runner._load_jobs()["job-1"]["status"] == "queued"
 
 
 def test_a_just_finished_prompt_keeps_its_result(server, clean_jobs):

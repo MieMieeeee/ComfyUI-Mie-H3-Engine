@@ -219,6 +219,13 @@ def _remember(record: dict) -> bool:
         if previous and previous.get("status") == "success" and record.get("status") != "success":
             record.update(previous)
             return False
+        # A poll started before cancellation can arrive after it. Only a
+        # provisional interruption (missing_since) can return to the queue.
+        if (previous and previous.get("status") == "interrupted"
+                and not previous.get("missing_since") and record.get("status") in ("queued", "running")):
+            record.update(previous)
+            record.pop("missing_since", None)
+            return False
         if previous and previous.get("video_output"):
             record.setdefault("video_output", previous["video_output"])
         changed = (previous is None
@@ -682,7 +689,7 @@ def active_jobs() -> list[dict]:
     return found
 
 
-def _has_finished(job_id: str) -> bool:
+def _has_finished(job_id: str) -> bool | None:
     """Has this prompt already produced a result?
 
     ComfyUI's history is the answer: a prompt that ran and finished
@@ -693,7 +700,7 @@ def _has_finished(job_id: str) -> bool:
     try:
         return bool(comfy.history(job_id))
     except comfy.ComfyUnavailable:
-        return False
+        return None
 
 
 def stop(job_id: str = "") -> dict:
@@ -791,7 +798,11 @@ def stop(job_id: str = "") -> dict:
         if record.get("status") in _TERMINAL_STATUSES:
             return {"ok": False, "state": "terminal", "job_id": job_id,
                     "error": "这次渲染已经结束了，没有东西可停。"}
-        if _has_finished(job_id):
+        finished = _has_finished(job_id)
+        if finished is None:
+            return {"ok": False, "state": "unreachable", "job_id": job_id,
+                    "error": "任务已离开队列，暂时无法查询 ComfyUI 历史，尚未确认是否撤销。"}
+        if finished:
             return {"ok": False, "state": "finished", "job_id": job_id,
                     "error": "这次渲染刚刚跑完了，没有东西可停。"}
         record = dict(record)
