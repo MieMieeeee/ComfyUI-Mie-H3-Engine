@@ -126,7 +126,7 @@ This pack declares its dependencies by name only:
 ```
 flask>=3.0
 soundfile>=0.12
-comfyui-mie-llm>=0.2.0
+comfyui-mie-llm>=0.3.0
 comfyui-mie-prompt>=0.2.0
 comfyui-mie-craft>=0.2.4
 ```

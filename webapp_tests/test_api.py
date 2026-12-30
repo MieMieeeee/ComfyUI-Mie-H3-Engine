@@ -993,6 +993,9 @@ def test_the_platforms_are_listed(client):
     payload = client.get("/api/llm/platforms").get_json()
     assert len(payload["platforms"]) >= 20
     assert payload["keys_file"].endswith("mie_llm_keys.json")
+    models = {row["key"]: row["models"] for row in payload["platforms"]}
+    for key in ("minimax_open_platform", "minimax"):
+        assert "MiniMax-M4" in models[key]
 
 
 def test_a_key_is_saved_through_the_api(client):
