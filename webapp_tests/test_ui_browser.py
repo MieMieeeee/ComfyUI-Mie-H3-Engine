@@ -1846,6 +1846,7 @@ def test_scene_poll_keeps_layout_controls_live_and_preserves_pending_edits(page)
     draft["choices"][key] = dict(mode="interactive", prompt="3D卡通风格")
     scene = next(b for b in draft["bindings"] if b["slot_id"] == key)
     scene["status"] = "generating"
+    draft.pop("preflight", None)
     waiting, saves = [], []
 
     def handle(route):
@@ -1868,6 +1869,7 @@ def test_scene_poll_keeps_layout_controls_live_and_preserves_pending_edits(page)
         return "/api/script-applications/" in req.url and req.method == "POST" and req.post_data_json["action"] == "poll"
     with page.expect_request(is_poll):
         mode.focus()
+    assert not any(r["action"] == "inspect" for r in saves)
     assert mode.is_enabled() and picker.is_enabled()
     assert page.get_by_label("面包店柜台 · 环境的处理方式", exact=True).is_disabled()
     assert not page.get_by_text("正在处理…", exact=True).is_visible()
@@ -2510,6 +2512,36 @@ def test_revision_examples_are_read_only(page):
     assert not examples.locator("button, input, select").count()
     summary.click()
     assert composer.input_value() == "保留这一句" and len(calls)==1
+
+
+@pytest.mark.parametrize("repair", ["action", "rewrite"])
+def test_failed_review_preview_keeps_production_available(page, repair):
+    from test_author_review import counter_story
+    def fail(route):
+        route.fulfill(status=400, json=dict(error="格式错误", trace_id="a"*32))
+
+    def chat(route):
+        if len(route.request.post_data_json["messages"]) == 1:
+            return route.fulfill(json=dict(reply="排队点餐。", outline=counter_story()))
+        fail(route)
+
+    def review(route):
+        if route.request.post_data_json["stage"] == "repair_actions":
+            return fail(route)
+        issue = dict(event=1, turn=1, status="issue", location="第 1 幕第 1 条",
+                     note="动作重复", fix="去掉多余的转身。", repair=repair)
+        route.fulfill(json=dict(stage="story", checks=[issue]))
+
+    page.route("**/api/scripts/chat", chat)
+    page.route("**/api/scripts/review", review)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    page.get_by_label("给剧本助手留言").fill("排队点餐")
+    button(page, "生成剧情").click()
+    button(page, "采纳建议").click(timeout=5000)
+    page.get_by_text("这条建议暂时无法预览", exact=False).wait_for(timeout=5000)
+    assert not page.get_by_text("格式错误", exact=False).is_visible()
+    assert button(page, "用推荐拍法，去制作视频").is_enabled()
+    assert button(page, "先看分镜，调整拍法").is_enabled()
 
 
 def test_unapplied_revision_keeps_the_confirmed_plot_usable(page):

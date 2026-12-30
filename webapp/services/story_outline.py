@@ -416,7 +416,7 @@ def _check_private_transitions(events):
                          "幻想内部表演属于场景步骤，事件只保留 thought 及其原话。")
 
 
-def _apply_event_changes(changes, previous, *, track_replacements=False):
+def _apply_event_changes(changes, previous, *, track_replacements=False, removed_cues=()):
     if not isinstance(changes, list):
         raise ValueError("改稿请返回 changes 数组，使用上一稿的编号。")
     edits = {}
@@ -446,10 +446,11 @@ def _apply_event_changes(changes, previous, *, track_replacements=False):
         edit = edits.get(i, {})
         replacement = edit.get("replace", [{"keep": i}])
         if len(replacement) == 1 and "replace" in edit:
-            old, new = previous[i-1], replacement[0]
+            old, new = previous[i-1], dict(replacement[0])
+            replacement = [new]
             if old["type"] == new.get("type") and old["actor"] == new.get("actor"):
                 for key in ("delivery", "during"):
-                    if key not in new and key in old:
+                    if key not in new and key in old and (i, key) not in removed_cues:
                         new[key] = old[key]
                     elif new.get(key) is None:
                         new.pop(key, None)
@@ -536,6 +537,45 @@ def _reading_refs(outline):
 
 
 _EDIT_ADDRESS = re.compile(r"第\s*(\d+)\s*幕(?:\s*[，、的]?\s*第\s*(\d+)\s*条)?|场景\s*(\d+)")
+
+
+def align_cue_addresses(text, refs):
+    """An inline cue belongs to its speech row, not a separate numbered row."""
+    def correct(match):
+        act, entry = int(match[1]), int(match[2])
+        rows = [r for r in refs if r["幕"] == act]
+        if any(r["条"] == entry for r in rows):
+            return match[0]
+        hits = [r for r in rows if match[4] in (r.get("during"), r.get("delivery"))]
+        if len(hits) != 1:
+            return match[0]
+        return f"第{act}幕第{hits[0]['条']}条" + match[3]
+
+    return re.sub(r'第\s*(\d+)\s*幕\s*第\s*(\d+)\s*条(\s*(?:的|(?:仍|还)?写[着有])?\s*[“「"]([^”」"\n]+)[”」"])',
+                  correct, text)
+
+
+def _removed_cues(text, refs):
+    """Only drop an inherited cue when the author names it in full within a unique scope."""
+    removed = set()
+    for address in _EDIT_ADDRESS.finditer(text):
+        if not re.search(r"(?:^|[，,。；;：:\n])\s*请?(?:去掉|删除|删掉|移除|取消)\s*$", text[:address.start()]):
+            continue
+        act, entry, scene = (int(n) if n else None for n in address.groups())
+        rows = [r for r in refs if (r["幕"] == act if act else r["场景"] == scene)
+                and (entry is None or r["条"] == entry)]
+        tail = re.sub(r'^\s*[中里]?的?\s*', '', text[address.end():])
+        quoted = _QUOTATION.match(tail)
+        if quoted:
+            tail = quoted[0][1:-1]
+        else:
+            tail = re.split(r'[。；;\n]', tail, 1)[0].strip()
+            tail = re.sub(r'\s*这[个段项](?:内容|动作|表情|语气)$', '', tail)
+        hits = [(r["事件"], key) for r in rows for key in ("during", "delivery")
+                if tail and tail == r.get(key)]
+        if len(hits) == 1:
+            removed.add(hits[0])
+    return removed
 
 
 def _revision_targets(text, refs, events):
@@ -1216,12 +1256,14 @@ def write(connector, turns, image=None, *, arrange_beats=False):
     previous = checked(prior) if prior is not None else {}
     old_events = previous.get("events", [])
     refs = _reading_refs(previous) if previous else []
-    replacements, scene_notes = _revision_targets(turns[-1]["content"], refs, old_events)
+    instruction = align_cue_addresses(turns[-1]["content"], refs) if refs else turns[-1]["content"]
+    replacements, scene_notes = _revision_targets(instruction, refs, old_events)
+    removed_cues = _removed_cues(instruction, refs)
     insertions = _insertions_after_dialogue(turns[-1]["content"], old_events)
-    context = {"素材": _original_image(turns) or turns[0]["content"], "作者要求": turns[-1]["content"]}
+    context = {"素材": _original_image(turns) or turns[0]["content"], "作者要求": instruction}
     if previous:
         context["上一稿幕及条目"] = refs
-        context.update(intent.row_guide(turns[-1]["content"], refs))
+        context.update(intent.row_guide(instruction, refs))
         context["锁定的逐字替换"] = replacements
         context["在旧事件之后插入的幻想原话"] = insertions
         context["上一稿场景声明"] = previous.get("scenes", [])
@@ -1343,7 +1385,8 @@ def write(connector, turns, image=None, *, arrange_beats=False):
         nonlocal scenes, cue_repair_attempted
         scenes = deepcopy(declarations)
         changes = data.get("changes")
-        rows = _apply_event_changes(changes, old_events, track_replacements=True) if previous else data.get("events")
+        rows = _apply_event_changes(changes, old_events, track_replacements=True,
+                                    removed_cues=removed_cues) if previous else data.get("events")
         restage = data.get("restage", [])
         if not isinstance(restage, list) or any(type(i) is not int or i not in range(1, len(old_events)+1)
                 or old_events[i-1]["type"] != "thought" for i in restage):

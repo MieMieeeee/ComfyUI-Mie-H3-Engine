@@ -453,6 +453,7 @@
             </details>
             <button class="btn" x-show="canPreviewReview && (draft || storyProposal)" :disabled="!!busy || !!message.trim() || !!attachment"
                     type="button" @click="previewReview()" x-text="draft ? '预览拍法建议' : '继续修订建议稿'"></button>
+          <p class="small muted" role="status" x-show="authorReview?.previewNotice" x-text="authorReview?.previewNotice"></p>
           <p class="small muted" x-show="storyProposal">先采纳建议稿或保留原剧情，再继续留言。</p>
           </div>
         </template>

@@ -148,7 +148,10 @@ def repair_actions(outline, instruction, messages=None):
                     revised["staging"] = {k:v for k,v in old["staging"].items() if k not in ("performance", "performance_en")}
                 patches[i] = [revised]
                 continue
-            if "actors" in item and op != "replace":
+            # A before action already belongs to the speaker. Some models
+            # repeat that single actor even though the field is optional.
+            if "actors" in item and op != "replace" and not (
+                    op == "before" and item["actors"] == [old["actor"]]):
                 hit = next(ref for ref in reversed(refs) if ref["事件"] == i)
                 raise ValueError(f"第 {hit['幕']} 幕第 {hit['条']} 条需要调整参与者，请在修改意见里写清谁做什么。")
             if op == "delete" and old["type"] == "action":
@@ -169,7 +172,7 @@ def repair_actions(outline, instruction, messages=None):
                 text = _text(item.get("text"), 600, "表演")
                 if len(old["text"]) > 1 and old["text"] in text:
                     raise ValueError("表演不要重复台词。")
-                action = {k:v for k,v in old.items() if k not in ("delivery","during")}
+                action = {k:v for k,v in old.items() if k in ("actor", "location")}
                 patches[i] = [dict(action, type="action", text=text), old]
             else:
                 raise ValueError(f"事件 {i} 是 {old['type']}，不能执行该操作。只按允许操作表提交差异，已在幻想中演出的动作无需再写。")
@@ -592,6 +595,8 @@ def story(outline, messages):
                 if not fix:
                     story_trace.record("review", "no_suggestion", item=index, event_number=event)
             if status in ("issue", "ask"):
+                located["note"] = story_outline.align_cue_addresses(located["note"], refs)
+                fix = story_outline.align_cue_addresses(fix, refs)
                 _check_feedback(located["note"], fix, refs)
             # Suggestions are shown for approval, never spliced into locked dialogue.
             check = dict(located, turn=n, status=status, evidence=evidence, fix=fix)

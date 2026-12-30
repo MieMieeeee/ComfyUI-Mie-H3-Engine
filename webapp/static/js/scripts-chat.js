@@ -506,9 +506,10 @@ function scriptConversation(looks = {}, allowReplay = false) {
     },
     async previewReview(issue) {
       if (this.busy || this.message.trim() || this.attachment || !(issue?.fix || this.canPreviewReview)) return;
+      const report = this.authorReview;
+      if (report) delete report.previewNotice;
       if (issue && issue.repair !== "action")
         return this.sendChat(issue.location+"，"+issue.fix+" 其余剧情保持不变。");
-      const report = this.authorReview;
       this.busy = this.draft ? "draft" : "正在预览动作修订…";
       this.chatError = "";
       try {
@@ -529,11 +530,16 @@ function scriptConversation(looks = {}, allowReplay = false) {
         this.stashChat();
         this.reviewStoryOrBoard();
       } catch (error) {
-        this.chatError = this.draft ? error.message : "未能生成动作预览，当前稿已保留。可以继续使用或自行修改。"
-          + (error.traceId ? "（排查编号 " + error.traceId.slice(0,12) + "）" : "");
+        if (this.draft) this.chatError = error.message;
+        else this.previewFailed(report, error);
       } finally {
         this.busy = "";
       }
+    },
+    previewFailed(report, error) {
+      if (!report || report !== this.authorReview) return;
+      report.previewNotice = "这条建议暂时无法预览，剧情没有改动。可以继续使用当前稿。"
+        + (error.traceId ? "（排查编号 " + error.traceId.slice(0,12) + "）" : "");
     },
     decideStoryProposal(accept) {
       if (!this.storyProposal || this.busy) return;
@@ -966,6 +972,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
         (text || (attachment ? "请根据这张素材图写作。" : "请把前面的素材整理成剧本梗概。")) };
       if (this.choosingStyle) user.performance = {mode: this.chosenStyle, note: this.styleNote.trim(), direct:this.directStory};
       const original = this.message;
+      const previewReport = previewInstruction && this.authorReview;
       this.message = "";
       this.pendingTurn = user.content;
       this.speechNotice = "";
@@ -1059,6 +1066,10 @@ function scriptConversation(looks = {}, allowReplay = false) {
         if (!this.draft) this.revealRevision();
         this.scrollChat();
       } catch (error) {
+        if (previewReport && !this.draft) {
+          this.previewFailed(previewReport, error);
+          return;
+        }
         if (!this.draft && this.outline && !previewInstruction) {
           // Unapplied text must not block production or enter the confirmed history.
           this.unapplied = {text:original, file:attachment, trace:error.traceId?.slice(0,12)};

@@ -155,7 +155,10 @@ def application(name):
     except service.Conflict as exc:
         return jsonify(error=str(exc)), 409
     except (OSError, ValueError) as exc:
-        return jsonify(error=str(exc)), 400
+        from webapp.services import story_trace
+        action = data.get("action", "save") if data is not None else "load"
+        trace = story_trace.application_failure(action, exc)
+        return jsonify(error=str(exc), trace_id=trace), 400
 
 
 @blueprint.post("/api/application-audio")

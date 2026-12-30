@@ -15,6 +15,33 @@ class Model:
         return json.dumps(next(self.outputs), ensure_ascii=False)
 
 
+def test_removed_inline_action_does_not_return_or_affect_the_next_act():
+    from webapp.services import story_outline as so
+    cue = dict(text="实际转过身，直视插队大姐", en="turning around")
+    voice = dict(text="大声", en="loudly")
+    source = [dict(actor="顾客", type=kind, text=text, during=cue, delivery=voice)
+              for kind, text in [("thought", "怎么办？"), ("dialogue", "急什么？")]]
+    refs = [{"幕":i+3, "条":1, "场景":i, "事件":i, "during":cue["text"], "delivery":voice["text"]}
+            for i in (1, 2)]
+    changes = [dict(event=i, replace=[dict(actor=e["actor"], type=e["type"], text=e["text"])])
+               for i,e in enumerate(source, 1)]
+    for request in ("去掉 第4 幕中的 实际转过身，直视插队大姐 这个内容。只保留后面的自言自语及说话台词",
+                    "第 4 幕第 1 条，删除第4幕第2条的“实际转过身，直视插队大姐”及配套动作；由第5幕第1条完成质问。"):
+        text = so.align_cue_addresses(request, refs)
+        assert "第4幕第2条" not in text
+        result = so._apply_event_changes(changes, source, removed_cues=so._removed_cues(text, refs))
+        assert "during" not in result[0] and result[0]["delivery"] == voice
+        assert result[1] == source[1]
+        assert "during" not in changes[1]["replace"][0]
+    assert not so._removed_cues("不要删除第4幕的“实际转过身，直视插队大姐”", refs)
+    assert not so._removed_cues("去掉第4幕中的实际转过身。", refs)
+    ambiguous = refs + [dict(refs[0], 条=3, 事件=3)]
+    assert not so._removed_cues("删除第4幕的“实际转过身，直视插队大姐”", ambiguous)
+    stale = "删除第4幕第2条的“实际转过身，直视插队大姐”"
+    assert so.align_cue_addresses(stale, ambiguous) == stale
+    assert so.align_cue_addresses(stale, refs + [dict(refs[0], 条=2, during="抬头")]) == stale
+
+
 def test_two_callers_visible_together_cannot_be_alternating_solo_scenes():
     from webapp.services.story_outline import _check_split
 

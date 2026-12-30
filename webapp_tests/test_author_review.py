@@ -180,6 +180,31 @@ def test_patch_cannot_change_voices_or_embed_dialogue(monkeypatch, change):
         review.repair_actions(story(), "微笑")
 
 
+def test_before_accepts_repeated_speaker_but_not_an_actor_change(monkeypatch):
+    original = story()
+    change = dict(event=2, op="before", text="甲转过身，直视乙", actors=["甲"])
+    seen = responses(monkeypatch, dict(changes=[change]))
+    result = review.repair_actions(original, "说话前转过身，直视乙")
+    assert len(seen) == 1
+    assert result["outline"]["events"][-2:] == [
+        dict(actor="甲", type="action", text="转过身，直视乙"), original["events"][1]]
+    for actors in (["乙"], ["甲", "乙"]):
+        responses(monkeypatch, dict(changes=[dict(change, actors=actors)]))
+        with pytest.raises(ValueError):
+            review.repair_actions(original, "说话前转过身，直视乙")
+
+
+def test_review_uses_current_row_for_quoted_inline_action(monkeypatch):
+    current = story()
+    current["events"][1]["during"] = dict(text="低头", en="lowering the head")
+    responses(monkeypatch, dict(checks=[dict(turn=1, event=2, evidence="低头", status="issue",
+        note="第1幕第3条仍写有“低头”", fix="删除第1幕第3条的“低头”，保留原话。")]))
+    result = review.story(current, [dict(role="user", content="去掉低头"), dict(role="assistant")])
+    issue = next(c for c in result["checks"] if c["status"] == "issue")
+    assert issue["location"] == "第 1 幕第 2 条"
+    assert "第1幕第2条" in issue["note"] and "第1幕第2条" in issue["fix"]
+
+
 def test_camera_plan_is_only_advice(monkeypatch):
     board = phone_call()
     plan = dict(cuts=[dict(event=2, framing="close_up")])

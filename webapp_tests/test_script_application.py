@@ -235,6 +235,16 @@ def _actor(client, name, color, description):
     library.save_character(name,description,"warm voice",image_raw=raw)
 
 
+def test_application_failure_logs_action_and_site_without_content(client, application, monkeypatch, caplog):
+    def fail(*args):
+        raise ValueError("私人剧本内容")
+    monkeypatch.setattr(app, "application", fail)
+    response = client.post(application, json=dict(action="inspect", prompt="保密要求"))
+    assert response.status_code == 400 and response.json["trace_id"] in caplog.text
+    assert '"action":"inspect"' in caplog.text and "test_script_application.py:" in caplog.text
+    assert "私人剧本内容" not in caplog.text and "保密要求" not in caplog.text
+
+
 def test_replace_actor_uses_its_own_identity_and_tracks_changed_library_image(client,application):
     _actor(client,"cat","red","A kitten. She wears a pearl bracelet.")
     _actor(client,"lamb","blue","A lamb wearing a red scarf.")

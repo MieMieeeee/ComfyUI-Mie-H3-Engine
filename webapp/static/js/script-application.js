@@ -42,7 +42,9 @@ function scriptApplication() {
     },
     scheduleCheck(key){
       clearTimeout(this.checkTimer);
-      if(!this.data||this.preflight||this.unfinished.length)return;
+      // Only ready/skipped slots can be compiled. Polling or approval will
+      // update the bindings and trigger this effect again.
+      if(!this.data||this.preflight||this.blockers.length)return;
       this.checkTimer=setTimeout(async()=>{
         if(this.planKey!==key || this.busy)return;
         try {

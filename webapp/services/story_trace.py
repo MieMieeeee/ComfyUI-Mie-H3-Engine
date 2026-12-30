@@ -108,6 +108,17 @@ def handled_failure(exc):
     g.story_failure = _failure(exc)
 
 
+def application_failure(action, exc):
+    """Identify failed application steps without recording the script, assets or request body."""
+    if action not in ("load", "save", "inspect", "confirm", "approve", "generate", "poll",
+                      "repeat_seed", "restore_layout", "reference", "identities", "scene_design", "check_image"):
+        action = "unknown"
+    g.story_trace = secrets.token_hex(16)
+    g.story_start = g.story_step_time = time.monotonic()
+    record("application", "failed", action=action, exc=exc, http=400)
+    return g.story_trace
+
+
 def track(func):
     @wraps(func)
     def traced():
