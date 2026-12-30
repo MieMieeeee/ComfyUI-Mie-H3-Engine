@@ -753,6 +753,12 @@ textarea.input.code {
 .writing-dialog .author-issue { margin-top: 12px; border-left: 2px solid var(--color-warning); padding-left: 10px; }
 .writing-dialog .author-review details { margin: 10px 0; color: var(--text-secondary); }
 .composer-label { display: block; margin: 12px 0 8px; }
+.revision-examples { margin-bottom: 8px; line-height: 1.55; }
+.revision-examples summary { cursor: pointer; color: var(--theme-accent-400); }
+.revision-examples dl { max-height: 13em; overflow-y: auto; margin: 8px 0; padding: 10px 12px; background: var(--bg-input); border-radius: 8px; }
+.revision-examples dt { color: var(--text-secondary); font-weight: 600; }
+.revision-examples dd { margin: 2px 0 12px; user-select: all; }
+.revision-examples dd:last-child { margin-bottom: 0; }
 .writing-dialog textarea { resize: vertical; min-height: 100px; width: 100%; }
 .writing-dialog textarea.input { font-size: var(--text-base) !important; line-height: 1.55; }
 .row-boundary { margin: 8px 0; display: grid; gap: 5px; min-width: 0; }

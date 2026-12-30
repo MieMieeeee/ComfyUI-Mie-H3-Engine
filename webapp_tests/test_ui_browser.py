@@ -2485,6 +2485,33 @@ def test_long_synopsis_chat_keeps_original_image_reading_and_latest_draft(page):
     assert sent[0][:2] == turns[:2] and sent[0][-2] == turns[-1]
 
 
+def test_revision_examples_are_read_only(page):
+    outline = dict(roles=[dict(name="小王")], events=[dict(actor="小王", type="dialogue", text="你好")])
+    calls = []
+    def chat(route):
+        calls.append(route.request.post_data_json)
+        route.fulfill(json=dict(reply="小王说你好。", outline=outline))
+
+    page.route("**/api/scripts/chat", chat)
+    page.route("**/api/scripts/review", lambda r: r.fulfill(json=dict(stage="story", checks=[])))
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    examples = page.locator(".revision-examples")
+    assert not examples.count()
+    composer = page.get_by_label("给剧本助手留言")
+    composer.fill("小王说你好")
+    button(page, "生成剧情").click()
+    summary = examples.locator("summary")
+    summary.wait_for(timeout=5000)
+    composer.fill("保留这一句")
+    assert not examples.locator("dl").is_visible()
+    summary.click()
+    assert examples.locator("dl").is_visible()
+    assert all(s in examples.inner_text() for s in ("台词", "动作", "直接说出", "画外音"))
+    assert not examples.locator("button, input, select").count()
+    summary.click()
+    assert composer.input_value() == "保留这一句" and len(calls)==1
+
+
 def test_unapplied_revision_keeps_the_confirmed_plot_usable(page):
     asset = _stub_asset("保留当前剧情")
     asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2

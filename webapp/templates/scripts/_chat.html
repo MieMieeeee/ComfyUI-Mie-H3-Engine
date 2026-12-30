@@ -549,7 +549,23 @@
       </div>
     <form class="script-chat-compose" x-show="!storyProposal" @submit.prevent="draft ? generateChatDraft() : sendChat()">
         <strong class="composer-label" x-show="synopsis || draft" x-text="proposal ? '继续修改建议稿 · 尚未采纳' : draft ? '讨论或调整分镜' : '修改剧情'"></strong>
-        <span class="small muted" x-show="synopsis && !draft">先定场景、谁做什么、谁说哪句。确认剧情后，再调整镜头怎么拍。</span>
+        <template x-if="synopsis && !draft">
+          <details class="revision-examples">
+            <summary>改稿示例 <span class="muted">写清改哪条、怎么改、保留什么</span></summary>
+            <dl>
+              <dt>只改一句台词</dt>
+              <dd>把第 1 幕第 3 条的台词改成「等一下，我还没说完。」说话人和语气不变。</dd>
+              <dt>加一个动作</dt>
+              <dd>第 1 幕第 3 条说完后，让小王低头看一眼手表，再接下一句。不要加台词。</dd>
+              <dt>把心里话说出来</dt>
+              <dd>去掉第 2 幕的幻想画面，让小王坐在工位上直接说出这段话，原话不变。</dd>
+              <dt>去掉幻想，保留心声</dt>
+              <dd>画面一直留在办公室。小王不开口，心里话用画外音，只有观众听得见。</dd>
+              <dt>调整节奏</dt>
+              <dd>第 1 幕第 2 条说完后停一秒，再说下一句。其他地方的语速不变。</dd>
+            </dl>
+          </details>
+        </template>
         <template x-if="pendingPhoto"><img :src="pendingPhoto" class="writer-thumbnail" alt="待发送的素材"></template>
       <div class="card-head" x-show="draft">
         <span x-text="target ? '当前范围：第 ' + ((draft?.json.shots || []).findIndex(s => s.id === target) + 1) + ' 镜' : '当前范围：全剧'"></span>
