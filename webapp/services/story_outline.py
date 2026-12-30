@@ -1084,6 +1084,28 @@ def _original_image(turns):
                 turns[0].get("image_text", ""))
 
 
+def _onsite_speech(plan, edit):
+    """Move selected thoughts back to their real location, keeping the event timeline."""
+    for number in set(edit["events"]):
+        event = plan["events"][number-1]
+        event.pop("staging", None)
+        if edit["mode"] == "dialogue":
+            event["type"] = "dialogue"
+        else:
+            event.pop("during", None)  # Mouth and gestures in the imagined shot don't apply here.
+            event["staging"] = _voiceover(plan["language"])
+    plan.pop("direction", None)
+    return checked(plan)
+
+
+def _voiceover(language):
+    scene = "Stay in the current location."
+    resume = "Continue in the same space."
+    return dict(mode="voiceover", scene_en=scene, resume_en=resume,
+                scene="画面留在故事现场。" if language == "zh" else scene,
+                resume="沿用现场画面。" if language == "zh" else resume)
+
+
 def understand(connector, turns, image=None):
     if not isinstance(turns, list) or not turns or len(turns)>41 or not all(isinstance(t,dict) for t in turns):
         raise ValueError("素材和轮次无效。")
@@ -1099,9 +1121,30 @@ def understand(connector, turns, image=None):
         entries = [{k: row[k] for k in ("场景", "幕", "条", "事件", "人物", "类型", "内容", "演法", "发声方式") if k in row}
                    for row in _reading_refs(previous)]
         intent.annotate_cues(entries, previous["intent"]["lines"], previous["events"])
-    reading = intent.interpret(connector, text, source, last.get("performance"), prior,
-                               entries=entries, bubbles=bubbles,
-                               original_image=_original_image(turns[:-1]) if prior else "")
+    try:
+        reading = intent.interpret(connector, text, source, last.get("performance"), prior,
+                                   entries=entries, bubbles=bubbles,
+                                   original_image=_original_image(turns[:-1]) if prior else "")
+    except intent.UnparsedMaterial:
+        # A failed extraction is not a change to the source ledger. The next
+        # stage still receives the original text, the request and the old draft.
+        if prior:
+            reading = previous["intent"]
+        else:
+            senders = {}
+            lines = [dict(id=f"l{i}", sender=b["sender"], text=" ".join(b["text"].splitlines()),
+                          speaker=senders.setdefault(b["sender"], f"人物{len(senders)+1}"), locked=True)
+                     for i, b in enumerate(bubbles, 1)]
+            reading = intent.checked(dict(lines=lines, directives=[]))
+        story_trace.record("understand", "use_source", revision=bool(prior))
+        return dict(material=reading, image_text=source, use_source=True)
+    if edit := reading.pop("speech_edit", None):
+        try:
+            fixed = _onsite_speech(deepcopy(previous), edit)
+        except ValueError as exc:
+            story_trace.record("understand", "use_source", exc=exc)
+            return dict(material=previous["intent"], image_text=source, use_source=True)
+        return dict(reply=paragraph(fixed), outline=fixed, material=fixed["intent"], image_text=source)
     if edit := reading.pop("line_edit", None):
         from .author_review import edit_line
         event = previous["events"][edit["event"]-1]
@@ -1189,9 +1232,10 @@ def write(connector, turns, image=None, *, arrange_beats=False):
                                   if e["type"] == "dialogue"}
     last = turns[-1]
     result = (dict(material=intent.checked(last["reading"]),image_text=last.get("image_text",""),
+                   use_source=last.get("use_source") is True,
                    reuse_cast=last.get("reuse_cast") is True)
               if "reading" in last and not image else understand(connector,turns,image))
-    if result.get("image_correction") or result.get("line_edit"):
+    if result.get("outline"):
         return result
     reading, source = result["material"], result["image_text"]
     if source:
@@ -1204,6 +1248,10 @@ def write(connector, turns, image=None, *, arrange_beats=False):
     if previous:
         context.pop("此前作者要求", None)
         context["有效要求说明"] = "旧稿只用于定位，已撤销要求不再执行。directives 是有效作者要求，conditions 仅为推断。"
+    if result.get("use_source"):
+        context["有效要求说明"] = ("本轮要求直接看作者要求和素材原文，清单不含本次修改。按上一稿幕及条目定位，"
+                               "保留未要求改动的原话和发言人。去掉幻想不等于删台词，明确在现场说出时用 dialogue。"
+                               if previous else "直接依据作者给的素材和图片原文起草，保留原话、发言归属和顺序。")
 
     def read_cast(data):
         roles, origins = _cast(data, previous.get("roles", []))
@@ -1559,7 +1607,22 @@ def write(connector, turns, image=None, *, arrange_beats=False):
             "写全该地点开场在场者，后续明确入场的人不在开场。",
             json.dumps({"场景声明":scenes, "人物":roles, "事件":events, "作者要求":turns[-1]["content"],
                         "矛盾":str(exc)}, ensure_ascii=False), read_positions, stage="positions", attempts=2)
-    events = write_scenes(events, redraw, notes, fantasy_inserts, inline)
+    warning = ""
+    try:
+        events = write_scenes(events, redraw, notes, fantasy_inserts, inline)
+    except (ValueError, RuntimeError, OSError) as exc:
+        # The dialogue is already verified. A failed visual pass must not
+        # discard it or turn a private line into speech heard by other actors.
+        story_trace.record("fantasy", "retain_speech", exc=exc, count=len(redraw))
+        voiced = False
+        for key in redraw:
+            event = events[int(key)-1]
+            if not event.get("staging"):
+                event.pop("during", None)
+                event["staging"] = _voiceover(language)
+                voiced = True
+        warning = ("部分心声未能生成独立画面，已保留台词，改用故事现场的画外音。" if voiced
+                   else "本次心声画面未能调整，已沿用原稿。")
     _check_split(reading, scenes)
     outline = dict(roles=roles, events=events, scenes=scenes, setting=opening_setting(), language=language,
                    intent=reading, cut_before=points)
@@ -1570,6 +1633,7 @@ def write(connector, turns, image=None, *, arrange_beats=False):
         outline = beat_edit.arrange(outline, turns, proposal=timing, conflicts=conflicts)
     _prune_reviews(outline)
     return {"reply": paragraph(outline), "outline": outline, "image_text": source, "material":reading,
+            **({"review_warning":warning} if warning else {}),
             **({"timing_conflicts":conflicts} if conflicts else {})}
 
 

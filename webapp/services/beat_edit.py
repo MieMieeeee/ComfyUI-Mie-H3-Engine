@@ -377,6 +377,7 @@ def repair_directions(board):
 
 def fill_positions(board):
     """Translate missing or out-of-cast references. Never rewrite the approved blocking."""
+    from tela_production.staging import translate
     from .story_outline import _copy_positions
     from .author_review import _ask
     roles = {r["name"]: f"<Character {i}>" for i,r in enumerate(board["roles"], 1)}
@@ -395,6 +396,18 @@ def fill_positions(board):
     grouped = {}
     for p in places:
         if p.get("blocking") and not usable(p):
+            # Use the same known positions as the renderer. Unknown prose
+            # still needs translation, and can only reference visible actors.
+            if not p.get("blocking_en"):
+                visible = {n:roles[n] for n in p["blocking"] if n in roles}
+                try:
+                    local = {n:translate(pos, visible, n) for n,pos in p["blocking"].items()}
+                except ValueError:
+                    pass
+                else:
+                    _copy_positions({"blocking_en": local}, p)
+                    if usable(p):
+                        continue
             key = (p.get("name") or p.get("place"),tuple(sorted(p["blocking"].items())))
             grouped.setdefault(key, []).append(p)
     missing = [group[0] for group in grouped.values()]

@@ -620,6 +620,15 @@
         </ol>
       </div>
     </form>
+    <template x-if="!draft && unapplied">
+      <div class="writing-notice" role="status">
+        <strong>本次修改未应用</strong>
+        <p>当前剧情已保留，可以直接看分镜或制作。</p>
+        <button type="button" class="btn" @click="restoreEdit()"
+                :disabled="!!busy || !!message.trim() || !!attachment">取回修改意见</button>
+        <small x-show="unapplied.trace" x-text="'排查编号 ' + unapplied.trace"></small>
+      </div>
+    </template>
     <p class="err small" role="alert" x-show="chatError" x-text="chatError"></p>
     <details class="writing-options"><summary>更多创作选项</summary>
       <p class="small muted" x-show="storyTrace" x-text="'本次剧情排查编号 ' + storyTrace.slice(0,12)"></p>

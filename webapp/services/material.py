@@ -36,6 +36,9 @@ def _reader_prompt(payload):
         parts.append(_DELTA)
         parts.append("普通增量仅涉及既有人物的事件，且人物身份及其依据、现实地点、开场站位和发声方式都不变时，可附 reuse_cast:true。单字段快捷操作仍只交该字段。")
         if payload.get("当前剧情条目") and not payload.get("图片原文"):
+            if any(row.get("类型") == "心声" for row in payload["当前剧情条目"]):
+                parts.append('只让已有心声回到现场、不改人和词时，交 {"speech_edit":{"events":[旧事件号],"mode":"voiceover"}}。'
+                             '去掉幻想默认保留画外心声，明确要本人在现场说出来才用 dialogue。按指定范围列全事件号，不删除原话。')
             parts.append('若只替换已有一句台词，且作者已给出完整新原话，只交 {"line_edit":{"event":旧事件号,"old":"原台词","new":"新原话"}}。'
                          '包括幻想内对白、画外心声。纠正识图、另加台词、换人、改变演法或场景均不走此项。')
         if payload.get("图片识读原文"):
@@ -268,6 +271,10 @@ def _replacement_quote(original, value, sources):
     if quote and any(c.isalnum() for c in quote) and any(quote in s for s in sources):
         return quote
     return None
+
+
+class UnparsedMaterial(ValueError):
+    """Both model answers failed validation. Never merge the rejected delta."""
 
 
 class _UnverifiedQuote(ValueError):
@@ -565,6 +572,16 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
         try:
             data = _json_object(raw)
             story_replay.answer("understand", attempt+1, data)
+            if prior and entries and not image_text and "speech_edit" in data:
+                edit = data["speech_edit"]
+                targets = {e["事件"] for e in entries if e["类型"] == "心声"}
+                if (set(data) != {"speech_edit"} or not isinstance(edit, dict)
+                        or set(edit) != {"events", "mode"} or edit["mode"] not in ("dialogue", "voiceover")
+                        or not isinstance(edit["events"], list) or not edit["events"]
+                        or not all(type(i) is int and i in targets for i in edit["events"])):
+                    raise ValueError("只改心声发声方式时按原稿心声的事件编号定位；其他改动请交增量。")
+                story_trace.record("understand", "speech_edit", count=len(edit["events"]))
+                return dict(prior, speech_edit=edit)
             if prior and entries and not image_text and "line_edit" in data:
                 edit = data["line_edit"]
                 if set(data) != {"line_edit"} or not isinstance(edit, dict) or set(edit) != {"event", "old", "new"}:
@@ -605,14 +622,7 @@ def interpret(connector, text, image_text="", style=None, prior=None, *, entries
             if attempt:
                 if payload.get("图片识读原文") and isinstance(data, dict) and "correction" in data:
                     raise ValueError("还不能确定图片里哪几个字读错了。请写明第几句、误读的字和正确原文。当前稿已保留。") from exc
-                if prior and isinstance(exc, _UnverifiedQuote):
-                    reason = ("助手未能逐字核对新台词。改词请用引号标出新台词，只改演法请注明保留原话。"
-                              if exc.field == "lines" else "助手未能核对修改依据。请分开写明要改的条目和具体要求。")
-                    raise ValueError(reason + "当前稿和输入已保留。") from exc
-                raise ValueError(
-                    "助手没能从修改意见中准确区分原文和新要求。当前稿和输入已保留，请重试。"
-                    if prior else "助手没能准确核对素材原文。输入已保留，请重试。"
-                ) from exc
+                raise UnparsedMaterial("未能核对素材。") from exc
             messages.extend(
                 [
                     {"role": "assistant", "content": str(raw)[:4500]},

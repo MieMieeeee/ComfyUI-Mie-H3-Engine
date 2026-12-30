@@ -253,8 +253,8 @@ def test_revise_delivery_without_retyping_source_or_adding_dialogue():
             material.merge(bad, [edit], prior)
 
 
-@pytest.mark.parametrize("field,key,reason", [("lines", "text", "新台词"), ("directives", "evidence", "修改依据")])
-def test_revision_quote_failure_records_field_without_saving_text(client, tmp_path, monkeypatch, field, key, reason):
+@pytest.mark.parametrize("field,key", [("lines", "text"), ("directives", "evidence")])
+def test_revision_quote_failure_records_field_without_saving_text(client, tmp_path, monkeypatch, field, key):
     import sqlite3
     from webapp import config
     from webapp.services import intake
@@ -269,13 +269,98 @@ def test_revision_quote_failure_records_field_without_saving_text(client, tmp_pa
     trace = "ac"*16
     response = client.post("/api/scripts/chat", json=dict(mode="synopsis", phase="understand",
                            messages=messages, trace_id=trace))
-    assert response.status_code == 400 and reason in response.json["error"]
+    assert response.status_code == 200 and response.json["use_source"]
+    assert response.json["material"] == prior
     with sqlite3.connect(tmp_path / "story-diagnostics.sqlite3") as db:
         records = [(e, json.loads(d)) for e, d in db.execute(
             "SELECT event,detail FROM story_steps WHERE trace=? ORDER BY id", (trace,))]
     assert [(e, d["field"], d["item"]) for e, d in records if "field" in d] == [
         ("retry", field, 1), ("error", field, 1)]
     assert "虚构的原文" not in str(records) and "犹豫" not in str(records)
+
+
+@pytest.mark.parametrize("request_text,mode", [
+    ("只要场景1和场景2，其他的想象场景都不需要", "voiceover"),
+    ("取消幻想布景及幻想内开口，改为小王坐在工位的现实画外心声", "voiceover"),
+    ("去掉第2幕的主观幻想场景，让人物直接回到故事现场说他的台词", "dialogue"),
+])
+def test_existing_thought_can_return_to_the_workplace_without_rewriting_lines(request_text, mode):
+    from webapp.services import story_outline as story
+    stage = dict(mode="fantasy", scene="深色布景", scene_en="A dark stage.",
+                 resume="回到工位", resume_en="Back at the desk.")
+    quote = "这样都会得罪人吗？"
+    old = dict(roles=[dict(name="小王")], intent=material.merge(dict(lines=[]), ["故事"]),
+               events=[dict(actor="小王", type="action", text="回到工位"),
+                       dict(actor="小王", type="thought", text=quote, staging=stage,
+                            during=dict(text="眉心微蹙", en="frowning slightly")),
+                       dict(actor="小王", type="action", text="剥开蒜瓣")])
+    turns = [dict(content="故事"), dict(outline=old), dict(content=request_text)]
+    result = story.write(Model(dict(speech_edit=dict(events=[2], mode=mode))), turns)
+    board = story.board_inputs(result["outline"])
+    assert [e["text"] for e in board["events"]] == ["回到工位", quote, "剥开蒜瓣"]
+    if mode == "voiceover":
+        assert board["thought_staging"]["event_002"]["mode"] == mode
+        assert "during" not in board["events"][1]
+    else:
+        assert board["thought_staging"] == {}
+        assert board["events"][1]["type"] == "dialogue"
+    assert old["events"][1]["staging"] == stage
+    assert old["events"][1]["type"] == "thought"
+
+
+def test_bad_revision_delta_goes_to_writer_then_produces_a_board(client, monkeypatch):
+    from webapp.services import autodraft, intake
+    who, quote = "小王", "这样都会得罪人吗？"
+    scene = dict(name="工位", en="Office desk", blocking={who:"桌前"}, blocking_en={who:"at the desk"})
+    cast = dict(roles=[dict(name=who)], scenes=[scene], setting="工位")
+    line = dict(actor=who, type="thought", text=quote)
+    prior = dict(cast, intent=material.merge(dict(lines=[]), ["职场故事"]),
+                 events=[dict(actor=who, type="action", text="回到工位"),
+                         dict(line, staging=dict(mode="fantasy", scene="迷宫", scene_en="A maze.",
+                                                 resume="回到工位", resume_en="Back at the desk."))])
+    edit = "去掉第2幕的主观幻想场景，让人物直接回到故事现场说他的台词"
+    turns = [dict(role="user", content="职场故事"), dict(role="assistant", content=quote, outline=prior),
+             dict(role="user", content=edit)]
+    model = Model(dict(remove=[dict(scene=2,event=2)]), dict(remove=["2"]), cast,
+                  dict(changes=[dict(event=2, replace=[dict(line, type="dialogue")])]))
+    monkeypatch.setattr(intake, "_connector", lambda: model)
+    args = dict(mode="synopsis", messages=turns)
+    first = client.post("/api/scripts/chat", json=dict(args,phase="understand"))
+    assert first.status_code==200 and first.json["use_source"]
+    turns[-1].update(reading=first.json["material"], use_source=True)
+    written = client.post("/api/scripts/chat", json=args)
+    assert written.status_code==200, written.json
+    assert model.calls[-1][0]["作者要求"]==edit
+    assert written.json["outline"]["events"][1]["type"]=="dialogue"
+    mirror = dict(visible_state="A desk.", setting="Character 1 is at the desk.",
+                  directions={"event_001":"Character 1 returns to the desk."},
+                  casting_defaults=dict(character_1=dict(appearance="成人",appearance_en="adult",
+                                                        voice="低音",voice_en="low voice")))
+    monkeypatch.setattr(autodraft, "_connector", lambda: Model(mirror))
+    board = client.post("/api/scripts/auto", json=dict(mode="outline", outline=written.json["outline"]))
+    assert board.status_code==200, board.json
+    assert [e["text"] for s in board.json["json"]["shots"] for e in s["events"]]==["回到工位",quote]
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_initial_read_and_optional_fantasy_can_fail_without_losing_private_speech(offline):
+    from webapp.services import story_outline as story
+    who, quote = "小王", "难道这就是职场？"
+    cast = dict(roles=[dict(name=who)], scenes=[dict(name="工位", en="Office desk", blocking={who:"桌前"})])
+    rows = [dict(actor=who, type="action", text="回到工位"), dict(actor=who, type="thought", text=quote)]
+    class Writer(Model):
+        def invoke(self, messages, **kwargs):
+            if offline and len(self.calls) == 4:
+                raise TimeoutError()
+            return super().invoke(messages, **kwargs)
+    model = Writer({}, {}, cast, dict(events=rows), {}, {}, {})
+    source = "小王回到工位，心想：" + quote
+    result = story.write(model, [dict(role="user",content=source)])
+    assert "画外音" in result["review_warning"]
+    assert model.calls[2][0]["素材"] == source
+    board = story.board_inputs(result["outline"])
+    assert board["events"][1]["text"] == quote
+    assert board["thought_staging"]["event_002"]["mode"] == "voiceover"
 
 
 def test_instruction_only_cannot_discard_image_or_replace_initial_analysis():
@@ -782,9 +867,11 @@ def test_blocking_must_not_bind_an_offscreen_target(monkeypatch):
         "blocking": {"甲": "左", "乙": "右"},
         "blocking_en": {"甲": "facing <Character 2>", "乙": "right"},
     }
+    known = {"blocking": {"甲": "独自正面居中"}}
     board = {
         "roles": [{"name": "甲"}, {"name": "乙"}],
         "event_locations": {"event_001": first, "event_002": second},
+        "thought_staging": {"event_003": known},
     }
 
     def translate(system, data, parse):
@@ -796,6 +883,7 @@ def test_blocking_must_not_bind_an_offscreen_target(monkeypatch):
 
     monkeypatch.setattr(author_review, "_ask", translate)
     beat_edit.fill_positions(board)
+    assert known["blocking_en"] == {"甲":"alone at center facing the camera"}
     assert first["blocking_en"] == {"甲": "looking off-screen"}
     assert first["blocking"] == {"甲": "望向画外的乙"}
     assert second["blocking_en"]["甲"] == "facing <Character 2>"

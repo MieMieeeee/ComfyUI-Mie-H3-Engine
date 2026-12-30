@@ -109,6 +109,18 @@ function scriptConversation(looks = {}, allowReplay = false) {
     pendingTurn: "",
     busy: "",
     chatError: "",
+    unapplied:null,
+    restoreEdit() {
+      if (this.busy || this.message.trim() || this.attachment || !this.unapplied) return;
+      this.message = this.unapplied.text;
+      if (this.unapplied.file) {
+        this.attachment = this.unapplied.file;
+        this.pendingPhoto = URL.createObjectURL(this.attachment);
+      }
+      this.unapplied = null;
+      this.stashChat();
+      this.$refs.composer.focus();
+    },
     storyTrace: "",
     storyStage: "",
     storySeconds: 0,
@@ -674,6 +686,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
     },
 
     restoreStory(saved) {
+      this.unapplied = saved.unapplied || null;
       this.replayId = saved.replayId || newId();
       this.speechNotice = "";
       this.clearPhoto();
@@ -705,6 +718,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
 
     storyState() {
         return {
+          unapplied: this.unapplied ? {text:this.unapplied.text, trace:this.unapplied.trace} : null,
           styleId: this.styleId, styleNote: this.styleNote, directStory:this.directStory, lookChoice:this.lookChoice,
           seed: this.chatSeed, target: this.target, proposal: this.proposal, parked: this.parked,
           storyProposal: this.storyProposal,
@@ -753,6 +767,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
       this.lookChoice = null;
       this.storyTrace = "";
       this.replayId = newId();
+      this.unapplied = null;
       this.series = null;
       this.reviewPending = this.storyProposal = null;
       this.turns = [];
@@ -995,6 +1010,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
           else {
             if (!first.material) throw new Error("未能核对素材，请重试。");
             request.messages = [...history, {...user,reading:first.material,image_text:first.image_text,
+              ...(first.use_source ? {use_source:true} : {}),
               ...(first.reuse_cast ? {reuse_cast:true} : {})}];
             delete request.image;
           }
@@ -1003,6 +1019,7 @@ function scriptConversation(looks = {}, allowReplay = false) {
         if (!this.draft) { this.storyStage = "cast"; this.storyAttempt = 1; }
         result ??= await api.post("/api/scripts/chat", request);
         if (!result.reply) throw new Error("没有收到助手回复。");
+        this.unapplied = null;
         const assistant = {role:"assistant", content:result.reply, namedRoles:!this.draft,
           ...(this.draft ? {discussion:true, storyRequest:result.story_request} : {}),
           ...(result.material ? {material:result.material} : {}),
@@ -1042,6 +1059,13 @@ function scriptConversation(looks = {}, allowReplay = false) {
         if (!this.draft) this.revealRevision();
         this.scrollChat();
       } catch (error) {
+        if (!this.draft && this.outline && !previewInstruction) {
+          // Unapplied text must not block production or enter the confirmed history.
+          this.unapplied = {text:original, file:attachment, trace:error.traceId?.slice(0,12)};
+          this.removeAttachment();
+          this.stashChat();
+          return;
+        }
         this.message = original;
         this.chatError = error.message + (error.traceId ? "（排查编号 " + error.traceId.slice(0,12) + "）" : "");
       } finally {

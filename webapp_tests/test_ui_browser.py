@@ -2485,6 +2485,39 @@ def test_long_synopsis_chat_keeps_original_image_reading_and_latest_draft(page):
     assert sent[0][:2] == turns[:2] and sent[0][-2] == turns[-1]
 
 
+def test_unapplied_revision_keeps_the_confirmed_plot_usable(page):
+    asset = _stub_asset("保留当前剧情")
+    asset["target_duration_seconds"] = asset["shots"][0]["duration_seconds"] = 2
+    outline = {"roles":[{"name":"甲"}], "events":[{"actor":"甲","type":"dialogue","text":"你好"}]}
+    calls = []
+    _stub_auto(page, asset, calls)
+    def chat(route):
+        if len(route.request.post_data_json["messages"]) == 1:
+            return route.fulfill(json=dict(reply="甲向人问好。", outline=outline))
+        return route.fulfill(status=400, json=dict(error="格式错误", trace_id="a"*32))
+
+    page.route("**/api/scripts/chat", chat)
+    page.goto(BASE + "/scripts?chat=1", wait_until="networkidle")
+    composer = page.get_by_label("给剧本助手留言")
+    composer.fill("甲说你好")
+    button(page, "生成剧情").click()
+    button(page, "先看分镜，调整拍法").wait_for()
+    edit = "让他换一个站位"
+    composer.fill(edit)
+    button(page, "修改剧情").click()
+    button(page, "取回修改意见").wait_for(timeout=5000)
+    assert composer.input_value() == ""
+    assert button(page, "用推荐拍法，去制作视频").is_enabled()
+    button(page, "取回修改意见").click()
+    assert composer.input_value() == edit
+    assert button(page, "先看分镜，调整拍法").is_disabled()
+    button(page, "修改剧情").click()
+    button(page, "取回修改意见").wait_for(timeout=5000)
+    button(page, "先看分镜，调整拍法").click()
+    page.locator(".writer-steps [aria-current=step]", has_text="设计拍法").wait_for(timeout=6000)
+    assert len(calls)==1 and calls[0]["outline"]==outline and edit not in calls[0]["concept"]
+
+
 @pytest.mark.parametrize("with_decision", [False, True])
 def test_direct_save_from_confirmed_plot_needs_no_director_turn(page, with_decision):
     asset = _stub_asset("剧情直存验收")
