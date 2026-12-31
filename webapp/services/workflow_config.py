@@ -8,8 +8,10 @@ from webapp import config
 from webapp.services import comfy, models, settings
 
 IMAGE_GRAPH = Path(__file__).resolve().parents[1] / "examples" / "tela_h3_image.api.json"
-BACKENDS = {"video": "tela_h3", "image": "tela_h3_image", "edit": "tela_h3_image"}
-LABELS = {"video":"视频生成", "image":"图像生成", "edit":"图像编辑"}
+BACKENDS = {"video": "tela_h3", "image": "tela_h3_image", "edit": "tela_h3_image", "voice":"qwen3_tts"}
+LABELS = {"video":"视频生成", "image":"图像生成", "edit":"图像编辑", "voice":"音色设计"}
+VOICE_NODE = "FB_Qwen3TTSVoiceDesign"
+VOICE_MODEL = "1.7B"
 IMAGE_FIELDS = (
     ("checkpoint", "1", "checkpoint", "图像主模型"),
     ("text_encoder", "1", "text_encoder", "文本编码器"),
@@ -41,6 +43,8 @@ ALTERNATIVES = {
 
 
 def _fields(flow, info):
+    if flow == "voice":
+        return (("model_choice", "1", "model_choice", "VoiceDesign 模型"),)
     if flow == "video":
         return VIDEO_FIELDS
     if flow == "edit" and models._input_spec(info, "MieTelaImage", "video_vae"):
@@ -102,10 +106,35 @@ def reference_limit(info):
     return min(9, int(template.get("max", 9)))
 
 
+def _voice_flow(info, selected):
+    # The node advertises 0.6B for other tasks but refuses it for VoiceDesign.
+    weights = config.COMFYUI_ROOT/"models"/"qwen-tts"/f"Qwen3-TTS-12Hz-{VOICE_MODEL}-VoiceDesign"
+    missing = [name for name in (VOICE_NODE, "SaveAudio") if name not in info]
+    sizes = models._options(info, VOICE_NODE, "model_choice")
+    issue = ""
+    if not info:
+        issue = "未连接 ComfyUI，请检查服务与连接地址"
+    elif missing:
+        issue = "未检测到节点 " + "、".join(missing) + "，请检查 qwen3-tts-comfyui 并重启 ComfyUI"
+    elif sizes and VOICE_MODEL not in sizes:
+        issue = "当前节点不支持 VoiceDesign 1.7B"
+    elif not (weights/"model.safetensors").is_file():
+        issue = f"请将完整音色设计模型放入 ComfyUI/models/qwen-tts/{weights.name}"
+    options = [] if issue else [VOICE_MODEL]
+    if not issue and selected.get("model_choice", VOICE_MODEL) not in options:
+        issue = "音色模型已不可用，请恢复自动选择"
+    key, _, _, label = _fields("voice", info)[0]
+    field = dict(key=key, label=label, options=options, preferred=VOICE_MODEL,
+                 automatic=VOICE_MODEL if options else "")
+    return dict(backend=BACKENDS["voice"], label=LABELS["voice"], models=selected, fields=[field], issue=issue)
+
+
 def describe(flow, info, *, graph=None):
+    selected = settings.get(_key(flow), {}).get("models", {})
+    if flow == "voice":
+        return _voice_flow(info, selected)
     video = flow == "video"
     template = _template(video)
-    selected = settings.get(_key(flow), {}).get("models", {})
     fields, problems = [], []
     missing = set()
     if not info:

@@ -34,7 +34,45 @@ function portraitSideNote(text) {
 }
 
 function assetsPage() {
+  const defaultLine = "窗外的阳光照进来，我把刚买的书放在桌上。";
   return {
+    voiceExamples: [
+      {name:"慵懒烟嗓御姐", description:"成年女性，偏低的女中音，声线柔亮，略带沙哑和轻微的鼻腔共鸣。像刚睡醒一样松弛，用普通话贴近耳边说话，气息稍重，语速偏慢，短句之间自然停顿，尾音轻轻下沉，带一点若有若无的笑意。",
+        line:"早啊，昨晚又熬夜了吧？别急，咖啡刚煮好，坐下来陪我喝一杯。"},
+      {name:"丝绒贵妇", description:"成熟女声，柔和的女中音，有丝绒般细腻的质感，胸腔共鸣适度。普通话吐字圆润清楚，语速从容，句中换气轻而短。重要的词放慢半拍，问句尾音稍稍上扬，语气优雅而笃定。",
+        line:"这件礼服我很喜欢。麻烦你把窗帘拉开，我想看看它在阳光下的颜色。"},
+      {name:"俏皮甜心", description:"年轻成年女声，音色明亮清甜，发声靠前，咬字轻巧有弹性。普通话口语，开头语速稍快，转折前短暂停顿，关键字压低到女声中音区，末尾扬起一点笑音，像故意卖个关子。",
+        line:"你猜我带了什么回来？答对了有奖，答错了嘛，就陪我去洗碗。"},
+      {name:"清冷女声", description:"成年女声，清亮偏薄的女中音，气息平稳，普通话发音干净利落。语速中等，音高起伏小，短句收得干脆。强调时稍微放轻声音，辅音仍清晰，像在冷静地陈述一个已经决定的事实。",
+        line:"文件我看完了。明天上午九点，带上原件，我们在会议室见。"},
+      {name:"深夜电台", description:"成年女性，温暖柔软的中低女声，近距离说话，呼吸轻柔，气声略多但字音清楚。标准普通话，语速舒缓，长句按意思停顿，重音柔和，句尾慢慢收住，像在陪一位老朋友聊天。",
+        line:"今晚的最后一封信，来自一个刚搬到海边的朋友。她说，那里连风都是咸的。"},
+      {name:"猫系慵懒", description:"年轻成年女声，柔软轻盈的女中音，带一点鼻音，发声轻松自然。普通话口语，开头把元音稍稍拖长，中间几字轻快连读，停顿后尾音微扬，带着像在逗熟人一样的笑意。",
+        line:"我可没在等你啊。只是这把椅子晒得到太阳，坐着刚好很舒服。"},
+      {name:"清朗青年", description:"年轻成年男声，中高男声区，声音干净明亮，有轻微的口腔共鸣。普通话自然流畅，语速稍快但字头清楚，换气轻，问句末尾小幅上扬，像兴奋地和朋友分享刚发现的好消息。",
+        line:"你快来看，我找到那条小路了！从这里穿过去，十分钟就能到海边。"},
+      {name:"沉稳大叔", description:"成熟男性，偏低的男中音，胸腔共鸣饱满，嗓音略粗，有细微的颗粒感。普通话日常交谈，语速稍慢，气息扎实，前半句平实，关照对方时放轻音量，句尾稳稳落下。",
+        line:"雨这么大，就别急着走了。先把外套晾在这儿，我去给你倒杯热水。"},
+      {name:"纪实旁白", description:"成年男声，温润结实的中音，呼吸均匀，发声稳定。标准普通话，咬字清晰而自然，中等语速，按语义分组停顿，时间和地点稍加重音，句末平缓收束，保持克制的叙述感。",
+        line:"清晨五点，第一班渡船离开了码头。沿岸的店铺，也陆续亮起了灯。"},
+    ],
+    beforeExample: null, exampleLine: "",
+    fillVoice(example) {
+      if (!this.beforeExample) this.beforeExample = {voice:this.form.voice, line:this.voiceLine};
+      if (!this.voiceLine.trim() || this.voiceLine === defaultLine || this.voiceLine === this.exampleLine) {
+        this.voiceLine = example.line;
+      }
+      this.exampleLine = example.line;
+      this.form.voice = example.description;
+      this.confirmVoice = false;
+    },
+    restoreVoice() {
+      this.form.voice = this.beforeExample.voice;
+      if (this.voiceLine === this.exampleLine) this.voiceLine = this.beforeExample.line;
+      this.beforeExample = null;
+      this.exampleLine = "";
+      this.confirmVoice = false;
+    },
     kind: "character",
     payload: { characters: [], scenes: [], storyboards: [] },
     libraryDir: "",
@@ -56,6 +94,63 @@ function assetsPage() {
             && !!(this.audioFile || this.detail.voice_description_pending)));
     },
     audioFile: null,
+    voiceLine: defaultLine,
+    voiceRun: 0, voiceBusy: false, voiceHint: "", voiceCandidate: null,
+    get voiceTooLong() {
+      return Array.from(this.form.voice.trim()).length > 200;
+    },
+    get sameVoiceRequest() {
+      return this.voiceCandidate && this.voiceCandidate.description === this.form.voice.trim()
+        && this.voiceCandidate.text === this.voiceLine.trim();
+    },
+    stopVoiceWait() {
+      this.voiceRun++;
+      this.voiceBusy = false;
+      this.voiceHint = "已停止等待。已提交的任务仍可能在 ComfyUI 中运行。";
+    },
+    async designVoice() {
+      const description = this.form.voice.trim(), text = this.voiceLine.trim();
+      if (this.voiceBusy || this.voiceTooLong || !description || !text) return;
+      const run = ++this.voiceRun;
+      this.voiceBusy = true;
+      this.voiceHint = "正在提交试音…";
+      try {
+        const {ticket} = await api.post("/api/assets/voice-design", {description, text});
+        if (run !== this.voiceRun) return;
+        this.voiceHint = "正在等待 ComfyUI 生成声样…";
+        const deadline = Date.now() + 600000;
+        while (Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          if (run !== this.voiceRun) return;
+          const result = await api.get("/api/assets/voice-design/" + encodeURIComponent(ticket));
+          if (run !== this.voiceRun) return;
+          if (result.state === "pending") continue;
+          if (!result.url) throw new Error("未收到声样，请检查 ComfyUI 的任务记录。");
+          const response = await fetch(result.url);
+          if (!response.ok) throw new Error("暂时无法读取声样。");
+          const blob = await response.blob();
+          if (run !== this.voiceRun) return;
+          audioPreview.stop();
+          if (this.voiceCandidate) URL.revokeObjectURL(this.voiceCandidate.url);
+          this.voiceCandidate = {description, text, url:URL.createObjectURL(blob),
+            file:new File([blob], "voice-design.wav", {type:"audio/wav"})};
+          this.voiceHint = "";
+          return;
+        }
+        this.stopVoiceWait();
+      } catch (error) {
+        if (run === this.voiceRun) this.voiceHint = error.message || "未能生成声样，可以继续编辑。";
+      } finally {
+        if (run === this.voiceRun) this.voiceBusy = false;
+      }
+    },
+    useVoice() {
+      if (this.voiceBusy || !this.voiceCandidate || this.form.voice.trim() !== this.voiceCandidate.description) return;
+      this.selectAudio(this.voiceCandidate.file);
+      URL.revokeObjectURL(this.voiceCandidate.url);
+      this.voiceCandidate = null;
+      this.voiceHint = "声样已选中，保存角色后生效。";
+    },
     message: "",
     autoHint: "",
     autoBusy: false,
@@ -70,8 +165,10 @@ function assetsPage() {
       await this.load();
       // 本页接管统一播放器；离开或切换时把本地文件引用一起释放。
       audioPreview.listen((state) => { this.audioPreviewState = state; });
+      window.addEventListener("pagehide", (event) => {
+        if (!event.persisted) this.releaseMedia();
+      });
       window.addEventListener("beforeunload", (event) => {
-        this.releaseMedia();
         if (!this.isDirty) return;
         event.preventDefault();
         event.returnValue = "";
@@ -94,6 +191,13 @@ function assetsPage() {
 
     /* 回收本地预览地址并停掉播放（同一个时间只有一个样本在响）。 */
     releaseMedia() {
+      this.stopVoiceWait();
+      this.voiceHint = "";
+      if (this.voiceCandidate) URL.revokeObjectURL(this.voiceCandidate.url);
+      this.voiceCandidate = null;
+      this.voiceLine = defaultLine;
+      this.beforeExample = null;
+      this.exampleLine = "";
       audioPreview.stop();
       if (this.audioObjectUrl) URL.revokeObjectURL(this.audioObjectUrl);
       if (this.imageObjectUrl) URL.revokeObjectURL(this.imageObjectUrl);
@@ -135,7 +239,7 @@ function assetsPage() {
        只选了新图/新音频（U03）也是改动：文件选择计入未保存。 */
     get isDirty() {
       if (!this.editing) return false;
-      if (this.imageFile || this.audioFile || this.confirmDescription || this.confirmVoice) return true;
+      if (this.imageFile || this.audioFile || this.voiceBusy || this.voiceCandidate || this.confirmDescription || this.confirmVoice) return true;
       try { return JSON.stringify(this.form) !== this.baselineForm; }
       catch { return true; }
     },
@@ -251,6 +355,11 @@ function assetsPage() {
       const file = event.target.files[0] || null;
       event.target.value = "";
       if (!file) return;
+      this.selectAudio(file);
+    },
+
+    selectAudio(file) {
+      this.voiceHint = "";
       audioPreview.stop();
       if (this.audioObjectUrl) URL.revokeObjectURL(this.audioObjectUrl);
       this.audioFile = file;
@@ -260,6 +369,7 @@ function assetsPage() {
 
     /* 保存前反悔：文件选择撤掉（U01/U03），原媒体原样保留。 */
     undoAudioPick() {
+      this.voiceHint = "";
       this.confirmVoice = false;
       audioPreview.stop();
       if (this.audioObjectUrl) URL.revokeObjectURL(this.audioObjectUrl);

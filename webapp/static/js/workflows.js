@@ -3,7 +3,8 @@ function workflowPage() {
     {key:"video",title:"视频生成",engine:"Tela H3",detail:"快速预览使用一采和成片解码。标准成片还会执行二采。",
      groups:[["first","一采","生成画面与声音"],["second","二采","放大画面，保留一采音轨"],["decode","成片解码","预览与标准成片共用"]]},
     {key:"image",title:"图像生成",engine:"Tela H3 Image",detail:"仅输入文字时使用，适合生成角色形象和无人环境底图。"},
-    {key:"edit",title:"图像编辑",engine:"Tela H3 Image",detail:"附带参考图时使用，包括角色与场景合成、修改已有构图和带图生成首尾帧。"}
+    {key:"edit",title:"图像编辑",engine:"Tela H3 Image",detail:"附带参考图时使用，包括角色与场景合成、修改已有构图和带图生成首尾帧。"},
+    {key:"voice",title:"音色设计",engine:"Qwen3 TTS",detail:"在参考资产中新建或编辑角色，填写音色描述和试音台词，试听后采用声样。当前 VoiceDesign 仅支持 1.7B。"}
   ];
   return {
     catalog, selected:"video", registry:null, drafts:{}, busy:false, error:"", notice:"",
@@ -42,6 +43,7 @@ function workflowPage() {
       this.notice=this.error="";
     },
     fieldIssue(field) {
+      if(this.selected==="voice" && this.flow.issue)return "";
       const name=this.drafts[this.selected][field.key];
       if(name)return field.options.includes(name)?"":"已选模型不在当前列表中，请重新选择";
       if(field.automatic)return "";

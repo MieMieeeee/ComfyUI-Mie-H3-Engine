@@ -153,11 +153,55 @@
           <p class="muted small">构图、首尾帧和视频共用。只写可见特征，单侧配饰按角色自身左右描述。</p>
           <p class="warn small" x-show="detail && detail.identity_en && form.identity_en===detail.identity_en && form.description!==detail.description">详细描述已修改，制作仍优先用这里的英文外貌。请核对后保存。</p>
         </div>
-        <label class="field" x-show="kind === 'character'">
-          <span>音色描述（角色必填）</span>
-          <input class="input" x-model="form.voice" @input="confirmVoice=false" placeholder="例如：young female, soft timbre">
-          <small class="muted" x-show="inferredVoice">AI 根据形象建议音色，未分析声样。</small>
-        </label>
+        <template x-if="kind === 'character' && editing">
+          <section class="voice-design" aria-label="音色设计">
+            <div class="panel-head-actions">
+              <strong>音色设计</strong>
+              <a href="/workflows#voice" target="_blank" rel="noopener" class="small">Qwen3 TTS ↗</a>
+            </div>
+            <p class="muted small">选一个示例，或自己写音色描述。切换示例会保留你输入的台词。</p>
+            <div class="chip-row" aria-label="音色示例">
+              <template x-for="ex in voiceExamples" :key="ex.name">
+                <button type="button" class="pill" :class="{active:form.voice===ex.description}"
+                        :aria-pressed="form.voice===ex.description" @click="fillVoice(ex)" x-text="ex.name"></button>
+              </template>
+              <button type="button" class="btn" x-show="beforeExample" @click="restoreVoice()">恢复原描述</button>
+            </div>
+            <label class="field">
+              <span>音色描述（角色必填）</span>
+              <textarea class="input" rows="4" x-model="form.voice" @input="confirmVoice=false"
+                        placeholder="描述年龄、音区、音质、气息、语速和语调。可从上面的示例开始修改。"></textarea>
+              <small class="muted" x-show="inferredVoice">AI 根据形象建议音色，未分析声样。</small>
+            </label>
+            <label class="field">
+              <span>试音台词（只填写角色要说的话）</span>
+              <textarea class="input" rows="2" maxlength="160" x-model="voiceLine"></textarea>
+            </label>
+            <div class="panel-head-actions">
+              <button type="button" class="btn" :disabled="voiceBusy || !form.voice.trim() || voiceTooLong || !voiceLine.trim()"
+                      @click="designVoice()" x-text="voiceBusy ? '正在生成…' : sameVoiceRequest ? '换个声音' : '生成试音'"></button>
+              <button type="button" class="btn subtle" x-show="voiceBusy" @click="stopVoiceWait()">停止等待</button>
+              <small class="muted" x-show="voiceTooLong">请将音色描述精简到 200 字以内。</small>
+              <small class="muted" x-show="!voiceBusy && !voiceCandidate && !voiceHint && !voiceTooLong"
+                     x-text="form.voice.trim() ? '试听后可选作角色声样，也可以直接上传。' : '先在上方填写音色描述。'"></small>
+            </div>
+            <p role="status" class="small muted" x-show="voiceHint" x-text="voiceHint"></p>
+            <template x-if="voiceCandidate">
+              <div>
+                <p class="small" x-show="voiceLine.trim()!==voiceCandidate.text" x-text="'上一条试音 · '+voiceCandidate.text"></p>
+                <div class="panel-head-actions voice-preview-actions">
+                  <button type="button" class="btn" @click="playSample('design', voiceCandidate.url)"
+                          x-text="audioPreviewState.key==='design' && audioPreviewState.playing ? '暂停试听' : '试听声样'"></button>
+                  <button type="button" class="btn primary" @click="useVoice()"
+                          :disabled="voiceBusy || form.voice.trim()!==voiceCandidate.description">采用此声样</button>
+                  <a class="btn" :href="voiceCandidate.url" download="voice-design.wav">下载 WAV</a>
+                </div>
+                <small class="muted" x-show="form.voice.trim()!==voiceCandidate.description">音色描述已更改，请重新生成试音。</small>
+                <small class="muted" x-show="form.voice.trim()===voiceCandidate.description">试音仅供预览，采用并保存后才会写入角色。</small>
+              </div>
+            </template>
+          </section>
+        </template>
         <div x-show="kind==='scene'">
           <label class="field">
             <span>英文布景短描述（可选）</span>
@@ -210,8 +254,7 @@
         </div>
         <div class="media-compare" x-show="audioObjectUrl">
           <p class="small" style="margin: 0">
-            将替换 <span x-text="detail.audio_count || 0"></span> 段现有样本。
-            先听一下确认没选错：
+            <span x-text="detail.audio_count ? '保存后将替换 '+detail.audio_count+' 段现有样本。' : '保存后将作为角色声样。'"></span>
           </p>
           <div class="sample-row">
             <button class="btn" type="button"

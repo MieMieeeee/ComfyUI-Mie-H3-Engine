@@ -283,6 +283,70 @@ def api_script(name):
     return api_get("/api/scripts/" + urllib.parse.quote(name))
 
 
+def test_voice_design_preview_requires_explicit_adoption_before_saving(page):
+    page.set_default_timeout(8000)
+    requests = []
+    def submit(route):
+        requests.append(route.request.post_data_json)
+        route.fulfill(status=202, json={"ticket":"preview"})
+    page.route("**/api/assets/voice-design", submit)
+    page.route("**/api/assets/voice-design/preview", lambda r: r.fulfill(
+        json={"state":"ready", "url":"/preview.wav"}))
+    page.route("**/preview.wav", lambda r: r.fulfill(content_type="audio/wav", body=_wav_bytes()))
+    page.goto(BASE+"/assets", wait_until="networkidle")
+    button(page, "＋ 新建").click()
+    name = "音色设计测试"
+    page.locator('[x-model="form.name"]').fill(name)
+    page.locator('[x-model="form.description"]').fill("年轻的电台主持人")
+    page.locator('input[type=file][accept="image/*"]').set_input_files(
+        {"name":"p.png", "mimeType":"image/png", "buffer":png_bytes(80,120)})
+    voice = page.locator('[x-model="form.voice"]')
+    assert button(page, "生成试音").is_disabled()
+    voice.fill("原来的描述")
+    button(page, "慵懒烟嗓御姐").click()
+    example = voice.input_value()
+    assert "女中音" in example and "气息" in example and "语速" in example
+    page.locator('[x-model="voiceLine"]').fill("今晚想去散步吗？")
+    button(page, "沉稳大叔").click()
+    assert "男中音" in voice.input_value()
+    button(page, "恢复原描述").click()
+    assert voice.input_value() == "原来的描述"
+    button(page, "慵懒烟嗓御姐").click()
+    button(page, "生成试音").click()
+    button(page, "试听声样").click()
+    button(page, "暂停试听").wait_for()
+    assert requests == [{"description":example, "text":"今晚想去散步吗？"}]
+    assert not button(page, "试听新样本").is_visible()
+    voice.fill("浑厚的男声")
+    assert button(page, "采用此声样").is_disabled()
+    button(page, "慵懒烟嗓御姐").click()
+    button(page, "采用此声样").click()
+    button(page, "试听新样本").wait_for()
+    button(page, "💾 保存").click()
+    page.locator(".result-box").wait_for()
+    page.reload(wait_until="networkidle")
+    detail = page.request.get(BASE+"/api/assets/character/"+urllib.parse.quote(name)).json()
+    assert detail["audio_count"] == 1
+    assert page.request.get(BASE+detail["audios"][0]["url"]).body().startswith(b"RIFF")
+    assert page.request.post(BASE+"/api/assets/character/"+urllib.parse.quote(name)+"/delete").ok
+
+
+def test_voice_design_missing_model_keeps_selected_audio(page):
+    page.set_default_timeout(5000)
+    page.route("**/api/assets/voice-design", lambda r: r.fulfill(
+        status=400, json={"error":"请安装 VoiceDesign 模型"}))
+    page.goto(BASE+"/assets", wait_until="networkidle")
+    button(page, "＋ 新建").click()
+    page.locator('[x-model="form.voice"]').fill("自然的男声")
+    page.locator('input[type=file][accept*="audio"]').set_input_files(
+        {"name":"test.wav", "mimeType":"audio/wav", "buffer":_wav_bytes()})
+    button(page, "生成试音").click()
+    page.get_by_text("请安装 VoiceDesign 模型").wait_for()
+    assert button(page, "试听新样本").is_visible()
+    button(page, "撤销本次选择").click()
+    button(page, "试听新样本").wait_for(state="hidden")
+
+
 def test_a_character_can_be_created_edited_and_deleted(page):
     page.goto(BASE + "/assets", wait_until="networkidle")
     page.wait_for_timeout(700)
@@ -1804,6 +1868,9 @@ def test_workflow_model_settings_are_independent_and_persistent(page, client, mo
     page.get_by_role("button",name="刷新模型列表").click()
     page.get_by_text("模型列表已刷新。").wait_for()
     assert model.input_value()==""
+    page.get_by_role("button",name="音色设计").click()
+    assert page.locator(".wf-top h3").inner_text() == "音色设计"
+    page.get_by_text("未检测到节点 FB_Qwen3TTSVoiceDesign", exact=False).first.wait_for()
     assert not errors
 
 

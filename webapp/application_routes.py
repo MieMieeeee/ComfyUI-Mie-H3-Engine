@@ -1,5 +1,8 @@
 """Script application drafts and the compiler-facing confirmed snapshot."""
+import secrets
+
 from flask import Blueprint, jsonify, request, send_file
+from itsdangerous import BadData, URLSafeTimedSerializer
 
 from webapp import config
 from webapp.services import application_media as media
@@ -7,6 +10,8 @@ from webapp.services import comfy, workflow_config
 from webapp.services import script_application as service
 
 blueprint = Blueprint("script_application", __name__)
+# Only collect output for a voice job this workbench actually submitted.
+_voice_jobs = URLSafeTimedSerializer(secrets.token_bytes(32))
 
 
 @blueprint.post("/api/application-description")
@@ -159,6 +164,36 @@ def application(name):
         action = data.get("action", "save") if data is not None else "load"
         trace = story_trace.application_failure(action, exc)
         return jsonify(error=str(exc), trace_id=trace), 400
+
+
+@blueprint.post("/api/assets/voice-design")
+def design_voice():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="请填写音色描述和试音台词。"), 400
+    try:
+        job = media.design_voice(data.get("description"), data.get("text"))
+        return jsonify(ticket=_voice_jobs.dumps(job)), 202
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except (OSError, RuntimeError):
+        return jsonify(error="没有收到 ComfyUI 的试音回执，请检查队列。"), 502
+
+
+@blueprint.get("/api/assets/voice-design/<ticket>")
+def voice_design_result(ticket):
+    try:
+        job = _voice_jobs.loads(ticket, max_age=3600)
+        ref = media.collect_voice(job)
+        if not ref:
+            return jsonify(state="pending"), 202
+        return jsonify(state="ready", url="/api/application-audio/" + ref.rsplit("/", 1)[-1])
+    except BadData:
+        return jsonify(error="试音任务已失效，请重新生成。"), 400
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except (OSError, RuntimeError, KeyError, IndexError, TypeError):
+        return jsonify(error="暂时无法读取试音结果，请检查 ComfyUI。"), 502
 
 
 @blueprint.post("/api/application-audio")

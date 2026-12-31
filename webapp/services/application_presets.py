@@ -1,7 +1,6 @@
 """Defaults for the Tela H3 Image workflow and Qwen voice design."""
 import json
 
-from webapp import config
 from webapp.services import comfy, workflow_config
 
 
@@ -38,17 +37,19 @@ def image(info, kind, labels):
                 captions=captions, prefix="。".join(captions))
 
 
-def voice(info):
-    weights = config.COMFYUI_ROOT/"models"/"qwen-tts"/"Qwen3-TTS-12Hz-1.7B-VoiceDesign"
-    if ("FB_Qwen3TTSVoiceDesign" not in info or "SaveAudio" not in info
-            or not (weights/"model.safetensors").is_file()):
-        return None
+def voice(info, *, text="窗外的阳光照进来，我把刚买的书放在桌上。", language="Chinese", required=False):
     graph = {
-        "1":_node("FB_Qwen3TTSVoiceDesign",text="窗外的阳光照进来，我把刚买的书放在桌上。",
-                  instruct="",model_choice="1.7B",device="auto",precision="bf16",language="Chinese",
+        "1":_node(workflow_config.VOICE_NODE,text=text,
+                  instruct="",device="auto",precision="bf16",language=language,
                   seed=0,attention="sdpa",unload_model_after_generate=True),
         "2":_node("SaveAudio",audio=["1",0],filename_prefix="H3/preparation/voice"),
     }
+    try:
+        workflow_config.apply("voice", graph, info)
+    except ValueError:
+        if required:
+            raise
+        return None
     return dict(graph=graph,prompt=["1","instruct"],seed=["1","seed"],output="2",
                 prefix="自然、清晰地朗读，从第一个字直接开始，句尾自然收声")
 

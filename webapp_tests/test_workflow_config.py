@@ -22,6 +22,56 @@ def save(client, flow, models):
     return client.post("/api/workflows", json=dict(flow=flow, backend=backend, models=models))
 
 
+def test_voice_design_requires_installed_model_and_returns_playable_sample(client, monkeypatch, tmp_path):
+    import soundfile
+    from webapp import config
+    from webapp.services.workflow_config import VOICE_NODE
+
+    monkeypatch.setattr(config, "COMFYUI_ROOT", tmp_path)
+    info = {VOICE_NODE: {"input": {"required": {
+        "model_choice": [["0.6B", "1.7B"]], "language": [["Auto", "Chinese"]]
+    }}}, "SaveAudio": {}}
+    monkeypatch.setattr(comfy, "object_info", lambda: info)
+    submissions = []
+    def submit(graph, client_id):
+        submissions.append(graph)
+        return {"prompt_id": "voice-1"}
+    monkeypatch.setattr(comfy, "submit", submit)
+    api = "/api/assets/voice-design"
+    data = {"description": "温暖清亮的女声", "text": "你要一起去吗？"}
+    assert "VoiceDesign" in client.post(api, json=data).json["error"]
+    weights = tmp_path / "models/qwen-tts/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+    weights.mkdir(parents=True)
+    (weights / "model.safetensors").touch()
+    flow = client.get("/api/workflows").json["flows"]["voice"]
+    assert flow["fields"][0]["options"] == ["1.7B"]
+    for size, status in (("0.6B", 400), ("1.7B", 200)):
+        response = client.post("/api/workflows", json=dict(
+            flow="voice", backend="qwen3_tts", models={"model_choice": size}))
+        assert response.status_code == status
+    for invalid in ({"description": " "}, {"description": "长"*201}, {"text": ""}, {"text": "长"*161}):
+        assert client.post(api, json={**data, **invalid}).status_code == 400
+    assert not submissions
+    response = client.post(api, json=data)
+    assert response.status_code == 202
+    inputs = submissions[0]["1"]["inputs"]
+    assert inputs["instruct"] == data["description"] and inputs["text"] == data["text"]
+    assert inputs["model_choice"] == "1.7B" and inputs["language"] == "Auto"
+    assert submissions[0]["2"]["inputs"]["audio"] == ["1", 0]
+    path = api + "/" + response.json["ticket"]
+    history = {}
+    monkeypatch.setattr(comfy, "history", lambda key: history[key])
+    assert client.get(path + "bad").status_code == 400
+    history["voice-1"] = {}
+    assert client.get(path).status_code == 202
+    (tmp_path / "output").mkdir()
+    soundfile.write(tmp_path / "output/voice.flac", [0.1]*24000, 24000)
+    history["voice-1"] = {"outputs":{"2":{"audio":[{"type":"output","filename":"voice.flac"}]}}}
+    result = client.get(path).json
+    assert result["state"] == "ready"
+    assert client.get(result["url"]).data.startswith(b"RIFF")
+
+
 def test_lan_image_int4_resolves_but_missing_2d_vae_has_specific_guidance(client, images):
     response = client.get("/api/workflows")
     assert response.status_code == 200

@@ -1187,6 +1187,14 @@ textarea.input.code {
 }
 
 .asset-library .split-detail { container-type: inline-size; }
+.asset-library .voice-design {
+  margin-block: 10px 16px; padding: 14px 16px;
+  background: var(--bg-panel); border: 1px solid var(--border-default); border-radius: 10px;
+}
+.voice-design .panel-head-actions { flex-wrap: wrap; gap: 10px; }
+.voice-design .field { margin-block: 10px; }
+.voice-design .voice-preview-actions { margin-block: 10px 6px; }
+.voice-design p { margin: 8px 0; overflow-wrap: anywhere; }
 .asset-overview { display: grid; gap: 22px; align-items: start; grid-template-columns: minmax(0, 1fr); }
 .asset-overview .preview-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
   gap: 10px; margin: 0; }

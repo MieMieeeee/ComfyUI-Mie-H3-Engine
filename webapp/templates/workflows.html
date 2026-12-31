@@ -23,16 +23,13 @@
               <path x-show="entry.key==='video'" d="M3 6h12v12H3zM15 10l6-3v10l-6-3"/>
               <path x-show="entry.key==='image'" d="M3 4h18v16H3zM3 16l5-5 5 5 3-3 5 5M16 8a1 1 0 1 0 .1 0"/>
               <path x-show="entry.key==='edit'" d="M13 4H4v16h16v-9M10 14l1-4 8-8 3 3-8 8z"/>
+              <path x-show="entry.key==='voice'" d="M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4"/>
             </svg>
             <span><b x-text="entry.title"></b><small x-text="entry.engine"></small></span>
             <small class="wf-state" :class="{warn:dirty(entry.key)||registry.flows[entry.key].issue}"
               x-text="dirty(entry.key)?'未保存':!registry.connected?'离线':registry.flows[entry.key].issue?'待配置':'就绪'"></small>
           </button>
         </template>
-        <div class="wf-tab wf-later">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4"/></svg>
-          <span><b>语音合成</b><small>Qwen3 TTS</small></span><small>待接入</small>
-        </div>
         <p x-show="registry.custom.length">本机安装了独立素材工作流，对应素材优先使用本机预设。</p>
       </aside>
       <section class="wf-card" :aria-label="item.title">

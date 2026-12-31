@@ -356,6 +356,28 @@ def _fill_graph(spec, refs, prompt):
     return graph, output
 
 
+def design_voice(description, text):
+    from . import application_presets, models, workflow_config
+    if not isinstance(description, str) or not 1 <= len(description.strip()) <= 200:
+        raise ValueError("请填写音色描述，最多 200 字。")
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 160:
+        raise ValueError("请填写一小段试音台词，最多 160 字。")
+    info = comfy.object_info()
+    languages = models._options(info, workflow_config.VOICE_NODE, "language")
+    spec = application_presets.voice(info, text=text.strip(), required=True,
+                                     language="Auto" if "Auto" in languages else "Chinese")
+    graph, output = _fill_graph(spec, [], description.strip())
+    url = comfy.base_url()
+    result = comfy.submit(graph, client_id=secrets.token_hex(16))
+    return dict(id=result["prompt_id"], url=url, output=output)
+
+
+def collect_voice(job):
+    choice = {"job": job}
+    _collect(choice, True)
+    return choice.get("ref")
+
+
 def _collect(choice, audio):
     job = choice["job"]
     if job["url"] != comfy.base_url():
