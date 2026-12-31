@@ -22,6 +22,60 @@ def save(client, flow, models):
     return client.post("/api/workflows", json=dict(flow=flow, backend=backend, models=models))
 
 
+def test_environment_offline_keeps_authoring_private_and_never_calls_models(client, monkeypatch):
+    from webapp.services import llm, environment
+    monkeypatch.setattr(comfy, "object_info", lambda: {})
+    monkeypatch.setattr(comfy, "_request", lambda *a, **kw: pytest.fail("unexpected request"))
+    monkeypatch.setattr(llm, "list_platforms", lambda: [dict(
+        current=True, host=False, has_key=True, name="Provider", model="Demo", key_masked="private")])
+    original = environment.metadata.version
+    monkeypatch.setattr(environment.metadata, "version", lambda n: "0.1" if n=="comfyui-mie-llm" else original(n))
+    response = client.get("/api/workflows")
+    rows = {r["key"]:r for r in response.json["environment"]}
+    assert set(rows) == {"server", "python", "llm"}
+    assert rows["server"]["state"] == "warn" and rows["llm"]["state"] == "ok"
+    assert "private" not in response.get_data(as_text=True)
+    assert "comfyui-mie-llm>=0.3.0" in rows["python"]["detail"]
+
+
+def test_environment_reports_sampler_signature_and_independent_missing_models(client, images):
+    from webapp.services import workflow_config as wf
+    for _, node, field, _ in wf.VIDEO_FIELDS:
+        n = wf._template(True)[node]
+        model = n["inputs"][field]
+        inputs = images.setdefault(n["class_type"], {"input":{"required":{}}})["input"]["required"]
+        inputs.setdefault(field, [[]])[0].append(model)
+    images.update(MieTelaRuntimeSettings={}, MieTelaSegmentSamplerV1={})
+    del images["LatentUpscaleModelLoader"]
+    rows = {r["key"]:r for r in client.get("/api/workflows").json["environment"]}
+    assert rows["first"]["state"] == rows["decode"]["state"] == "ok"
+    assert "latent_upscale_models" in rows["second"]["detail"]
+    assert "接口不兼容" in rows["tela"]["detail"]
+    assert "EmptyMiniMaxH3LatentAV" in rows["native"]["detail"]
+    assert "MieH3SegmentFirstPass" in rows["engine"]["detail"]
+    assert "models/vae/" in rows["edit"]["detail"]
+    assert rows["runtime"]["state"] == "unknown"
+    assert "qwen3-tts-comfyui" in rows["voice"]["detail"]
+
+
+def test_runtime_probe_is_explicit_no_update_and_no_leaked_paths(client, images, monkeypatch):
+    events = []
+    def request(url, payload, method, timeout):
+        assert url == comfy.base_url()+"/mie/tela/check-runtime" and payload == {} and method == "POST"
+        events.append(url)
+        return b'{"event":"progress"}\n{"event":"result","runtime_ready":true,"status":"secret/path Tela v0.6.1"}\n'
+    monkeypatch.setattr(comfy, "_request", request)
+    server = client.get("/api/workflows").json["server_id"]
+    path = "/api/workflows/check-runtime"
+    assert client.post(path, json={"server_id":"other"}).status_code == 409 and not events
+    result = client.post(path, json={"server_id":server}).json
+    assert len(events)==1 and result["state"]=="ok" and "v0.6.1" in result["detail"]
+    assert "secret" not in result["detail"]
+    for raw, state in [(b'{"event":"result","runtime_ready":false}', "warn"), (b"bad", "unknown")]:
+        monkeypatch.setattr(comfy, "_request", lambda *a, **kw: raw)
+        assert client.post(path, json={"server_id":server}).json["state"] == state
+
+
 def test_voice_design_requires_installed_model_and_returns_playable_sample(client, monkeypatch, tmp_path):
     import soundfile
     from webapp import config

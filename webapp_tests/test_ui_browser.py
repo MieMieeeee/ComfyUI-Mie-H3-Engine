@@ -1859,6 +1859,48 @@ def test_split_only_restores_and_applies_saved_shots(page):
     assert len(applied.json()["script"]["shots"]) == 6
 
 
+def test_environment_checks_separate_optional_plugins_and_update_in_place(page, client, monkeypatch):
+    from webapp.services import comfy
+    info = {"SaveImage":{}}
+    monkeypatch.setattr(comfy,"object_info",lambda:info)
+    snapshot=client.get("/api/workflows").json
+    for row in snapshot["environment"]:
+        if row["key"] not in ("runtime","second","voice"):
+            row.update(state="ok",detail="配置正常")
+    probes=[]
+    def respond(route):
+        if route.request.method=="POST":
+            probes.append(route.request.post_data_json)
+            route.fulfill(json={"key":"runtime","label":"Tela 运行时","state":"ok","detail":"Tela v0.6.1"})
+        else:
+            route.fulfill(json=snapshot)
+    page.route("**/api/workflows**",respond)
+    page.set_default_timeout(5000)
+    errors=[]
+    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    page.goto(BASE+"/workflows",wait_until="networkidle")
+    panel=page.locator(".wf-check")
+    def capability(label):
+        return panel.get_by_role("button",name=label)
+    assert capability("快速预览").get_attribute("data-state")=="unknown" and not probes
+    capability("重新检查").click()
+    panel.locator("p:visible").filter(has_text="Tela v0.6.1").wait_for()
+    assert probes==[{"server_id":snapshot["server_id"]}]
+    assert capability("快速预览").get_attribute("data-state")=="ok"
+    assert capability("标准成片").get_attribute("data-state")=="warn"
+    capability("音色设计").click()
+    assert "qwen3-tts-comfyui" in panel.locator("details").inner_text()
+    assert panel.get_by_role("link",name="安装说明").get_attribute("href").endswith("ComfyUI-Qwen-TTS")
+    panel.get_by_role("button",name="查看配置").click()
+    assert page.locator(".wf-top h3").inner_text()=="音色设计"
+    snapshot["connected"]=False
+    capability("重新检查").click()
+    panel.get_by_text("ComfyUI 离线",exact=True).wait_for()
+    assert capability("快速预览").get_attribute("data-state")=="offline" and len(probes)==1
+    assert capability("AI 剧本创作").get_attribute("data-state")=="ok"
+    assert not errors
+
+
 def test_workflow_model_settings_are_independent_and_persistent(page, client, monkeypatch):
     from webapp.services import comfy
     info = {"LoadImage":{}, "SaveImage":{}, "MieTelaImage":{"input":{
@@ -1902,9 +1944,9 @@ def test_workflow_model_settings_are_independent_and_persistent(page, client, mo
     page.get_by_role("button",name="刷新模型列表").click()
     page.get_by_text("模型列表已刷新。").wait_for()
     assert model.input_value()==""
-    page.get_by_role("button",name="音色设计").click()
+    page.locator(".wf-menu").get_by_role("button",name="音色设计").click()
     assert page.locator(".wf-top h3").inner_text() == "音色设计"
-    page.get_by_text("未检测到节点 FB_Qwen3TTSVoiceDesign", exact=False).first.wait_for()
+    page.locator(".wf-issue").filter(has_text="未检测到节点 FB_Qwen3TTSVoiceDesign").wait_for()
     assert not errors
 
 

@@ -8,6 +8,58 @@ function workflowPage() {
   ];
   return {
     catalog, selected:"video", registry:null, drafts:{}, busy:false, error:"", notice:"",
+    checking:false, runtime:null, focusCheck:"", checkedAt:"",
+    get checks(){
+      return (this.registry?.environment || []).map(row=>row.key==="runtime" && this.runtime ? this.runtime : row);
+    },
+    get capabilities(){
+      const rows=this.checks;
+      const preview=["engine","native","tela","runtime","first","decode"];
+      const items=[
+        ["AI 剧本创作",["llm"]],["快速预览",preview],
+        ["标准成片",[...preview,"refine","upscale","second"]],
+        ["Z-Image 生图",["z"]],["H3 生图",["image","runtime"]],
+        ["参考图编辑",["edit","runtime"]],["音色设计",["voice"]]
+      ];
+      return items.map(([label,keys])=>{
+        const enabled=this.registry.connected || keys[0]==="llm";
+        const parts=rows.filter(row=>keys.includes(row.key));
+        const state=!enabled?"offline":parts.some(row=>row.state==="warn")?"warn":
+          parts.some(row=>row.state==="unknown")?"unknown":"ok";
+        const status={offline:"离线",warn:"待处理",unknown:this.checking?"检查中":"待验证",ok:"已配置"}[state];
+        return {label,keys:enabled?keys:["server"],state,status};
+      });
+    },
+    get visibleChecks(){
+      const active=this.capabilities.find(item=>item.label===this.focusCheck);
+      return this.checks.filter(row=>!active || active.keys.includes(row.key));
+    },
+    showCheck(label){
+      this.focusCheck=label;
+      this.$refs.environmentDetails.open=true;
+    },
+    goToConfig(row){
+      this.choose(row.flow);
+      if(row.backend && row.backend!==this.imageEngine)this.switchImage(row.backend);
+      this.$nextTick(()=>this.$refs.modelPanel.scrollIntoView({block:"start"}));
+    },
+    async recheck(){
+      if(this.busy || this.checking)return;
+      this.checking=true;
+      this.focusCheck="";
+      try {
+        await this.load(true);
+        if(this.error || !this.registry?.connected)return;
+        const server_id=this.registry.server_id;
+        const result=await api.post("/api/workflows/check-runtime",{server_id});
+        if(server_id===this.registry.server_id)this.runtime=result;
+      } catch(e){
+        this.runtime={key:"runtime",label:"Tela 运行时",state:"unknown",detail:"未取得结果，请在 ComfyUI 使用 Tela Check Runtime。"};
+      } finally {
+        this.checking=false;
+        if(!this.error)this.checkedAt=new Date().toLocaleTimeString();
+      }
+    },
     init() {
       this.readTab();
       this.load();
@@ -68,6 +120,7 @@ function workflowPage() {
     },
     async load(refresh=false,save=false){
       if(this.busy)return;
+      if(refresh){this.runtime=null;this.checkedAt=""}
       this.busy=true;
       this.error=this.notice="";
       try {
@@ -80,6 +133,7 @@ function workflowPage() {
             this.drafts[key]={...f.models};
           }
         }
+        if(!data.connected || data.server_id!==this.registry?.server_id){this.runtime=null;this.checkedAt=""}
         this.registry=data;
         if(save)this.notice=data.flows[flow].issue?"设置已保存，仍有缺项。":"已保存，新提交的任务将使用此配置。";
         else if(refresh)this.notice="模型列表已刷新。";

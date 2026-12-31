@@ -7,13 +7,48 @@
       <h2>工作流配置</h2>
       <p>从当前 ComfyUI 选择模型。每个流程单独保存，已提交的任务不受影响。</p>
     </div>
-    <button class="btn wf-refresh" @click="load(true)" :disabled="busy">
+    <button class="btn wf-refresh" @click="load(true)" :disabled="busy || checking">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>
       <span x-text="busy?'处理中…':'刷新模型列表'"></span>
     </button>
   </header>
   <div class="err" role="alert" x-show="error" x-text="error"></div>
   <p x-show="!registry && busy" role="status">正在读取 ComfyUI 模型列表…</p>
+  <template x-if="registry?.environment">
+    <section class="wf-card wf-check" aria-label="环境检查">
+      <div class="wf-check-head">
+        <h3>环境检查</h3>
+        <span class="small" :class="registry.connected?'wf-state':'warn'" x-text="registry.connected?'ComfyUI 已连接':'ComfyUI 离线'"></span>
+        <span class="small muted" role="status" x-text="checking?'正在核对节点、模型与运行时…':checkedAt?'上次检查 '+checkedAt:''"></span>
+        <button type="button" class="btn" @click="recheck()" :disabled="busy || checking">重新检查</button>
+      </div>
+      <div class="wf-capabilities">
+        <template x-for="item in capabilities" :key="item.label">
+          <button type="button" @click="showCheck(item.label)" :data-state="item.state">
+            <b x-text="item.label"></b><span x-text="item.status"></span>
+          </button>
+        </template>
+      </div>
+      <p class="small" x-show="!registry.connected">未连接 ComfyUI，请启动服务并核对地址。仍可使用已配置的大模型起草剧本。</p>
+      <p class="small" x-show="registry.connected" x-text="runtime?runtime.detail+'　点击功能查看详情。未试跑生成或调用大模型。':'点击功能查看缺项。「重新检查」会验证 Tela 运行时和 CUDA，不提交生成任务。'"></p>
+      <p class="warn" x-show="checks.some(row=>row.key==='python' && row.state!=='ok')">工作台 Python 依赖需要核对，请展开全部检查项查看详情。</p>
+      <details x-ref="environmentDetails" @toggle="if(!$el.open)focusCheck=''">
+        <summary x-text="focusCheck?focusCheck+' · 检查详情':'查看全部检查项'"></summary>
+        <button class="btn" x-show="focusCheck" @click="focusCheck=''">查看全部检查项</button>
+        <template x-for="row in visibleChecks" :key="row.key">
+          <div class="wf-diagnostic" :data-state="row.state">
+            <b x-text="row.label"></b>
+            <span x-text="row.state==='ok'?'通过':row.state==='warn'?'待处理':checking?'检查中':'待验证'"></span>
+            <div x-text="row.detail"></div>
+            <div class="wf-links">
+              <template x-if="row.flow"><button class="btn" @click="goToConfig(row)" :disabled="busy">查看配置</button></template>
+              <template x-if="row.url"><a :href="row.url" target="_blank" rel="noopener" x-text="row.key==='llm'?'模型设置':'安装说明'"></a></template>
+            </div>
+          </div>
+        </template>
+      </details>
+    </section>
+  </template>
   <template x-if="registry">
     <div class="wf-columns">
       <aside class="wf-menu" aria-label="制作流程">
@@ -27,12 +62,12 @@
             </svg>
             <span><b x-text="entry.title"></b><small x-text="entry.key==='image'?registry.image_variants[imageEngine].title:entry.engine"></small></span>
             <small class="wf-state" :class="{warn:dirty(entry.key)||registry.flows[entry.key].issue}"
-              x-text="dirty(entry.key)?'未保存':!registry.connected?'离线':registry.flows[entry.key].issue?'待配置':'就绪'"></small>
+              x-text="dirty(entry.key)?'未保存':!registry.connected?'离线':registry.flows[entry.key].issue?'待配置':'已配置'"></small>
           </button>
         </template>
         <p x-show="registry.custom.length">本机安装了独立素材工作流，对应素材优先使用本机预设。</p>
       </aside>
-      <section class="wf-card" :aria-label="item.title">
+      <section class="wf-card" x-ref="modelPanel" :aria-label="item.title">
         <div class="wf-top">
           <div><h3 x-text="item.title"></h3><p x-text="item.detail"></p></div>
           <label>工作流

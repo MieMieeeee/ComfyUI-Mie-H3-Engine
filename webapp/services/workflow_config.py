@@ -72,10 +72,13 @@ def _template(video):
             if any(k == node for _,node,_,_ in VIDEO_FIELDS)}
 
 
+def server_id():
+    return hashlib.sha256(comfy.base_url().encode()).hexdigest()[:20]
+
+
 def _key(flow):
     # Two servers may offer completely different model libraries.
-    server = hashlib.sha256(comfy.base_url().encode()).hexdigest()[:20]
-    return f"workflows.{server}.{flow}"
+    return f"workflows.{server_id()}.{flow}"
 
 
 def _basename(path):
@@ -205,7 +208,8 @@ def describe(flow, info, *, graph=None, backend=None):
                 issue = f"请选择{label}" if options else f"缺少{label}"
         if issue and kind in info:
             problems.append(issue)
-        fields.append(dict(key=key, label=label, options=options, automatic=automatic, preferred=_basename(preferred)))
+        fields.append(dict(key=key, label=label, options=options, automatic=automatic, preferred=_basename(preferred),
+                           issue=issue, node=kind, port=field))
     if info and missing:
         problems.insert(0, "未检测到节点 " + "、".join(sorted(missing)))
     if flow == "edit" and not missing and not reference_limit(info):

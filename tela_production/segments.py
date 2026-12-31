@@ -13,7 +13,8 @@ BATCH = "MIE_H3_SEGMENTS_V1"
 CATEGORY = "Mie/H3/Production"
 
 
-def validate_for_segments(plan, object_info):
+def validate_sampler(object_info):
+    """Check the loaded Tela node signature without requiring a script or sampling."""
     node = object_info.get(SAMPLER, {})
     inputs = node.get("input", {})
     required = inputs.get("required", {})
@@ -31,6 +32,11 @@ def validate_for_segments(plan, object_info):
                 (required, "samples", "LATENT"), (required, "model", MODEL), (required, "prompt", "STRING"),
                 (optional, "previous", "LATENT"), (optional, "original_audio", "AUDIO")))):
         raise ValueError(f"ComfyUI 缺少兼容的 {SAMPLER}，请检查 Tela 版本并重启对应实例。")
+    return optional
+
+
+def validate_for_segments(plan, object_info):
+    optional = validate_sampler(object_info)
     def choices(name):
         spec = optional.get(name, ())
         return spec[1].get("options", ()) if len(spec) > 1 and isinstance(spec[1], dict) else ()

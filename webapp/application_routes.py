@@ -6,7 +6,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 
 from webapp import config
 from webapp.services import application_media as media
-from webapp.services import comfy, workflow_config
+from webapp.services import comfy, workflow_config, environment
 from webapp.services import script_application as service
 
 blueprint = Blueprint("script_application", __name__)
@@ -70,9 +70,19 @@ def workflows():
             return jsonify(error=str(exc)), 400
     variants = {key:dict(workflow_config.describe("image", info, backend=key), title=title)
                 for key, title in workflow_config.IMAGE_BACKENDS.items()}
+    flows = {key:workflow_config.describe(key, info) for key in workflow_config.BACKENDS}
     return jsonify(connected=bool(info), reference_limit=workflow_config.reference_limit(info), image_variants=variants,
-                   custom=media.available(),
-                   flows={key:workflow_config.describe(key, info) for key in workflow_config.BACKENDS})
+                   custom=media.available(), flows=flows, server_id=workflow_config.server_id(),
+                   environment=environment.inspect(info, flows, variants))
+
+
+@blueprint.post("/api/workflows/check-runtime")
+def check_runtime():
+    server = workflow_config.server_id()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get("server_id") != server:
+        return jsonify(error="连接地址已变化，请重新检查。"), 409
+    return jsonify(environment.runtime())
 
 
 @blueprint.get("/api/application-presets")
