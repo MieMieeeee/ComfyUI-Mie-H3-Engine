@@ -33,6 +33,26 @@ function portraitSideNote(text) {
   return "";
 }
 
+async function requestDesign(medium, data, isCurrent, queued) {
+  const endpoint = "/api/assets/" + medium + "-design";
+  const {ticket} = await api.post(endpoint, data);
+  if (!isCurrent()) return;
+  queued();
+  const deadline = Date.now() + 600000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    if (!isCurrent()) return;
+    const result = await api.get(endpoint + "/" + encodeURIComponent(ticket));
+    if (!isCurrent()) return;
+    if (result.state === "pending") continue;
+    if (!result.url) throw new Error("没有收到生成结果，请检查 ComfyUI 的任务记录。");
+    const response = await fetch(result.url);
+    if (!response.ok) throw new Error("暂时无法读取生成结果。");
+    return response.blob();
+  }
+  throw new Error("等待已超时，任务可能仍在 ComfyUI 中运行。");
+}
+
 function assetsPage() {
   const defaultLine = "窗外的阳光照进来，我把刚买的书放在桌上。";
   return {
@@ -81,6 +101,39 @@ function assetsPage() {
     editing: false,
     form: { name: "", description: "", identity_en:"", environment_en:"", voice: "", ambience: "" },
     imageFile: null,
+    pictureRun: 0, pictureBusy: false, pictureHint: "", pictureCandidate: null,
+    stopPictureWait() {
+      this.pictureRun++;
+      this.pictureBusy = false;
+      this.pictureHint = "已停止等待。已提交的任务仍可能在 ComfyUI 中运行。";
+    },
+    async designPicture() {
+      const description = this.form.description.trim(), kind = this.kind;
+      if (this.pictureBusy || !description) return;
+      const run = ++this.pictureRun;
+      this.pictureBusy = true;
+      this.pictureHint = "正在提交生图…";
+      try {
+        const blob = await requestDesign("image", {description, kind}, () => run === this.pictureRun,
+          () => { this.pictureHint = "正在等待 ComfyUI 生成图片…"; });
+        if (run !== this.pictureRun || !blob) return;
+        if (this.pictureCandidate) URL.revokeObjectURL(this.pictureCandidate.url);
+        this.pictureCandidate = {description, url:URL.createObjectURL(blob),
+          file:new File([blob], "z-image-turbo.png", {type:"image/png"})};
+        this.pictureHint = "";
+      } catch (error) {
+        if (run === this.pictureRun) this.pictureHint = error.message || "未能生成图片，可继续编辑或上传。";
+      } finally {
+        if (run === this.pictureRun) this.pictureBusy = false;
+      }
+    },
+    usePicture() {
+      if (this.pictureBusy || !this.pictureCandidate) return;
+      this.selectImage(this.pictureCandidate.file);
+      URL.revokeObjectURL(this.pictureCandidate.url);
+      this.pictureCandidate = null;
+      this.pictureHint = "图片已选中，保存资产后生效。";
+    },
     draftedFields: {},
     confirmDescription: false,
     confirmVoice: false,
@@ -115,29 +168,14 @@ function assetsPage() {
       this.voiceBusy = true;
       this.voiceHint = "正在提交试音…";
       try {
-        const {ticket} = await api.post("/api/assets/voice-design", {description, text});
-        if (run !== this.voiceRun) return;
-        this.voiceHint = "正在等待 ComfyUI 生成声样…";
-        const deadline = Date.now() + 600000;
-        while (Date.now() < deadline) {
-          await new Promise(resolve => setTimeout(resolve, 1500));
-          if (run !== this.voiceRun) return;
-          const result = await api.get("/api/assets/voice-design/" + encodeURIComponent(ticket));
-          if (run !== this.voiceRun) return;
-          if (result.state === "pending") continue;
-          if (!result.url) throw new Error("未收到声样，请检查 ComfyUI 的任务记录。");
-          const response = await fetch(result.url);
-          if (!response.ok) throw new Error("暂时无法读取声样。");
-          const blob = await response.blob();
-          if (run !== this.voiceRun) return;
-          audioPreview.stop();
-          if (this.voiceCandidate) URL.revokeObjectURL(this.voiceCandidate.url);
-          this.voiceCandidate = {description, text, url:URL.createObjectURL(blob),
-            file:new File([blob], "voice-design.wav", {type:"audio/wav"})};
-          this.voiceHint = "";
-          return;
-        }
-        this.stopVoiceWait();
+        const blob = await requestDesign("voice", {description, text}, () => run === this.voiceRun,
+          () => { this.voiceHint = "正在等待 ComfyUI 生成声样…"; });
+        if (run !== this.voiceRun || !blob) return;
+        audioPreview.stop();
+        if (this.voiceCandidate) URL.revokeObjectURL(this.voiceCandidate.url);
+        this.voiceCandidate = {description, text, url:URL.createObjectURL(blob),
+          file:new File([blob], "voice-design.wav", {type:"audio/wav"})};
+        this.voiceHint = "";
       } catch (error) {
         if (run === this.voiceRun) this.voiceHint = error.message || "未能生成声样，可以继续编辑。";
       } finally {
@@ -191,6 +229,10 @@ function assetsPage() {
 
     /* 回收本地预览地址并停掉播放（同一个时间只有一个样本在响）。 */
     releaseMedia() {
+      this.stopPictureWait();
+      if (this.pictureCandidate) URL.revokeObjectURL(this.pictureCandidate.url);
+      this.pictureCandidate = null;
+      this.pictureHint = "";
       this.stopVoiceWait();
       this.voiceHint = "";
       if (this.voiceCandidate) URL.revokeObjectURL(this.voiceCandidate.url);
@@ -239,6 +281,7 @@ function assetsPage() {
        只选了新图/新音频（U03）也是改动：文件选择计入未保存。 */
     get isDirty() {
       if (!this.editing) return false;
+      if (this.pictureBusy || this.pictureCandidate) return true;
       if (this.imageFile || this.audioFile || this.voiceBusy || this.voiceCandidate || this.confirmDescription || this.confirmVoice) return true;
       try { return JSON.stringify(this.form) !== this.baselineForm; }
       catch { return true; }
@@ -337,13 +380,20 @@ function assetsPage() {
       const file = event.target.files[0] || null;
       event.target.value = "";
       if (!file) return;
+      this.selectImage(file);
+    },
+    selectImage(file) {
+      this.pictureHint = "";
+      const description = this.form.description;
       this.resetImageDraft();
+      if (this.pictureCandidate?.file === file) this.form.description = description;
       if (this.imageObjectUrl) URL.revokeObjectURL(this.imageObjectUrl);
       this.imageFile = file;
       this.imageObjectUrl = URL.createObjectURL(file);
     },
 
     undoImagePick() {
+      this.pictureHint = "";
       this.resetImageDraft();
       this.confirmDescription = false;
       if (this.imageObjectUrl) URL.revokeObjectURL(this.imageObjectUrl);

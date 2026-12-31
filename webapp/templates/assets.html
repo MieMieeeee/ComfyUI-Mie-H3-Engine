@@ -136,6 +136,28 @@
           <span>描述</span>
           <textarea class="input" rows="3" x-model="form.description" @input="confirmDescription=false"></textarea>
         </label>
+        <section class="asset-generation" aria-label="文字生图">
+          <div class="panel-head-actions">
+            <button type="button" class="btn" :disabled="pictureBusy || !form.description.trim()"
+                    @click="designPicture()" x-text="pictureBusy?'正在生图…':pictureCandidate?'重新生成图片':kind==='character'?'生成角色图':'生成场景图'"></button>
+            <button type="button" class="btn subtle" x-show="pictureBusy" @click="stopPictureWait()">停止等待</button>
+            <a href="/workflows#image" target="_blank" rel="noopener" class="small">Z-Image Turbo ↗</a>
+          </div>
+          <p class="small muted" x-show="!pictureHint && !pictureCandidate"
+             x-text="kind==='character'?'按上方描述生成单人全身像，建议写明外貌、服饰和画风。':'按上方描述生成横屏空景，建议写明空间、陈设和光线。'"></p>
+          <p role="status" class="small muted" x-show="pictureHint" x-text="pictureHint"></p>
+          <template x-if="pictureCandidate">
+            <div>
+              <img :src="pictureCandidate.url" alt="待采用的生成图片">
+              <p class="small muted" x-show="pictureCandidate.description!==form.description.trim()">描述已更改，当前预览仍是上一版图片。</p>
+              <div class="panel-head-actions">
+                <button type="button" class="btn primary" @click="usePicture()" :disabled="pictureBusy">采用此图</button>
+                <a :href="pictureCandidate.url" class="btn" download="z-image-turbo.png">下载 PNG</a>
+                <small class="muted">采用并保存后才会写入资产。</small>
+              </div>
+            </div>
+          </template>
+        </section>
         <label x-show="kind==='character' && detail && (imageFile || detail.description_pending) && form.name===detail.name && (form.description===detail.description || (form.identity_en && form.identity_en===detail.identity_en))">
           <input type="checkbox" x-model="confirmDescription"> 已对照当前肖像，继续使用原描述。未勾选时仅使用肖像。
         </label>

@@ -249,8 +249,14 @@ def _prepare(slot, draft, choice, items):
     if not custom and slot["kind"] in ("composition", "scene", "first_frame", "last_frame"):
         from webapp.services.visual_options import image_dimensions, DEFAULT_SIZE
         size = draft.get("video_size", DEFAULT_SIZE)
-        width, height = image_dimensions(size)
-        spec["graph"]["1"]["inputs"].update(width=width, height=height)
+        if spec.get("backend") == "z_image_turbo":
+            from .visual_options import dimensions
+            width, height = dimensions(size)
+            scale = 1024 / (width * height)**0.5
+            spec["graph"]["13"]["inputs"].update(width=round(width*scale/16)*16, height=round(height*scale/16)*16)
+        else:
+            width, height = image_dimensions(size)
+            spec["graph"]["1"]["inputs"].update(width=width, height=height)
     if slot["kind"] == "composition" and not custom:
         prompt = _composition_prompt(slot, draft, choice, items, cast_ids, role_names, refs, spec["captions"])
         return _fill_graph(spec, refs, prompt)
@@ -356,6 +362,20 @@ def _fill_graph(spec, refs, prompt):
     return graph, output
 
 
+def design_image(kind, description):
+    from . import application_presets
+    if kind not in ("character", "scene"):
+        raise ValueError("请选择角色或场景。")
+    if not isinstance(description, str) or not 1 <= len(description.strip()) <= 2000:
+        raise ValueError("请填写生图描述，最多 2000 字。")
+    portrait = kind == "character"
+    spec = application_presets.z_image(comfy.object_info(), "portrait" if portrait else "scene")
+    composition = ("单个角色，竖幅全身像，面部清晰，全身完整入画，简洁背景。" if portrait
+                   else "横幅环境全景，空间层次清晰，空景，无人物。")
+    graph, output = _fill_graph(spec, [], composition + description.strip())
+    return _submit_design(graph, output)
+
+
 def design_voice(description, text):
     from . import application_presets, models, workflow_config
     if not isinstance(description, str) or not 1 <= len(description.strip()) <= 200:
@@ -367,14 +387,18 @@ def design_voice(description, text):
     spec = application_presets.voice(info, text=text.strip(), required=True,
                                      language="Auto" if "Auto" in languages else "Chinese")
     graph, output = _fill_graph(spec, [], description.strip())
+    return _submit_design(graph, output)
+
+
+def _submit_design(graph, output):
     url = comfy.base_url()
     result = comfy.submit(graph, client_id=secrets.token_hex(16))
     return dict(id=result["prompt_id"], url=url, output=output)
 
 
-def collect_voice(job):
+def collect_design(job, audio):
     choice = {"job": job}
-    _collect(choice, True)
+    _collect(choice, audio)
     return choice.get("ref")
 
 
@@ -413,6 +437,15 @@ _MEDIA_ERRORS = (KeyError, ValueError, RuntimeError, OSError, IndexError, TypeEr
 
 
 def _image_record(graph):
+    if all(graph.get(k, {}).get("class_type") == node for k, node in (
+            ("3","KSampler"), ("6","CLIPTextEncode"), ("13","EmptySD3LatentImage"),
+            ("16","UNETLoader"), ("17","VAELoader"), ("18","CLIPLoader"))):
+        sampler, size = graph["3"]["inputs"], graph["13"]["inputs"]
+        return dict(backend="z_image_turbo", prompt=graph["6"]["inputs"]["text"], seed=sampler["seed"],
+                    width=size["width"], height=size["height"], steps=sampler["steps"],
+                    sampler=sampler["sampler_name"], checkpoint=graph["16"]["inputs"]["unet_name"],
+                    text_encoder=graph["18"]["inputs"]["clip_name"], image_vae=graph["17"]["inputs"]["vae_name"],
+                    references=[])
     for node in graph.values():
         if node.get("class_type")=="MieTelaImage":
             fields = ("prompt","seed","width","height","checkpoint","text_encoder","image_vae","video_vae","steps","sampler")
@@ -450,9 +483,11 @@ def _generate(draft, slots, items, explicit, repeat=False):
             graph, output = _prepare(slot, draft, choices[key], items)
             if repeat:
                 seed = choices[key].get("generation", {}).get("seed")
-                if type(seed) is not int or _image_record(graph) is None:
+                record = _image_record(graph)
+                if type(seed) is not int or record is None:
                     raise ValueError("本次没有可沿用的生图种子")
-                node = next(n for n in graph.values() if n["class_type"]=="MieTelaImage")
+                node = graph["3"] if record.get("backend") == "z_image_turbo" else next(
+                    n for n in graph.values() if n["class_type"]=="MieTelaImage")
                 node["inputs"]["seed"] = seed
             prepared.append((key, graph, output))
     except _MEDIA_ERRORS as exc:

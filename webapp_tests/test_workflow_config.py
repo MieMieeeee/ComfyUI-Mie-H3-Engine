@@ -72,6 +72,51 @@ def test_voice_design_requires_installed_model_and_returns_playable_sample(clien
     assert client.get(result["url"]).data.startswith(b"RIFF")
 
 
+def test_z_image_design_and_profiles_are_separate_from_tela(client, images, monkeypatch, tmp_path):
+    from webapp import config
+    from PIL import Image
+    monkeypatch.setattr(config, "COMFYUI_ROOT", tmp_path)
+    images.update({kind:{} for kind in ("CLIPTextEncode","EmptySD3LatentImage","VAEDecode","KSampler")})
+    model = "local/z_image_turbo_bf16.safetensors"
+    for node, field, options in (
+        ("UNETLoader", "unet_name", [model,"z-image-turbo-fp8-aio.safetensors","h3.safetensors"]),
+        ("CLIPLoader", "clip_name", ["Qwen/qwen_3_4b.safetensors","qwen3vl_32b.safetensors"]),
+        ("VAELoader", "vae_name", ["Flux/ae.safetensors","flux2-vae.safetensors"]),
+    ):
+        images[node] = {"input":{"required":{field:[options]}}}
+    assert save(client,"image",{"checkpoint":"other.safetensors"}).status_code == 200
+    z = {"flow":"image","backend":"z_image_turbo","models":{"unet":model}}
+    assert client.post("/api/workflows",json={**z,"flow":"edit"}).status_code == 400
+    assert client.post("/api/workflows",json={**z,"models":{"unet":"h3.safetensors"}}).status_code == 400
+    flow=client.post("/api/workflows", json=z).json["flows"]["image"]
+    assert not flow["issue"] and all(len(f["options"])==1 for f in flow["fields"])
+    assert client.get("/api/application-presets").json["image_engine"]=="Z-Image Turbo"
+    assert client.get("/api/workflows").json["image_variants"]["tela_h3_image"]["models"] == {"checkpoint":"other.safetensors"}
+    assert save(client,"image",{}).json["image_variants"]["z_image_turbo"]["models"] == z["models"]
+    api = "/api/assets/image-design"
+    data = dict(kind="character",description="短发主持人")
+    calls=[]
+    monkeypatch.setattr(comfy,"submit",lambda graph,client_id:calls.append(graph) or {"prompt_id":"123"})
+    assert client.post(api,json={**data,"kind":"other"}).status_code == 400
+    assert client.post(api,json={**data,"description":" "}).status_code == 400
+    assert not calls
+    response=client.post(api,json={**data,"graph":{"6":{}}})
+    assert response.status_code==202
+    graph=calls[0]
+    assert graph["16"]["inputs"]["unet_name"]==model
+    assert graph["6"]["inputs"]["text"].endswith(data["description"])
+    assert graph["13"]["inputs"]["width"]==832 and graph["3"]["inputs"]["steps"]==9
+    ticket=response.json["ticket"]
+    assert client.get("/api/assets/voice-design/"+ticket).status_code==400
+    (tmp_path/"output").mkdir()
+    Image.new("RGB",(64,96),"green").save(tmp_path/"output/result.png")
+    monkeypatch.setattr(comfy,"history",lambda key:{"outputs":{"9":{"images":[{"type":"output","filename":"result.png"}]}}})
+    result=client.get(api+"/"+ticket).json
+    assert result["state"]=="ready" and client.get(result["url"]).mimetype=="image/png"
+    del images["KSampler"]
+    assert "KSampler" in client.post(api,json=data).json["error"] and len(calls)==1
+
+
 def test_lan_image_int4_resolves_but_missing_2d_vae_has_specific_guidance(client, images):
     response = client.get("/api/workflows")
     assert response.status_code == 200

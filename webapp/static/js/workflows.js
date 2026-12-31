@@ -17,12 +17,24 @@ function workflowPage() {
       if(catalog.some(c=>c.key===requested))this.choose(requested);
     },
     get item(){return this.catalog.find(c=>c.key===this.selected)},
-    get flow(){return this.registry?.flows[this.selected]},
+    imageEngine:"", imageDrafts:{},
+    get flow(){
+      return this.selected==="image" && this.registry?.image_variants
+        ? this.registry.image_variants[this.imageEngine] : this.registry?.flows[this.selected];
+    },
+    switchImage(engine){
+      if(!this.registry.image_variants[engine])return;
+      this.imageDrafts[this.imageEngine]=this.drafts.image;
+      this.imageEngine=engine;
+      this.drafts.image={...(this.imageDrafts[engine]||this.flow.models)};
+      this.notice=this.error="";
+    },
     get groups(){
       return (this.item.groups||[["","模型选择",this.selected==="edit"?"图片 VAE 解码结果，视频 VAE 编码参考图":""]])
         .map(([id,title,detail])=>({id,title,detail,fields:this.flow.fields.filter(f=>!id||f.key.startsWith(id+"_"))}));
     },
     dirty(key){
+      if(key==="image" && this.registry && this.imageEngine!==this.registry.flows.image.backend)return true;
       const current=this.drafts[key]||{}, saved=this.registry?.flows[key]?.models||{};
       return [...Object.keys(saved),...Object.keys(current)].some(k=>current[k]!==saved[k]);
     },
@@ -63,7 +75,10 @@ function workflowPage() {
         const data=save?await api.post("/api/workflows",{flow,backend:this.flow.backend,models:this.drafts[flow]})
           :await api.get("/api/workflows"+(refresh?"?refresh=1":""));
         for(const [key,f] of Object.entries(data.flows)){
-          if(!this.registry || (save && key===flow) || !this.dirty(key))this.drafts[key]={...f.models};
+          if(!this.registry || (save && key===flow) || !this.dirty(key)){
+            if(key==="image"){this.imageEngine=f.backend;this.imageDrafts={}}
+            this.drafts[key]={...f.models};
+          }
         }
         this.registry=data;
         if(save)this.notice=data.flows[flow].issue?"设置已保存，仍有缺项。":"已保存，新提交的任务将使用此配置。";

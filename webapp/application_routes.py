@@ -10,8 +10,8 @@ from webapp.services import comfy, workflow_config
 from webapp.services import script_application as service
 
 blueprint = Blueprint("script_application", __name__)
-# Only collect output for a voice job this workbench actually submitted.
-_voice_jobs = URLSafeTimedSerializer(secrets.token_bytes(32))
+# Only collect output for jobs this workbench submitted for the requested medium.
+_design_jobs = URLSafeTimedSerializer(secrets.token_bytes(32))
 
 
 @blueprint.post("/api/application-description")
@@ -68,7 +68,9 @@ def workflows():
             workflow_config.save(request.get_json(silent=True), info)
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
-    return jsonify(connected=bool(info), reference_limit=workflow_config.reference_limit(info),
+    variants = {key:dict(workflow_config.describe("image", info, backend=key), title=title)
+                for key, title in workflow_config.IMAGE_BACKENDS.items()}
+    return jsonify(connected=bool(info), reference_limit=workflow_config.reference_limit(info), image_variants=variants,
                    custom=media.available(),
                    flows={key:workflow_config.describe(key, info) for key in workflow_config.BACKENDS})
 
@@ -85,7 +87,9 @@ def local_presets():
         supported.update(("portrait","scene","composition","first_frame","last_frame"))
     if defaults.voice(info):
         supported.add("voice")
-    return jsonify(presets=sorted(supported), connected=bool(info), image_backend="MieTelaImage" if image_ready else "",
+    image_engine = workflow_config.IMAGE_BACKENDS[workflow_config.image_backend()]
+    return jsonify(presets=sorted(supported), connected=bool(info), image_engine=image_engine,
+                   image_backend=("ZImageTurbo" if image_engine == "Z-Image Turbo" else "MieTelaImage") if image_ready else "",
                    reference_limit=limit, issues=issues,
                    old_segments="continuation_model" in info.get("MieH3SegmentFirstPass", {}).get("input", {}).get("optional", {}),
                    frames="use_frame_locks" in info.get("MieH3SegmentFirstPass", {}).get("input", {}).get("optional", {}))
@@ -166,34 +170,38 @@ def application(name):
         return jsonify(error=str(exc), trace_id=trace), 400
 
 
-@blueprint.post("/api/assets/voice-design")
-def design_voice():
+@blueprint.post("/api/assets/voice-design", defaults={"audio": True})
+@blueprint.post("/api/assets/image-design", defaults={"audio": False})
+def design_asset(audio):
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
-        return jsonify(error="请填写音色描述和试音台词。"), 400
+        return jsonify(error="请填写生成描述。"), 400
     try:
-        job = media.design_voice(data.get("description"), data.get("text"))
-        return jsonify(ticket=_voice_jobs.dumps(job)), 202
+        job = (media.design_voice(data.get("description"), data.get("text")) if audio else
+               media.design_image(data.get("kind"), data.get("description")))
+        return jsonify(ticket=_design_jobs.dumps(job, salt="voice" if audio else "image")), 202
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
-    except (OSError, RuntimeError):
-        return jsonify(error="没有收到 ComfyUI 的试音回执，请检查队列。"), 502
+    except (OSError, RuntimeError, KeyError, TypeError):
+        return jsonify(error="没有收到 ComfyUI 的任务回执，请检查队列。"), 502
 
 
-@blueprint.get("/api/assets/voice-design/<ticket>")
-def voice_design_result(ticket):
+@blueprint.get("/api/assets/voice-design/<ticket>", defaults={"audio": True})
+@blueprint.get("/api/assets/image-design/<ticket>", defaults={"audio": False})
+def design_result(ticket, audio):
     try:
-        job = _voice_jobs.loads(ticket, max_age=3600)
-        ref = media.collect_voice(job)
+        job = _design_jobs.loads(ticket, salt="voice" if audio else "image", max_age=3600)
+        ref = media.collect_design(job, audio)
         if not ref:
             return jsonify(state="pending"), 202
-        return jsonify(state="ready", url="/api/application-audio/" + ref.rsplit("/", 1)[-1])
+        prefix = "/api/application-audio/" if audio else "/api/shot-visuals/images/"
+        return jsonify(state="ready", url=prefix + ref.rsplit("/", 1)[-1])
     except BadData:
-        return jsonify(error="试音任务已失效，请重新生成。"), 400
+        return jsonify(error="生成任务已失效，请重新生成。"), 400
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     except (OSError, RuntimeError, KeyError, IndexError, TypeError):
-        return jsonify(error="暂时无法读取试音结果，请检查 ComfyUI。"), 502
+        return jsonify(error="暂时无法读取生成结果，请检查 ComfyUI。"), 502
 
 
 @blueprint.post("/api/application-audio")

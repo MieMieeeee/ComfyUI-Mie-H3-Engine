@@ -283,6 +283,34 @@ def api_script(name):
     return api_get("/api/scripts/" + urllib.parse.quote(name))
 
 
+def test_image_design_preview_does_not_replace_asset_until_adopted(page):
+    page.set_default_timeout(8000)
+    seen=[]
+    def submit(route):
+        seen.append(route.request.post_data_json)
+        route.fulfill(status=202,json={"ticket":"demo"})
+    page.route("**/api/assets/image-design",submit)
+    page.route("**/api/assets/image-design/demo",lambda r:r.fulfill(json={"state":"ready","url":"/preview.png"}))
+    page.route("**/preview.png",lambda r:r.fulfill(content_type="image/png",body=png_bytes(96,128)))
+    page.goto(BASE+"/assets",wait_until="networkidle")
+    button(page,"＋ 新建").click()
+    assert button(page,"生成角色图").is_disabled()
+    page.locator('[x-model="form.description"]').fill("电台主持人")
+    button(page,"生成角色图").click()
+    button(page,"采用此图").wait_for()
+    assert seen == [{"kind":"character","description":"电台主持人"}]
+    assert page.locator(".asset-generation img").get_attribute("src").startswith("blob:")
+    assert not page.locator(".media-compare img:visible").count()
+    button(page,"采用此图").click()
+    page.locator(".media-compare img:visible").first.wait_for()
+    assert page.locator('[x-model="form.description"]').input_value()=="电台主持人"
+    page.once("dialog",lambda d:d.accept())
+    page.get_by_role("button",name="场景",exact=True).click()
+    button(page,"＋ 新建").click()
+    assert button(page,"生成场景图").is_disabled()
+    assert not button(page,"采用此图").is_visible()
+
+
 def test_voice_design_preview_requires_explicit_adoption_before_saving(page):
     page.set_default_timeout(8000)
     requests = []
@@ -1862,6 +1890,12 @@ def test_workflow_model_settings_are_independent_and_persistent(page, client, mo
     page.reload(wait_until="networkidle")
     assert model.input_value()=="edit.safetensors"
     page.get_by_role("button",name="图像生成").click()
+    assert model.input_value()=="draw.safetensors"
+    workflow=page.get_by_label("工作流",exact=True)
+    workflow.select_option("z_image_turbo")
+    page.get_by_label("模型选择 · Z-Image Turbo 主模型",exact=True).wait_for()
+    assert page.get_by_role("button",name="保存配置").is_enabled()
+    workflow.select_option("tela_h3_image")
     assert model.input_value()=="draw.safetensors"
     page.get_by_role("button",name="恢复自动选择").click()
     assert model.input_value()==""

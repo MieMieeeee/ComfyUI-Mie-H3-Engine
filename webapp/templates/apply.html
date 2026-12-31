@@ -77,10 +77,10 @@
         <input type="file" hidden :aria-label="'上传'+row.label" :accept="row.kind==='voice'?'.wav,.mp3':'.jpg,.jpeg,.png,.webp'" @change="upload(row,$event.target)">
       </label>
       <template x-if="card.choice.mode==='interactive'"><div>
-        <template x-if="hasImageEditor(row)"><div class="ap-source">
-          <small x-text="'Tela H3 Image · '+(row.choice.base_ref?'修改参考图':pictureSources(row).length?'参考生图':'文生图')"></small>
+        <template x-if="hasImageEditor(row) || (!data.presets.includes(row.kind) && row.kind!=='voice' && capabilities?.image_engine)"><div class="ap-source">
+          <small x-text="row.choice.base_ref?'Tela H3 Image · 修改参考图':pictureSources(row).length?'Tela H3 Image · 参考生图':(capabilities?.image_engine||'Tela H3 Image')+' · 文生图'"></small>
           <small x-show="row.kind!=='composition' && pictureSources(row).length" x-text="'自动引用　'+pictureSources(row).join('、')"></small>
-          <div class="ap-line">
+          <div class="ap-line" x-show="hasImageEditor(row) || row.choice.base_ref">
             <template x-if="row.choice.base_ref">
               <button class="ap-image" @click="large=preview({choice:{ref:row.choice.base_ref}});$refs.light.showModal()"><img :src="preview({choice:{ref:row.choice.base_ref}})" alt="待修改的参考图"></button>
             </template>

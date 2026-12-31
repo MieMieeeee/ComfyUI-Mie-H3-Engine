@@ -1,4 +1,4 @@
-"""Defaults for the Tela H3 Image workflow and Qwen voice design."""
+"""Server-owned Tela H3 Image, Z-Image Turbo and Qwen voice design graphs."""
 import json
 
 from webapp.services import comfy, workflow_config
@@ -11,7 +11,19 @@ def _node(name, **inputs):
     return dict(class_type=name, inputs=inputs)
 
 
+def z_image(info, kind):
+    graph = json.loads(workflow_config.Z_IMAGE_GRAPH.read_text("utf8"))
+    workflow_config.apply("image", graph, info, backend=workflow_config.Z_IMAGE)
+    graph["9"]["inputs"]["filename_prefix"] = "H3/preparation/" + kind
+    if kind != "portrait":
+        graph["13"]["inputs"].update(width=1344, height=768)
+    return dict(graph=graph, prompt=["6","text"], seed=["3","seed"], images=[], output="9",
+                backend=workflow_config.Z_IMAGE, captions=[], prefix="")
+
+
 def image(info, kind, labels):
+    if not labels and workflow_config.image_backend() == workflow_config.Z_IMAGE:
+        return z_image(info, kind)
     if "MieTelaImage" not in info or "SaveImage" not in info:
         return None
     # Converted from Tela H3 Image.json. Each submission gets its own graph.
@@ -22,7 +34,7 @@ def image(info, kind, labels):
         if not limit:
             raise ValueError("本机缺少 Tela 参考图输入或 LoadImage，请检查 Tela 版本并重启 ComfyUI")
         raise ValueError(f"本次共 {len(labels)} 张图，Tela 最多支持 {limit} 张，请减少参考图")
-    workflow_config.apply("edit" if labels else "image", graph, info)
+    workflow_config.apply("edit" if labels else "image", graph, info, backend="tela_h3_image")
     from .visual_options import image_dimensions, DEFAULT_SIZE
     inputs["width"], inputs["height"] = image_dimensions("576x768" if kind=="portrait" else DEFAULT_SIZE)
     graph["2"]["inputs"]["filename_prefix"] = "H3/preparation/" + kind

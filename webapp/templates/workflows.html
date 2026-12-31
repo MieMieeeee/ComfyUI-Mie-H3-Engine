@@ -25,7 +25,7 @@
               <path x-show="entry.key==='edit'" d="M13 4H4v16h16v-9M10 14l1-4 8-8 3 3-8 8z"/>
               <path x-show="entry.key==='voice'" d="M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4"/>
             </svg>
-            <span><b x-text="entry.title"></b><small x-text="entry.engine"></small></span>
+            <span><b x-text="entry.title"></b><small x-text="entry.key==='image'?registry.image_variants[imageEngine].title:entry.engine"></small></span>
             <small class="wf-state" :class="{warn:dirty(entry.key)||registry.flows[entry.key].issue}"
               x-text="dirty(entry.key)?'未保存':!registry.connected?'离线':registry.flows[entry.key].issue?'待配置':'就绪'"></small>
           </button>
@@ -36,15 +36,18 @@
         <div class="wf-top">
           <div><h3 x-text="item.title"></h3><p x-text="item.detail"></p></div>
           <label>工作流
-            <select class="input" aria-label="工作流" :disabled="busy">
-              <option :value="flow.backend" x-text="item.engine"></option>
+            <select class="input" aria-label="工作流" :disabled="busy" @change="switchImage($event.target.value)">
+              <template x-for="entry in selected==='image'?Object.values(registry.image_variants):[{backend:flow.backend,title:item.engine}]" :key="entry.backend">
+                <option :value="entry.backend" :selected="entry.backend===flow.backend" x-text="entry.title"></option>
+              </template>
             </select>
           </label>
         </div>
-        <div class="wf-issue" x-show="flow.issue && (!dirty(selected)||!registry.connected)" x-text="flow.issue"></div>
+        <p class="wf-limit" x-show="selected==='image'">这里选择应用剧本的文生图工作流。参考资产页的快捷生图使用 Z-Image Turbo，带参考图的任务使用图像编辑工作流。</p>
+        <div class="wf-issue" x-show="flow.issue && (!dirty(selected)||!registry.connected||selected==='image')" x-text="flow.issue"></div>
         <p class="wf-limit" x-show="selected==='edit' && registry.reference_limit"
            x-text="'本机最多接收 '+registry.reference_limit+' 张参考图，包括待修改的原图。'"></p>
-        <template x-for="group in groups" :key="selected+group.id">
+        <template x-for="group in groups" :key="selected+flow.backend+group.id">
           <section class="wf-group">
             <div class="wf-heading"><h4 x-text="group.title"></h4><small x-text="group.detail"></small></div>
             <div class="wf-fields">

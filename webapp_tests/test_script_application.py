@@ -819,20 +819,38 @@ def test_custom_scene_has_lighting_but_no_slot_label(client, application, pie):
     assert "窗外夕阳" in text and slot["label"] not in text
 
 
-def test_repeat_seed_uses_saved_job_not_client_graph(client, application, tela_images, monkeypatch):
+@pytest.mark.parametrize("z_image", [False, True])
+def test_repeat_seed_uses_saved_job_not_client_graph(client, application, tela_images, monkeypatch, z_image):
     from PIL import Image
+    if z_image:
+        from webapp.services import workflow_config, application_presets
+        template=json.loads(workflow_config.Z_IMAGE_GRAPH.read_text("utf8"))
+        for node in template.values():
+            tela_images.setdefault(node["class_type"], {})
+        for _, node, field, _ in workflow_config.Z_FIELDS:
+            n = template[node]
+            tela_images[n["class_type"]]["input"]={"required":{field:[[n["inputs"][field]]]}}
+        res=client.post("/api/workflows",json={"flow":"image","backend":"z_image_turbo","models":{}})
+        assert res.status_code==200 and not res.json["flows"]["image"]["issue"]
+        assert application_presets.defaults("composition", ["演员"])["graph"]["1"]["class_type"]=="MieTelaImage"
     output=config.COMFYUI_ROOT/"output"
     output.mkdir(parents=True,exist_ok=True)
     Image.new("RGB",(32,32),"green").save(output/"test.png")
     calls=[]
     monkeypatch.setattr(comfy,"submit",lambda graph:calls.append(graph) or {"prompt_id":"abc"})
-    monkeypatch.setattr(comfy,"history",lambda _:{"outputs":{"2":{"images":[{"type":"output","filename":"test.png"}]}}})
+    node_id = "9" if z_image else "2"
+    monkeypatch.setattr(comfy,"history",lambda _:{"outputs":{node_id:{"images":[{"type":"output","filename":"test.png"}]}}})
     key="scene:bakery"
     d=client.get(application).json
     d=save(client,application,d,changes={key:dict(mode="interactive")},action="generate",slot_id=key).json
     d=save(client,application,d,action="poll").json
     again=save(client,application,d,action="repeat_seed",slot_id=key,seed=0)
     assert again.status_code==200 and len(calls)==2 and calls[0]==calls[1]
+    if z_image:
+        record = d["choices"][key]["generation"]
+        assert record["backend"] == "z_image_turbo" and record["prompt"] == calls[0]["6"]["inputs"]["text"]
+        assert 900000 < record["width"]*record["height"] < 1200000
+        assert record["width"] > record["height"]
 
 
 def test_default_scene_uses_one_furnished_view_without_bilingual_slot_labels(client, application, tela_images, pie):

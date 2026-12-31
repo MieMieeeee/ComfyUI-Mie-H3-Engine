@@ -8,6 +8,14 @@ from webapp import config
 from webapp.services import comfy, models, settings
 
 IMAGE_GRAPH = Path(__file__).resolve().parents[1] / "examples" / "tela_h3_image.api.json"
+Z_IMAGE_GRAPH = IMAGE_GRAPH.with_name("z_image_turbo.api.json")
+Z_IMAGE = "z_image_turbo"
+IMAGE_BACKENDS = {"tela_h3_image":"Tela H3 Image", Z_IMAGE:"Z-Image Turbo"}
+Z_FIELDS = (
+    ("unet", "16", "unet_name", "Z-Image Turbo 主模型"),
+    ("clip", "18", "clip_name", "Qwen 3 4B 文本编码器"),
+    ("vae", "17", "vae_name", "Flux VAE"),
+)
 BACKENDS = {"video": "tela_h3", "image": "tela_h3_image", "edit": "tela_h3_image", "voice":"qwen3_tts"}
 LABELS = {"video":"视频生成", "image":"图像生成", "edit":"图像编辑", "voice":"音色设计"}
 VOICE_NODE = "FB_Qwen3TTSVoiceDesign"
@@ -42,7 +50,9 @@ ALTERNATIVES = {
 }
 
 
-def _fields(flow, info):
+def _fields(flow, info, backend=None):
+    if flow == "image" and backend == Z_IMAGE:
+        return Z_FIELDS
     if flow == "voice":
         return (("model_choice", "1", "model_choice", "VoiceDesign 模型"),)
     if flow == "video":
@@ -129,29 +139,56 @@ def _voice_flow(info, selected):
     return dict(backend=BACKENDS["voice"], label=LABELS["voice"], models=selected, fields=[field], issue=issue)
 
 
-def describe(flow, info, *, graph=None):
-    selected = settings.get(_key(flow), {}).get("models", {})
+def image_backend():
+    backend = settings.get(_key("image"), {}).get("backend")
+    return backend if backend in IMAGE_BACKENDS else BACKENDS["image"]
+
+
+def _z_options(info, kind, field):
+    for value in models._options(info, kind, field):
+        name = _basename(value).lower().replace("-", "").replace("_", "")
+        if not name.endswith((".safetensors", ".sft")):
+            continue
+        if ((field == "unet_name" and name.startswith("zimageturbo") and not any(
+                tag in name for tag in ("controlnet", "aio", "lora")))
+                or (field == "clip_name" and "qwen34b" in name)
+                or (field == "vae_name" and name in ("ae.sft", "ae.safetensors", "flux1vae.safetensors"))):
+            yield value
+
+
+def describe(flow, info, *, graph=None, backend=None):
+    saved = settings.get(_key(flow), {})
+    backend = backend or (image_backend() if flow == "image" else BACKENDS[flow])
+    selected = (saved.get("models", {}) if saved.get("backend", BACKENDS[flow]) == backend
+                else saved.get("profiles", {}).get(backend, {}))
     if flow == "voice":
         return _voice_flow(info, selected)
     video = flow == "video"
-    template = _template(video)
+    z_image = backend == Z_IMAGE
+    template = json.loads(Z_IMAGE_GRAPH.read_text("utf8")) if z_image else _template(video)
     fields, problems = [], []
     missing = set()
+    if z_image:
+        missing.update(n["class_type"] for n in template.values() if n["class_type"] not in info)
     if not info:
         problems.append("未连接 ComfyUI，请检查服务与连接地址")
     if not video and "SaveImage" not in info:
         missing.add("SaveImage")
-    for key, node, field, label in _fields(flow, info):
+    for key, node, field, label in _fields(flow, info, backend):
         if graph is not None and node not in graph:
             continue  # An independent second pass never loads the first pass models.
         kind = template[node]["class_type"]
         if kind not in info:
             missing.add(kind)
         preferred = template[node]["inputs"].get(field, "auto")
-        options = [v for v in models._options(info, kind, field) if _allowed(v, key, field)]
-        # Put named H3 weights first while still allowing locally renamed models.
-        options.sort(key=lambda v: "h3" not in v.lower())
+        if z_image:
+            options = list(_z_options(info, kind, field))
+        else:
+            options = [v for v in models._options(info, kind, field) if _allowed(v, key, field)]
+            options.sort(key=lambda v: "h3" not in v.lower())
         automatic = _automatic(key, preferred, options)
+        if z_image and not automatic and len(options) == 1:
+            automatic = options[0]
         if not automatic and preferred == "auto":
             automatic = "auto"  # No known match, leave the optional input to Tela.
         value = selected.get(key, "")
@@ -175,7 +212,7 @@ def describe(flow, info, *, graph=None):
         problems.append("请检查 Tela 参考图输入和 LoadImage 节点")
     if flow == "edit" and "video_vae" in selected and len(fields) == len(IMAGE_FIELDS):
         problems.append("当前 Tela 不支持指定参考图编码器，请更新节点或恢复默认")
-    return dict(backend=BACKENDS[flow], label=LABELS[flow], models=selected, fields=fields,
+    return dict(backend=backend, label=LABELS[flow], models=selected, fields=fields,
                 issue="，".join(dict.fromkeys(problems)))
 
 
@@ -183,22 +220,31 @@ def save(data, info):
     if not isinstance(data, dict) or not isinstance(data.get("flow"), str) or data["flow"] not in BACKENDS:
         raise ValueError("请选择可用的工作流")
     flow, choices = data["flow"], data.get("models")
-    if data.get("backend") != BACKENDS[flow] or not isinstance(choices, dict):
+    backend = data.get("backend")
+    allowed = IMAGE_BACKENDS if flow == "image" else (BACKENDS[flow],)
+    if not isinstance(backend, str) or backend not in allowed or not isinstance(choices, dict):
         raise ValueError("请检查工作流类型和模型选项")
-    fields = {f["key"]:f for f in describe(flow, info)["fields"]}
+    fields = {f["key"]:f for f in describe(flow, info, backend=backend)["fields"]}
     for key, value in choices.items():
         if key not in fields or not isinstance(value, str) or value not in fields[key]["options"]:
             raise ValueError("所选模型不在当前 ComfyUI 的可用列表中，请刷新模型列表后重选")
-    settings.set_value(_key(flow), dict(backend=BACKENDS[flow], models=choices))
+    updated = dict(backend=backend, models=choices)
+    if flow == "image":
+        old = settings.get(_key(flow), {})
+        profiles = dict(old.get("profiles", {}))
+        profiles[image_backend()] = old.get("models", {})
+        profiles.pop(backend, None)
+        updated["profiles"] = profiles
+    settings.set_value(_key(flow), updated)
 
 
-def apply(flow, graph, info):
+def apply(flow, graph, info, *, backend=None):
     """Resolve only connected inputs, before a prompt can enter the queue."""
-    selection = describe(flow, info, graph=graph)
+    selection = describe(flow, info, graph=graph, backend=backend)
     if selection["issue"]:
         raise ValueError(f"请检查工作流配置中的{LABELS[flow]}。{selection['issue']}")
     values = {f["key"]:selection["models"].get(f["key"], f["automatic"]) for f in selection["fields"]}
-    for key, node, field, _ in _fields(flow, info):
+    for key, node, field, _ in _fields(flow, info, selection["backend"]):
         if key in values and values[key] != "auto":
             graph[node]["inputs"][field] = values[key]
 
