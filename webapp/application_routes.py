@@ -78,11 +78,12 @@ def workflows():
 
 @blueprint.post("/api/workflows/check-runtime")
 def check_runtime():
-    server = workflow_config.server_id()
+    address = comfy.base_url()
+    server = workflow_config.server_id(address)
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or data.get("server_id") != server:
         return jsonify(error="连接地址已变化，请重新检查。"), 409
-    return jsonify(environment.runtime())
+    return jsonify(environment.runtime(address))
 
 
 @blueprint.get("/api/application-presets")

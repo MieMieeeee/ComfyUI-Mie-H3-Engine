@@ -19,7 +19,7 @@
       <div class="wf-check-head">
         <h3>环境检查</h3>
         <span class="small" :class="registry.connected?'wf-state':'warn'" x-text="registry.connected?'ComfyUI 已连接':'ComfyUI 离线'"></span>
-        <span class="small muted" role="status" x-text="checking?'正在核对节点、模型与运行时…':checkedAt?'上次检查 '+checkedAt:''"></span>
+        <span class="small muted" role="status" x-text="checking?'正在核对节点、模型与运行时…':checkedAt?'上次检查运行时 '+checkedAt:''"></span>
         <button type="button" class="btn" @click="recheck()" :disabled="busy || checking">重新检查</button>
       </div>
       <div class="wf-capabilities">

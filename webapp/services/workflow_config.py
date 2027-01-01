@@ -72,8 +72,8 @@ def _template(video):
             if any(k == node for _,node,_,_ in VIDEO_FIELDS)}
 
 
-def server_id():
-    return hashlib.sha256(comfy.base_url().encode()).hexdigest()[:20]
+def server_id(base_url=None):
+    return hashlib.sha256((base_url or comfy.base_url()).encode()).hexdigest()[:20]
 
 
 def _key(flow):

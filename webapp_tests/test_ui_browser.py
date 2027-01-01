@@ -1871,7 +1871,9 @@ def test_environment_checks_separate_optional_plugins_and_update_in_place(page, 
     def respond(route):
         if route.request.method=="POST":
             probes.append(route.request.post_data_json)
-            route.fulfill(json={"key":"runtime","label":"Tela 运行时","state":"ok","detail":"Tela v0.6.1"})
+            result=next(row for row in snapshot["environment"] if row["key"]=="runtime")
+            result.update(state="ok", detail="Tela v0.6.1", checked_at=1700000000)
+            route.fulfill(json=result)
         else:
             route.fulfill(json=snapshot)
     page.route("**/api/workflows**",respond)
@@ -1886,6 +1888,12 @@ def test_environment_checks_separate_optional_plugins_and_update_in_place(page, 
     capability("重新检查").click()
     panel.locator("p:visible").filter(has_text="Tela v0.6.1").wait_for()
     assert probes==[{"server_id":snapshot["server_id"]}]
+    page.reload(wait_until="networkidle")
+    panel.get_by_text("上次检查运行时",exact=False).wait_for()
+    panel.locator("p:visible").filter(has_text="Tela v0.6.1").wait_for()
+    page.get_by_role("button",name="刷新模型列表").click()
+    page.get_by_text("模型列表已刷新。").wait_for()
+    assert len(probes)==1 and "点击「重新检查」验证运行时" not in panel.text_content()
     assert capability("快速预览").get_attribute("data-state")=="ok"
     assert capability("标准成片").get_attribute("data-state")=="warn"
     capability("音色设计").click()

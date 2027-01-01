@@ -8,7 +8,11 @@ function workflowPage() {
   ];
   return {
     catalog, selected:"video", registry:null, drafts:{}, busy:false, error:"", notice:"",
-    checking:false, runtime:null, focusCheck:"", checkedAt:"",
+    checking:false, runtime:null, focusCheck:"",
+    get checkedAt(){
+      if(!this.runtime?.checked_at)return "";
+      return new Date(this.runtime.checked_at*1000).toLocaleString("zh-CN",{dateStyle:"medium",timeStyle:"short"});
+    },
     get checks(){
       return (this.registry?.environment || []).map(row=>row.key==="runtime" && this.runtime ? this.runtime : row);
     },
@@ -57,7 +61,6 @@ function workflowPage() {
         this.runtime={key:"runtime",label:"Tela 运行时",state:"unknown",detail:"未取得结果，请在 ComfyUI 使用 Tela Check Runtime。"};
       } finally {
         this.checking=false;
-        if(!this.error)this.checkedAt=new Date().toLocaleTimeString();
       }
     },
     init() {
@@ -120,7 +123,6 @@ function workflowPage() {
     },
     async load(refresh=false,save=false){
       if(this.busy)return;
-      if(refresh){this.runtime=null;this.checkedAt=""}
       this.busy=true;
       this.error=this.notice="";
       try {
@@ -133,7 +135,8 @@ function workflowPage() {
             this.drafts[key]={...f.models};
           }
         }
-        if(!data.connected || data.server_id!==this.registry?.server_id){this.runtime=null;this.checkedAt=""}
+        const previous=data.environment?.find(row=>row.key==="runtime" && row.checked_at);
+        this.runtime=data.connected && previous ? previous : null;
         this.registry=data;
         if(save)this.notice=data.flows[flow].issue?"设置已保存，仍有缺项。":"已保存，新提交的任务将使用此配置。";
         else if(refresh)this.notice="模型列表已刷新。";

@@ -1,11 +1,12 @@
-"""Read-only checks for the built-in workflows. No model or render submissions."""
+"""Environment checks for the built-in workflows. No model or render submissions."""
 import json
 import re
+import time
 from importlib import metadata
 
 from tela_production.segments import SAMPLER, validate_sampler
 from webapp import config
-from webapp.services import comfy, llm, workflow_config as workflows
+from webapp.services import comfy, llm, settings, workflow_config as workflows
 
 ENGINE = "https://github.com/MieMieeeee/ComfyUI-Mie-H3-Engine"
 TELA = "https://github.com/MieMieeeee/ComfyUI-Mie-Tela"
@@ -19,10 +20,37 @@ def _row(key, label, state, detail, **extra):
     return dict(key=key, label=label, state=state, detail=detail, **extra)
 
 
-def runtime():
+def _runtime_key(address=None):
+    return f"workflows.{workflows.server_id(address)}.runtime"
+
+
+def _last_runtime():
+    saved = settings.get(_runtime_key())
+    if (isinstance(saved, dict) and saved.get("state") in ("ok", "warn", "unknown")
+            and isinstance(saved.get("detail"), str) and type(saved.get("checked_at")) is int):
+        row = _row("runtime", "Tela 运行时", saved["state"], saved["detail"], checked_at=saved["checked_at"])
+        if row["state"] != "ok":
+            row["url"] = TELA
+        return row
+    return _row("runtime", "Tela 运行时", "unknown", "点击「重新检查」验证运行时及 CUDA，不会提交渲染。")
+
+
+def runtime(address):
+    # Bind the request and its saved verdict to the same server even if settings
+    # change while CUDA initializes. Never persist the plugin's raw response.
+    result = _probe_runtime(address)
+    result["checked_at"] = int(time.time())
+    try:
+        settings.set_value(_runtime_key(address), {key: result[key] for key in ("state", "detail", "checked_at")})
+    except OSError:
+        result["detail"] += "（无法保存本次结果）"
+    return result
+
+
+def _probe_runtime(address):
     """The Tela check returns newline-delimited events. Never request install or update."""
     try:
-        raw = comfy._request(comfy.base_url()+"/mie/tela/check-runtime", {}, method="POST", timeout=35)
+        raw = comfy._request(address+"/mie/tela/check-runtime", {}, method="POST", timeout=35)
         for line in raw.splitlines():
             if not line.strip():
                 continue
@@ -121,7 +149,7 @@ def inspect(info, flows, variants):
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             sampler.update(state="warn", detail="分段采样接口不兼容。"+tela_help)
     rows.extend([
-        _row("runtime", "Tela 运行时", "unknown", "点击「重新检查」验证运行时及 CUDA，不会提交渲染。"),
+        _last_runtime(),
         _models(flows["video"], "first", "一采模型", "first_", flow="video"),
         _models(flows["video"], "decode", "视频解码", "decode_", flow="video"),
         _nodes(info, "refine", "H3 二采节点", {"MieH3SegmentSecondPass"}, engine_help, ENGINE),

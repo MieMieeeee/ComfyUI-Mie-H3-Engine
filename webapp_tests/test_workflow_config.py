@@ -71,9 +71,20 @@ def test_runtime_probe_is_explicit_no_update_and_no_leaked_paths(client, images,
     result = client.post(path, json={"server_id":server}).json
     assert len(events)==1 and result["state"]=="ok" and "v0.6.1" in result["detail"]
     assert "secret" not in result["detail"]
+    assert "secret/path" not in str(settings.read())
+    def current():
+        snapshot = client.get("/api/workflows").json
+        return next(row for row in snapshot["environment"] if row["key"]=="runtime")
+    assert current()==result and result["checked_at"] > 0
+    original = comfy.base_url()
+    settings.set_value("comfyui_url","http://other-server:8188")
+    assert current()["state"]=="unknown"
+    settings.set_value("comfyui_url",original)
+    assert current()==result and len(events)==1
     for raw, state in [(b'{"event":"result","runtime_ready":false}', "warn"), (b"bad", "unknown")]:
         monkeypatch.setattr(comfy, "_request", lambda *a, **kw: raw)
         assert client.post(path, json={"server_id":server}).json["state"] == state
+        assert current()["state"] == state
 
 
 def test_voice_design_requires_installed_model_and_returns_playable_sample(client, monkeypatch, tmp_path):
